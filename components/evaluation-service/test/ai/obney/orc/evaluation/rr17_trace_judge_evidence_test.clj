@@ -124,7 +124,7 @@
             judge-input (atom nil)
             _
             (with-redefs-fn
-              {#'eval-queries/living-description-enabled?
+              {#'eval-queries/learning-judges-enabled?
                (constantly true)
                #'llm/predict
                (fn [_provider _module inputs _options]

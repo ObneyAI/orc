@@ -5,17 +5,17 @@
    (query, intent, candidates) and returns reordered top-N with
    per-candidate :reasoning + :fitness-score. Activated by
    `:rerank-with-intent` on `ontology/search-descriptions`."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.test-helpers :as th]
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas :as ontology-schemas]
             [ai.obney.orc.llm.interface]
-            [ai.obney.orc.colbert.interface :as colbert]
-            [ai.obney.orc.colbert.interface.schemas]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-v3.interface.schemas]
             [ai.obney.grain.command-processor-v2.interface :as cp]
@@ -33,7 +33,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/c2b2-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -97,19 +97,23 @@
 
 (defn- with-faked-rerank-llm
   "Run body with llm/predict stubbed to return a deterministic
-   reranked-results vector. The workflow's :writes is :reranked-json
-   (a JSON string) — the fake produces that shape; the production
-   rerank! fn parses + canonicalizes it back to Clojure."
+   reranked-results vector. The workflow's :writes include :ranked
+   (a vector of typed entries) — the fake produces that shape; the
+   production rerank! fn joins + canonicalizes it back to Clojure."
   [reranked-results f]
-  (let [json-keyed (mapv (fn [r]
-                           {:document_id (:document-id r)
-                            :reasoning (:reasoning r)
-                            :fitness_score (:fitness-score r)})
-                         reranked-results)
-        payload (clojure.data.json/write-str json-keyed)]
+  (let [payload-of (fn [inputs]
+                     (mapv (fn [r]
+                             {:position (:position (first (filter #(= (:document-id r) (:document-id %))
+                                                                  (:candidates inputs))))
+                              :reasoning (:reasoning r)
+                              :fitness_score (:fitness-score r)
+                              :domain_reasoning "" :domain_coverage :unknown})
+                           reranked-results))]
     (with-redefs [ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs _options]
-                    {:outputs {:reranked-json payload}
+                    {:outputs {:domain_description "A fake domain description."
+                               :domain_label "fake-domain"
+                               :ranked (payload-of _inputs)}
                      :usage {:total-tokens 100}
                      :model "fake-model"})]
       (f))))
@@ -177,34 +181,9 @@
                   "Full result vector validates against the schema"))))))))
 
 
-(defn- inject-index-created!
-  "Append a :colbert/index-created event so latest-ontology-descriptions-index
-   has something to find. Used to put search-descriptions into its non-cold
-   path without spinning up real ColBERT."
-  [ctx]
-  (es/append (:event-store ctx)
-    {:tenant-id (:tenant-id ctx)
-     :events [(es/->event
-                {:type :colbert/index-created
-                 :tags #{}
-                 :body {:index-id (random-uuid)
-                        :index-name "ontology-descriptions"
-                        :index-path "/tmp/c2b2-test-index"
-                        :documents ["doc-1"]
-                        :document-ids ["id-1"]
-                        :document-count 1
-                        :passage-count 1
-                        :model-name "colbert-ir/colbertv2.0"
-                        :config {:split-documents? true
-                                 :max-document-length 256
-                                 :use-faiss? false}
-                        :created-at "2026-05-27T00:00:00Z"}})]}))
-
 (deftest search-without-rerank-intent-skips-reranker
   (testing "When :rerank-with-intent is NOT provided, search-descriptions returns pure ColBERT and never invokes the reranker workflow"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [rerank-called? (atom false)
             colbert-results [{:content "doc A" :score 0.9 :rank 1
                               :document-id "a"
@@ -212,7 +191,7 @@
                                                   :target-id "validate"
                                                   :confidence 0.8
                                                   :last-update "2026-05-27"}}]]
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-results)
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-results))
                       logic/reranker-rerank! (fn [_ctx _opts]
                                           (reset! rerank-called? true)
                                           [])]
@@ -230,8 +209,6 @@
 (deftest search-with-rerank-intent-invokes-reranker
   (testing "When :rerank-with-intent is provided, search-descriptions calls reranker/rerank! with (query, intent, candidates) and the reranker's ordering is reflected in the final result"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [captured-args (atom nil)
             colbert-results [{:content "node-type llm content"
                               :score 0.9 :rank 1
@@ -251,7 +228,7 @@
             fake-rerank [{:document-id "c" :reasoning "best fit"   :fitness-score 0.95}
                          {:document-id "a" :reasoning "good fit"   :fitness-score 0.6}
                          {:document-id "b" :reasoning "weak fit"   :fitness-score 0.3}]]
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-results)
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-results))
                       logic/reranker-rerank! (fn [_ctx opts]
                                           (reset! captured-args opts)
                                           fake-rerank)]
@@ -279,12 +256,8 @@
 (deftest search-with-rerank-overfetches-2x
   (testing "When the caller asks for :k 10 with :rerank-with-intent, search-descriptions asks ColBERT for 20 candidates (2x over-fetch) so the reranker has signal"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [captured-colbert-k (atom nil)]
-        (with-redefs [colbert/search (fn [_ctx opts]
-                                        (reset! captured-colbert-k (:k opts))
-                                        (mapv (fn [i]
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! captured-colbert-k (:k opts)) (mapv (fn [i]
                                                 {:content (str "doc " i)
                                                  :score (- 1.0 (* 0.01 i))
                                                  :rank (inc i)
@@ -293,7 +266,7 @@
                                                                      :target-id (str "t" i)
                                                                      :confidence 0.5
                                                                      :last-update "2026"}})
-                                              (range 20)))
+                                              (range 20)))))
                       logic/reranker-rerank! (fn [_ctx opts]
                                           (mapv (fn [c]
                                                   {:document-id (:document-id c)
@@ -310,8 +283,6 @@
 
 (deftest search-with-rerank-and-a-filter-gives-the-reranker-a-full-allowed-set
   (with-test-ctx [ctx]
-    (inject-index-created! ctx)
-    (Thread/sleep 100)
     (let [seen (atom nil)
           asked-k (atom nil)
           docs (vec (concat
@@ -325,21 +296,19 @@
                         :document-id (str "t" i)
                         :document_metadata {:granularity (if (even? i) "tree-class" "tree-fingerprint")
                                             :target-id (str "t" i) :confidence 0.5 :last-update "2026"}})))]
-      (with-redefs [colbert/search (fn [_ctx opts] (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))
+      (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked-k (:k opts)) (th/narrow docs opts))))
                     logic/reranker-rerank! (fn [_ctx opts]
                                        (reset! seen (mapv :document-id (:candidates opts)))
                                        (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
                                              (:candidates opts)))]
         (ontology/search-descriptions ctx {:query "q" :rerank-with-intent "i" :k 5
                                            :granularity #{:tree-class :tree-fingerprint}})
-        (is (= 30 @asked-k) "a filtered rerank over-fetches 3x the reranker's set, like the unfiltered-path policy")
+        (is (= 20 @asked-k) "a rerank across both tree axes asks for the reranker's set of ten classes, twice over: a class is indexed on both axes, and the two rows fold into one candidate")
         (is (= ["t0" "t1" "t2" "t3" "t4" "t5" "t6" "t7" "t8" "t9"] @seen)
             "the reranker sees its full set of ten ALLOWED candidates, in ColBERT order")))))
 
 (deftest search-with-rerank-shows-the-reranker-distinct-tree-classes
   (with-test-ctx [ctx]
-    (inject-index-created! ctx)
-    (Thread/sleep 100)
     (let [seen (atom nil)
           row (fn [i gran] {:content (str "class " i) :score (- 1.0 (* 0.01 i)) :rank (inc i)
                             :document-id (str gran ":" i)
@@ -349,7 +318,7 @@
                                       [(row i "tree-fingerprint") (row i "tree-class")]
                                       [(row i "tree-class") (row i "tree-fingerprint")]))
                             (range 12)))]
-      (with-redefs [colbert/search (fn [_ctx opts] (vec (take (:k opts) docs)))
+      (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (vec (take (:k opts) docs))))
                     logic/reranker-rerank! (fn [_ctx opts]
                                        (reset! seen (:candidates opts))
                                        (->> (:candidates opts)
@@ -369,91 +338,82 @@
           (is (= 5 (count out)) "the caller's k still bounds the output"))))))
 
 
-(deftest search-with-rerank-excludes-candidates-via-predicate-before-the-take
-  (testing ":exclude? removes candidates BEFORE tree-class-representatives and
-            the take, and over-fetches enough that the reranker still gets its
-            full allowed count from the survivors"
+(deftest search-with-rerank-excludes-candidates-by-class-before-the-take
+  (testing ":exclude-classes removes candidates in the search, BEFORE
+            tree-class-representatives and the take, so the reranker still gets
+            its full allowed count from the survivors, with no over-fetch"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [seen (atom nil)
-            asked-k (atom nil)
+            asked (atom nil)
             docs (vec (for [i (range 20)]
                         {:content (str "tree " i) :score (- 1.0 (* 0.01 i)) :rank (inc i)
                          :document-id (str "t" i)
                          :document_metadata {:granularity "tree-class" :target-id (str "t" i)
                                              :confidence 0.5 :last-update "2026"}}))
-            odd-target? (fn [c] (odd? (Long/parseLong (subs (get-in c [:document-metadata :target-id]) 1))))]
-        (with-redefs [colbert/search (fn [_ctx opts] (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))
+            odd-target? (fn [d] (odd? (Long/parseLong (subs (:document-id d) 1))))
+            family-class "learning:DomainFamily"]
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked opts) (th/narrow docs opts (fn [d] (when (odd-target? d) family-class))))))
                       logic/reranker-rerank! (fn [_ctx opts]
                                          (reset! seen (mapv :document-id (:candidates opts)))
                                          (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
                                                (:candidates opts)))]
           (ontology/search-descriptions ctx {:query "q" :rerank-with-intent "i" :k 5
                                              :granularity :tree-class
-                                             :exclude? (fn [_ctx c] (odd-target? c))})
-          (is (= 60 @asked-k)
-              "a filtered rerank over-fetches 3x, and an :exclude? predicate over-fetches an EXTRA 2x")
+                                             :exclude-classes [family-class]})
+          (is (= 10 (:k @asked))
+              "a rerank asks for the reranker's set of ten; the exclusion is made in the search, so nothing is over-fetched")
+          (is (= [family-class] (:exclude-classes @asked))
+              "the request names the excluded class")
           (is (every? #(even? (Long/parseLong (subs % 1))) @seen)
               "every excluded candidate is gone before the reranker ever sees it")
           (is (= 10 (count @seen))
-              "the reranker still gets its usual full count (10) — the over-fetch absorbed the 50% exclusion")))))
+              "the reranker still gets its usual full count (10), the exclusion being made before the take")))))
 
-  (testing "with no :exclude? at all, behaviour is byte-identical to before this opt existed"
+  (testing "with no :exclude-classes at all, nothing is excluded"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
-      (let [asked-k (atom nil)
+      (let [asked (atom nil)
             docs (vec (for [i (range 20)]
                         {:content (str "tree " i) :score (- 1.0 (* 0.01 i)) :rank (inc i)
                          :document-id (str "t" i)
                          :document_metadata {:granularity "tree-class" :target-id (str "t" i)
                                              :confidence 0.5 :last-update "2026"}}))]
-        (with-redefs [colbert/search (fn [_ctx opts] (reset! asked-k (:k opts)) (vec (take (:k opts) docs)))
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! asked opts) (th/narrow docs opts))))
                       logic/reranker-rerank! (fn [_ctx opts]
                                          (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
                                                (:candidates opts)))]
           (ontology/search-descriptions ctx {:query "q" :rerank-with-intent "i" :k 5
                                              :granularity :tree-class})
-          (is (= 30 @asked-k)
-              "no :exclude? -> only the pre-existing 3x filtered over-fetch, unchanged"))))))
+          (is (= 10 (:k @asked))
+              "no :exclude-classes -> the reranker's set of ten, with no over-fetch"))))))
 
-(deftest search-with-rerank-exclude-predicate-reads-each-candidate-at-most-once
-  (testing "the :exclude? predicate is invoked at most once per distinct candidate
-            id, even though a tree class appears on both tree axes — without
-            caching each id would be checked twice"
+(deftest search-with-rerank-exclusion-is-one-request-not-a-per-candidate-check
+  (testing "the exclusion is part of the one recall request, even though a tree class
+            appears on both tree axes: nothing is asked of any candidate"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
-      (let [calls (atom {})
+      (let [requests (atom [])
             row (fn [i gran] {:content (str "class " i) :score (- 1.0 (* 0.01 i)) :rank (inc i)
                               :document-id (str gran ":" i)
                               :document_metadata {:granularity gran :target-id (str "c" i)
                                                   :confidence 0.5 :last-update "2026"}})
             docs (vec (mapcat (fn [i] [(row i "tree-class") (row i "tree-fingerprint")]) (range 5)))]
-        (with-redefs [colbert/search (fn [_ctx opts] (vec (take (:k opts) docs)))
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (swap! requests conj opts) (mapv logic/normalize-search-result (th/narrow docs opts)))
                       logic/reranker-rerank! (fn [_ctx opts]
                                          (mapv (fn [c] {:document-id (:document-id c) :reasoning "ok" :fitness-score 0.5})
                                                (:candidates opts)))]
           (ontology/search-descriptions ctx {:query "q" :rerank-with-intent "i" :k 5
                                              :granularity #{:tree-class :tree-fingerprint}
-                                             :exclude? (fn [_ctx c]
-                                                         (swap! calls update (get-in c [:document-metadata :target-id]) (fnil inc 0))
-                                                         false)})
-          (is (seq @calls) "the predicate ran at least once")
-          (is (every? #(= 1 %) (vals @calls))
-              "each distinct candidate id was checked exactly once, not once per axis row"))))))
+                                             :exclude-classes ["learning:DomainFamily"]})
+          (is (= 1 (count @requests))
+              "one recall request, whatever the number of candidates and axis rows")
+          (is (= #{"learning:BehavioralSubtree" "learning:DomainFamily"} (set (:exclude-classes (first @requests))))
+              "the request excludes the named class, and the behaviours a fingerprint search never returns"))))))
 
 
 (deftest search-with-rerank-hard-caps-at-50
   (testing "When the caller asks for :k 100 with rerank, ColBERT is asked for at most 50 (the hard cap), not 200"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [captured-colbert-k (atom nil)]
-        (with-redefs [colbert/search (fn [_ctx opts]
-                                        (reset! captured-colbert-k (:k opts))
-                                        (mapv (fn [i]
+        (with-redefs [queries/recall-descriptions (fn [_ctx opts] (mapv logic/normalize-search-result (do (reset! captured-colbert-k (:k opts)) (mapv (fn [i]
                                                 {:content (str "doc " i)
                                                  :score (- 1.0 (* 0.01 i))
                                                  :rank (inc i)
@@ -462,7 +422,7 @@
                                                                      :target-id (str "t" i)
                                                                      :confidence 0.5
                                                                      :last-update "2026"}})
-                                              (range 50)))
+                                              (range 50)))))
                       logic/reranker-rerank! (fn [_ctx opts]
                                           (mapv (fn [c]
                                                   {:document-id (:document-id c)
@@ -505,16 +465,20 @@
    so callers can assert on the RESOLVED :model that actually rides the
    request — not just the workflow-def's static shape."
   [reranked-results captured-atom f]
-  (let [json-keyed (mapv (fn [r]
-                           {:document_id (:document-id r)
-                            :reasoning (:reasoning r)
-                            :fitness_score (:fitness-score r)})
-                         reranked-results)
-        payload (clojure.data.json/write-str json-keyed)]
+  (let [payload-of (fn [inputs]
+                     (mapv (fn [r]
+                             {:position (:position (first (filter #(= (:document-id r) (:document-id %))
+                                                                  (:candidates inputs))))
+                              :reasoning (:reasoning r)
+                              :fitness_score (:fitness-score r)
+                              :domain_reasoning "" :domain_coverage :unknown})
+                           reranked-results))]
     (with-redefs [ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs options]
                     (reset! captured-atom options)
-                    {:outputs {:reranked-json payload}
+                    {:outputs {:domain_description "A fake domain description."
+                               :domain_label "fake-domain"
+                               :ranked (payload-of _inputs)}
                      :usage {:total-tokens 100}
                      :model (:model options)})]
       (f))))
@@ -552,15 +516,13 @@
 (deftest search-fail-soft-on-rerank-error
   (testing "If the reranker workflow throws, search-descriptions returns the pure-ColBERT top-K stamped as fallback (post-R01 contract)"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [colbert-results [{:content "A" :score 0.9 :rank 1 :document-id "a"
                               :document_metadata {:granularity "node-type" :target-id "a"
                                                   :confidence 0.8 :last-update "2026"}}
                              {:content "B" :score 0.7 :rank 2 :document-id "b"
                               :document_metadata {:granularity "node-type" :target-id "b"
                                                   :confidence 0.5 :last-update "2026"}}]]
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-results)
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-results))
                       logic/reranker-rerank! (fn [_ctx _opts]
                                           (throw (ex-info "Simulated LLM failure" {})))]
           (let [results (ontology/search-descriptions ctx
@@ -581,12 +543,10 @@
 (deftest search-fail-soft-on-rerank-empty-result
   (testing "If the reranker returns nil/empty, search-descriptions still returns the pure-ColBERT top-K (graceful degradation)"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [colbert-results [{:content "A" :score 0.9 :rank 1 :document-id "a"
                               :document_metadata {:granularity "node-type" :target-id "a"
                                                   :confidence 0.8 :last-update "2026"}}]]
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-results)
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-results))
                       logic/reranker-rerank! (fn [_ctx _opts] nil)]
           (let [results (ontology/search-descriptions ctx
                           {:query "x"

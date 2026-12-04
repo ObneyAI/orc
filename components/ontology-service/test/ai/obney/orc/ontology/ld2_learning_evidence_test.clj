@@ -6,7 +6,7 @@
    completion carries the value log's pointers (`:read-sources`,
    `:write-sources`) exactly as a production run does; judge scores are real
    `:evaluation/record-judge-score` commands; the consolidation is requested
-   through `:ontology/request-consolidation` with `:on-demand? true`; the
+   through `:living-description/request-consolidation` with `:on-demand? true`; the
    reflection model is the scripted provider, whose captured requests are the
    reflection's recorded inputs.
 
@@ -109,7 +109,7 @@
    completions are not counted toward an automatic one."
   [ctx]
   (doseq [target-type [:node-type :node-instance :tree-fingerprint :tree-class]]
-    (cmd! ctx {:command/name :ontology/set-consolidation-threshold
+    (cmd! ctx {:command/name :living-description/set-consolidation-threshold
                :target-type target-type :threshold 1000000})))
 
 (defn- await-pred [f timeout-ms]
@@ -159,7 +159,7 @@
        (str/join "\n")))
 
 (defn- request-consolidation! [ctx target-type target-id]
-  (cmd! ctx {:command/name :ontology/request-consolidation
+  (cmd! ctx {:command/name :living-description/request-consolidation
              :target-type target-type :target-id target-id :on-demand? true}))
 
 (defn- consolidate-and-read! [ctx provider target-type target-id]
@@ -170,7 +170,7 @@
 
 (deftest chosen-runs-contribute-complete-verbatim-values-and-others-contribute-facts
   (with-ctx [ctx provider]
-    (cmd! ctx {:command/name :ontology/set-learning-run-selection
+    (cmd! ctx {:command/name :living-description/set-learning-run-selection
                :target-type :node-type :failed 1 :lowest-scored 1 :highest-scored 1
                :recent 0 :on-demand? true})
     (let [sheet-id (orc/build-workflow! ctx simple-workflow)
@@ -205,7 +205,7 @@
 
 (deftest gather-returns-the-chosen-runs-with-resolved-inputs-outputs-in-order
   (with-ctx [ctx _provider]
-    (cmd! ctx {:command/name :ontology/set-learning-run-selection
+    (cmd! ctx {:command/name :living-description/set-learning-run-selection
                :failed 0 :lowest-scored 1 :highest-scored 1})
     (let [sheet-id (orc/build-workflow! ctx simple-workflow)
           low (seed-run! ctx sheet-id "low question" 0.1)
@@ -231,7 +231,7 @@
 
 (deftest a-value-larger-than-the-budget-leaves-its-run-out-whole-and-records-it
   (with-ctx [ctx provider]
-    (cmd! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 30000})
+    (cmd! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens 30000})
     (let [sheet-id (orc/build-workflow! ctx simple-workflow)
           huge (long-text "HUGE-VALUE" 200000)
           _ (seed-run! ctx sheet-id (long-text "SMALL-LOW" 2000) 0.1)
@@ -270,11 +270,11 @@
   (with-ctx [ctx _provider]
     (is (= {:failed 2 :lowest-scored 2 :highest-scored 2}
            (ontology/get-learning-run-selection ctx :node-type)))
-    (cmd! ctx {:command/name :ontology/set-learning-run-selection
+    (cmd! ctx {:command/name :living-description/set-learning-run-selection
                :failed 5 :lowest-scored 1 :highest-scored 1})
     (is (= {:failed 5 :lowest-scored 1 :highest-scored 1}
            (ontology/get-learning-run-selection ctx :tree-class)) "tenant-wide")
-    (cmd! ctx {:command/name :ontology/set-learning-run-selection
+    (cmd! ctx {:command/name :living-description/set-learning-run-selection
                :target-type :tree-class :failed 0 :lowest-scored 3 :highest-scored 0})
     (is (= {:failed 0 :lowest-scored 3 :highest-scored 0}
            (ontology/get-learning-run-selection ctx :tree-class)) "per target type wins")
@@ -289,13 +289,13 @@
     (let [ctx (create-context {:llm-provider provider :ontology-consolidator-model "ld2-model"})]
       (try
         (quiet-thresholds! ctx)
-        (cmd! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 123456})
+        (cmd! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens 123456})
         (let [sheet-id (orc/build-workflow! ctx simple-workflow)]
           (seed-run! ctx sheet-id "one" 0.5)
           (request-consolidation! ctx :node-type :leaf)
           (let [failure (await-pred
                           #(first (into [] (es/read (:event-store ctx)
-                                                    {:types #{:ontology/description-consolidation-failed}
+                                                    {:types #{:living-description/consolidation-failed}
                                                      :tenant-id (:tenant-id ctx)})))
                           60000)]
             (is (some? failure) "a durable failure record landed")
@@ -303,14 +303,14 @@
             (doseq [part ["exceeded the model's context limit" "ld2-model"
                           "Evidence budget in force: 123456 tokens"
                           "Predicted prompt tokens: "
-                          ":ontology/set-evidence-token-budget"
+                          ":living-description/set-evidence-token-budget"
                           "model with a larger context" rejection]]
               (is (str/includes? (str (:error failure)) part) part))))
         (finally (stop-context ctx))))))
 
 (deftest an-unjudged-node-on-demand-gets-as-many-complete-runs-as-fit
   (with-ctx [ctx provider]
-    (cmd! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 14000})
+    (cmd! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens 14000})
     (let [sheet-id (orc/build-workflow! ctx simple-workflow)
           names ["RUN-A" "RUN-B" "RUN-C" "RUN-D" "RUN-E" "RUN-F" "RUN-G" "RUN-H"]
           _ (doseq [nm names]
@@ -346,7 +346,7 @@
 
 (deftest a-multi-node-chosen-run-is-narrowed-before-it-is-left-out
   (with-ctx [ctx provider]
-    (cmd! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 30000})
+    (cmd! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens 30000})
     (let [sheet-id (orc/build-workflow! ctx multi-workflow)
           result (orc/execute ctx sheet-id {:question (long-text "PRODUCER-INPUT" 4000)
                                             :padding (long-text "UNRELATED-SIDE" 90000)})

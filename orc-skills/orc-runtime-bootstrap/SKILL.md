@@ -7,7 +7,7 @@ description: Wire an ORC behavior-tree runtime for an experiment or application,
 
 Start with ORC’s tracked [agent instructions](../../AGENTS.md) and [principles](../../docs/ORC-PRINCIPLES.md). Follow the consumer project’s own instructions if it provides them. Check the actual ORC and Grain revisions before copying setup code; the pinned example in [runtime.md](references/runtime.md) is a starting point, not an API freeze.
 
-For a standalone project, use the reference's public Git `deps.edn` form and its two LMDB JVM options. Choose the lean `projects/orc-service` package for ordinary trees; add optional add-on components (for example `components/ontology-service`, `components/colbert-service`) deliberately, never a second bundle package. Resolve and execute the setup in the application's own directory before claiming it works.
+For a standalone project, use the reference's public Git `deps.edn` form and its two LMDB JVM options. Choose the lean `projects/orc-service` package for ordinary trees; add optional add-on components (for example `components/ontology-service`, with the ontology library's `colbert` companion for late-interaction search) deliberately, never a second bundle package. Resolve and execute the setup in the application's own directory before claiming it works.
 
 For mixed-family caps, checkpoint opt-out or old bounded resumes, read [durable family budgets](references/durable-family-budgets.md). Historical campaign-only counting is insufficient; verify the consuming implementation before relying on a total cap.
 
@@ -45,7 +45,7 @@ Try: “Create a disposable ORC experiment that runs one typed LLM sheet for ten
 
 ## Evaluation lifetime
 
-For judge registration, asynchronous completion handling, durable evidence and owned cleanup, read [orc-judges](../orc-judges/SKILL.md). Load evaluation registrations before the poller. At merged ORC `250de6e6de2ad95647ef6da4c69220c2bd631279`, explicit attachments run without the Living Description flag and may target any existing sheet node; the flag gates default researcher judges. Native assessment requests/outcomes are durable, while their execution still uses process-local background futures. Managed GEPA has a separate task-ledger recovery path: restore custom metric registrations and capabilities before workers, load GEPA registrations, and explicitly own recovery schedules; see [GEPA readiness](../orc-judges/references/gepa-readiness.md). This source review does not establish automatic restart execution or bounded capacity for attached judges; timeout/cancel alone does not join model or judge bodies before closing the store.
+For judge registration, asynchronous completion handling, durable evidence and owned cleanup, read [orc-judges](../orc-judges/SKILL.md). Load evaluation registrations before the poller. Explicit attachments run without the learning-judges switch and may target any existing sheet node; the switch gates default researcher judges and is the tenant's learning setting, so nothing counts toward a Living Description while it is off. Native assessment requests/outcomes are durable, while their execution still uses process-local background futures. Managed GEPA has a separate task-ledger recovery path: restore custom metric registrations and capabilities before workers, load GEPA registrations, and explicitly own recovery schedules; see [GEPA readiness](../orc-judges/references/gepa-readiness.md). This source review does not establish automatic restart execution or bounded capacity for attached judges; timeout/cancel alone does not join model or judge bodies before closing the store.
 
 ## Versioned family shutdown evidence
 
@@ -53,7 +53,7 @@ At the earlier inspected merge pin `1851212396cced2fc4533fda30b824bd4b691390`, e
 
 ## Durable recursive researchers
 
-Use [orc-repl-researcher](../orc-repl-researcher/SKILL.md) when the runtime includes adaptive researcher nodes. Enable real startup/periodic tenant recovery, reconstruct trusted process-local capabilities, and preserve the original campaign deadline/identity/budget. Configure JVM heap and projection cache independently. Epoch acceptance fences durable results; it does not guarantee instant stale-worker exit or once-only external provider spend. Use [pattern reuse](../orc-researcher-pattern-reuse/SKILL.md) when adding ontology/ColBERT, explicit index readiness and deliberate background processor topology.
+Use [orc-repl-researcher](../orc-repl-researcher/SKILL.md) when the runtime includes adaptive researcher nodes. Enable real startup/periodic tenant recovery, reconstruct trusted process-local capabilities, and preserve the original campaign deadline/identity/budget. Configure JVM heap and projection cache independently. Epoch acceptance fences durable results; it does not guarantee instant stale-worker exit or once-only external provider spend. Use [pattern reuse](../orc-researcher-pattern-reuse/SKILL.md) when adding ontology/ColBERT, an explicit description-index definition and deliberate background processor topology.
 
 ## Follow application and model contracts before live admission
 

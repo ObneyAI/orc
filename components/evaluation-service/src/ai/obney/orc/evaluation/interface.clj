@@ -27,7 +27,8 @@
             [ai.obney.orc.evaluation.core.queries :as queries]
             [ai.obney.orc.evaluation.core.read-models]
             [ai.obney.orc.evaluation.core.todo-processors :as todo-processors]
-            [ai.obney.orc.evaluation.interface.schemas]))
+            [ai.obney.orc.evaluation.interface.schemas]
+            [ai.obney.orc.integrations.interface :as integrations]))
 
 (def ->score-with-feedback
   "Create a ScoreWithFeedback with validation.
@@ -71,6 +72,13 @@
 (def DEFAULT_RUBRICS
   "Default set of rubrics for reference-free evaluation."
   logic/DEFAULT_RUBRICS)
+
+(def get-learning-judges-enabled?
+  "True when the learning-judges switch is on (default false): whether
+   evaluation runs its default learning judges. Set with
+   `:evaluation/set-learning-judges-enabled`; the legacy
+   `:ontology/set-living-description-enabled` is a temporary alias."
+  queries/learning-judges-enabled?)
 
 (def get-judge-scores
   "Return the score entries the learning loops read for the given
@@ -160,6 +168,19 @@
   "Coerce an evidence value into the value domain a judge workflow's blackboard accepts."
   logic/host-value)
 
+(def host-value-schema
+  "The schema of one host value, the value domain a judge workflow's blackboard
+   accepts for evidence: nil, string, integer, double, boolean, keyword, uuid,
+   or a vector or map of host values. A custom judge declares an evidence key
+   with it, or with `host-values`."
+  logic/host-value-schema)
+
+(def host-values
+  "`(host-values description)` is the schema of a map of host values (keyword or
+   string keys), carrying `description` for the model. The built-in judges
+   declare `:host-inputs`, `:host-outputs` and `:original-task` with it."
+  logic/host-values)
+
 (def build-judge-workflow!
   "Build (idempotently, by content) a built-in judge's workflow and return
    {:sheet-id :blackboard}. A host workflow runs it as a delegate step. Takes
@@ -171,3 +192,7 @@
   "Run one judge against evidence `{:inputs :outputs :instruction}` and return its
    outcome (never throws). `judge-config` is `{:type :grounding}` and similar."
   todo-processors/run-judge)
+
+(integrations/register-capabilities!
+  :evaluation
+  {:learning-judges-enabled? #'queries/learning-judges-enabled?})

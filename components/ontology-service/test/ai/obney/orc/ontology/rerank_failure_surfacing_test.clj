@@ -2,8 +2,8 @@
   "Tests for R01: reranker failure surfacing.
 
    Covers:
-   - :rerank-failed? optional on :ontology/task-classified event +
-     :ontology/assign-task-class command schemas
+   - :rerank-failed? optional on :classification/task-classified event +
+     :classification/assign-task-class command schemas
    - apply-rerank stamps :rerank-source :reranker on every result when
      the reranker workflow succeeds
    - apply-rerank stamps :rerank-source :colbert-fallback + :fitness-score
@@ -16,7 +16,8 @@
 
    The per-result tag + classify-task flag + event flag are all
    additive — legacy schemas/callers see no shape change."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
             [ai.obney.orc.orc-service.core.todo-processors]
@@ -24,7 +25,6 @@
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.grain.schema-util.interface :as schema-util]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -48,7 +48,7 @@
                  :reasoning         "x"
                  :classified-at     "2026-05-28T00:00:00Z"
                  :was-fresh-mint?   false}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (m/validate schema event)
           "Legacy event without :rerank-failed? remains valid")))
 
@@ -63,13 +63,13 @@
                  :classified-at     "2026-05-28T00:00:00Z"
                  :was-fresh-mint?   true
                  :rerank-failed?    true}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (m/validate schema event)
           (str "Event with :rerank-failed? should validate. Explain: "
                (pr-str (m/explain schema event))))))
 
   (testing ":rerank-failed? is declared in the schema (not just open-map extra)"
-    (let [schema (get @schema-util/registry* :ontology/task-classified)
+    (let [schema (get @schema-util/registry* :classification/task-classified)
           schema-form (m/form schema)]
       (is (some #{:rerank-failed?} (flatten (vec schema-form)))
           (str ":rerank-failed? should appear in the schema form. Got: "
@@ -85,7 +85,7 @@
                :top-candidates    []
                :reasoning         "x"
                :was-fresh-mint?   false}
-          schema (get @schema-util/registry* :ontology/assign-task-class)]
+          schema (get @schema-util/registry* :classification/assign-task-class)]
       (is (m/validate schema cmd)
           "Legacy command without :rerank-failed? remains valid")))
 
@@ -99,13 +99,13 @@
                :reasoning         "x"
                :was-fresh-mint?   true
                :rerank-failed?    true}
-          schema (get @schema-util/registry* :ontology/assign-task-class)]
+          schema (get @schema-util/registry* :classification/assign-task-class)]
       (is (m/validate schema cmd)
           (str "Command with :rerank-failed? should validate. Explain: "
                (pr-str (m/explain schema cmd))))))
 
   (testing ":rerank-failed? is declared in the assign-task-class schema"
-    (let [schema (get @schema-util/registry* :ontology/assign-task-class)
+    (let [schema (get @schema-util/registry* :classification/assign-task-class)
           schema-form (m/form schema)]
       (is (some #{:rerank-failed?} (flatten (vec schema-form)))
           (str ":rerank-failed? should appear in the schema form. Got: "
@@ -116,7 +116,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/r01-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)]
     {:event-store event-store
      :cache cache
@@ -141,48 +141,9 @@
   `(let [~sym (create-context)]
      (try ~@body (finally (stop-context ~sym)))))
 
-(defn- fake-list-indexes
-  "Stand in for the real `colbert/list-indexes`: returns a single active
-   index named 'ontology-descriptions' so latest-ontology-descriptions-index
-   resolves it."
-  [_ctx & _opts]
-  [{:index-name "ontology-descriptions"
-    :index-id   (random-uuid)
-    :created-at "2026-05-28T00:00:00Z"}])
 
-(defmacro with-discoverable-index
-  "Redefine `colbert/list-indexes` to the fake so search-descriptions's
-   index lookup resolves (it goes through list-indexes, not the event)."
-  [& body]
-  `(with-redefs [colbert/list-indexes fake-list-indexes]
-     ~@body))
 
-(defn- inject-index-created!
-  "Append a :colbert/index-created event so search-descriptions has an
-   index to find. Mirrors the pattern from reranker_test.clj.
 
-   NOTE: kept only as belt-and-suspenders / documentation of the index's
-   existence — the LOAD-BEARING discovery is the `colbert/list-indexes`
-   stub (see with-discoverable-index). search-descriptions does NOT read
-   this event."
-  [ctx]
-  (es/append (:event-store ctx)
-    {:tenant-id (:tenant-id ctx)
-     :events [(es/->event
-                {:type :colbert/index-created
-                 :tags #{}
-                 :body {:index-id (random-uuid)
-                        :index-name "ontology-descriptions"
-                        :index-path "/tmp/r01-test-index"
-                        :documents ["doc-1"]
-                        :document-ids ["id-1"]
-                        :document-count 1
-                        :passage-count 1
-                        :model-name "colbert-ir/colbertv2.0"
-                        :config {:split-documents? true
-                                 :max-document-length 256
-                                 :use-faiss? false}
-                        :created-at "2026-05-28T00:00:00Z"}})]}))
 
 (def ^:private colbert-candidates
   "Three synthetic ColBERT candidates used across cycles 2/3/4."
@@ -206,13 +167,11 @@
 (deftest apply-rerank-success-stamps-rerank-source-reranker
   (testing "When the reranker returns valid results, every search-descriptions result has :rerank-source :reranker"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
       (let [fake-rerank [{:document-id "a" :reasoning "primary" :fitness-score 0.9}
                          {:document-id "b" :reasoning "secondary" :fitness-score 0.7}
                          {:document-id "c" :reasoning "tertiary" :fitness-score 0.5}]]
-        (with-discoverable-index
-         (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+        (do
+         (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                        logic/reranker-rerank! (fn [_ctx _opts] fake-rerank)]
           (let [results (ontology/search-descriptions ctx
                           {:query "x"
@@ -231,10 +190,8 @@
 (deftest apply-rerank-fallback-nil-stamps-colbert-fallback
   (testing "When the reranker returns nil, every result has :rerank-source :colbert-fallback + :fitness-score nil + :reasoning nil"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
-      (with-discoverable-index
-       (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+      (do
+       (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                      logic/reranker-rerank! (fn [_ctx _opts] nil)]
         (let [results (ontology/search-descriptions ctx
                         {:query "x"
@@ -257,10 +214,8 @@
 (deftest apply-rerank-fallback-throw-stamps-colbert-fallback
   (testing "When the reranker throws, fallback path produces colbert-fallback-stamped results just like the nil-return case"
     (with-test-ctx [ctx]
-      (inject-index-created! ctx)
-      (Thread/sleep 100)
-      (with-discoverable-index
-       (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+      (do
+       (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                      logic/reranker-rerank! (fn [_ctx _opts]
                                          (throw (ex-info "synthetic rerank failure" {})))]
         (let [results (ontology/search-descriptions ctx
@@ -331,7 +286,7 @@
             tick-id  (random-uuid)
             node-id  (random-uuid)
             assigned (random-uuid)
-            cmd {:command/name :ontology/assign-task-class
+            cmd {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -346,18 +301,18 @@
         (cp/process-command (assoc ctx :command cmd))
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/task-classified}}))
+                                        :types #{:classification/task-classified}}))
               event (first events)]
           (is (= 1 (count events)))
           (is (true? (:rerank-failed? event))
               "Event body carries :rerank-failed? true from the command")
-          (let [schema (get @schema-util/registry* :ontology/task-classified)]
+          (let [schema (get @schema-util/registry* :classification/task-classified)]
             (is (m/validate schema event)
                 "Event with :rerank-failed? still validates"))))))
 
   (testing "Command WITHOUT :rerank-failed? → event omits the field"
     (with-test-ctx [ctx]
-      (let [cmd {:command/name :ontology/assign-task-class
+      (let [cmd {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id (random-uuid)
@@ -371,7 +326,7 @@
         (cp/process-command (assoc ctx :command cmd))
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/task-classified}}))
+                                        :types #{:classification/task-classified}}))
               event (first events)]
           (is (= 1 (count events)))
           (is (not (contains? event :rerank-failed?))
@@ -407,7 +362,7 @@
                 _ (run-wedge! node wedge-ctx)
                 events (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/task-classified}}))
+                                          :types #{:classification/task-classified}}))
                 event (first events)]
             (is (= 1 (count events)))
             (is (true? (:rerank-failed? event))
@@ -431,7 +386,7 @@
                 _ (run-wedge! node wedge-ctx)
                 events (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/task-classified}}))
+                                          :types #{:classification/task-classified}}))
                 event (first events)]
             (is (= 1 (count events)))
             (is (not (contains? event :rerank-failed?))

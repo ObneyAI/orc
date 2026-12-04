@@ -53,7 +53,7 @@
 (deftest judges-on-a-sequence-and-a-delegate-assess-their-completions
   (h/with-async-test-context [ctx]
     (reset! judge-calls [])
-    (h/run-and-apply! ctx {:command/name :ontology/set-living-description-enabled
+    (h/run-and-apply! ctx {:command/name :evaluation/set-learning-judges-enabled
                            :command/id (random-uuid)
                            :command/timestamp (time/now)
                            :enabled? true})

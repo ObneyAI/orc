@@ -93,7 +93,7 @@ The scored assessment has a band and a score and no `:feedback` key. A monitorin
 
 ## Write a custom judge
 
-A custom judge is a workflow. The runtime hands it `:host-inputs`, `:host-outputs`, `:host-instruction` and, when the judge declares them as blackboard keys, `:rubric` and `:original-task`. With a rubric, write a `:band` (and `:feedback` when the rubric requires it). Without a rubric, write a `:score` in `[0,1]`.
+A custom judge is a workflow. The runtime hands it `:host-inputs`, `:host-outputs`, `:host-instruction` and, when the judge declares them as blackboard keys, `:rubric` and `:original-task`. With a rubric, write a `:band` (and `:feedback` when the rubric requires it). Without a rubric, write a `:score` in `[0,1]`. Declare each evidence key with `evaluation/host-values` (a map of host values) or `evaluation/host-value-schema` (one host value): nil, string, integer, double, boolean, keyword, uuid, and vectors and maps of those. The runtime coerces the evidence into that domain, and `:any` schemas are refused.
 
 ```clojure
 ;; docs-example: custom-judge
@@ -108,8 +108,8 @@ A custom judge is a workflow. The runtime hands it `:host-inputs`, `:host-output
 (def label-judge-workflow
   (sheet/workflow "docs-label-judge"
     (sheet/blackboard
-     {:host-inputs [:map-of :keyword [:any {:description "Values the assessed node read"}]]
-      :host-outputs [:map-of :keyword [:any {:description "Values the assessed node wrote"}]]
+     {:host-inputs (evaluation/host-values "Values the assessed node read")
+      :host-outputs (evaluation/host-values "Values the assessed node wrote")
       :host-instruction [:string {:description "The assessed node's instruction"}]
       :rubric [:map [:bands [:map-of :int :string]]
                [:criterion {:optional true} :string]
@@ -189,7 +189,7 @@ A judge attaches to any node. A judged composite makes its tree run durably. A c
     {:score (if (and (= #{"step" "finish"} (set executed)) (= [:scored] children)) 1.0 0.0)
      :feedback (str "Executed " (count executed) " nodes; child assessments: " children)}))
 
-(def any-map [:map-of :keyword [:any {:description "Any value"}]])
+(def any-map (evaluation/host-values "Any value"))
 
 (defn judge-workflow-with [workflow-name fn-name extra-keys]
   (sheet/workflow workflow-name

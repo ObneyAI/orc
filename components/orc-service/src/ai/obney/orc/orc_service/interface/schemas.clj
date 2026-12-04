@@ -772,12 +772,6 @@
     [:node-id :uuid]
     [:instruction :string]]
 
-   :sheet/set-node-context
-   [:map
-    [:sheet-id :uuid]
-    [:node-id :uuid]
-    [:context logic/workflow-values]]
-
    :sheet/set-node-io
    [:map
     [:sheet-id :uuid]

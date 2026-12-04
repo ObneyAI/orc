@@ -1,0 +1,641 @@
+{:scenario :d-emitted-tree-enrichment-and-corroboration,
+ :covers
+ [:enrichment/campaign-corroboration
+  :enrichment/emitted-tree-failure
+  :enrichment/emitted-tree-success],
+ :events
+ [{:assigned-tree-id #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :classified-at "2026-11-27T18:44:47.520376-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "42675a38-5840-4868-8e60-f89773ac0484",
+   :source-tick-id #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4",
+   :event/tags
+   #{[:description-target #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3"]
+     [:tick #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.520574Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-9e20-7004-8d3d-8434292bd4e2",
+   :confidence 0.95,
+   :source-sheet-id #uuid "504fe606-247f-445f-8560-5287aff70043",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:47.521572Z",
+   :dimensions [],
+   :event/tags
+   #{[:node #uuid "72e49bc7-779e-49a0-9d22-6daadb2a845a"]
+     [:tick #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4"]
+     [:sheet #uuid "504fe606-247f-445f-8560-5287aff70043"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.521669Z",
+   :node-id #uuid "72e49bc7-779e-49a0-9d22-6daadb2a845a",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "504fe606-247f-445f-8560-5287aff70043",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-9e21-7023-9f8d-339aa4ef70fc"}
+  {:assigned-tree-id #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :classified-at "2026-11-27T18:44:47.521821-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "d6112228-d00d-4592-b268-e9a00766cf0c",
+   :source-tick-id #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053",
+   :event/tags
+   #{[:description-target #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3"]
+     [:tick #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.521917Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-9e21-7025-a52c-4cd257d1aa3e",
+   :confidence 0.95,
+   :source-sheet-id #uuid "c7652786-8463-450d-a1f0-8b5fd2152216",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:47.522025Z",
+   :dimensions [],
+   :event/tags
+   #{[:tick #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053"]
+     [:node #uuid "322f2bdf-b7fa-483d-8ad6-bc125e0e26a5"]
+     [:sheet #uuid "c7652786-8463-450d-a1f0-8b5fd2152216"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.522098Z",
+   :node-id #uuid "322f2bdf-b7fa-483d-8ad6-bc125e0e26a5",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "c7652786-8463-450d-a1f0-8b5fd2152216",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-9e22-702f-adc3-1d4720527603"}
+  {:tick-id #uuid "3aaba984-29b6-40f6-8682-a93c5b98c82c",
+   :generated-tree (sequence (llm "plan") (llm "act")),
+   :total-usage {},
+   :tree-fingerprint "fp-worked",
+   :source-tick-id #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4",
+   :duration-ms 10,
+   :event/tags
+   #{[:tick #uuid "3aaba984-29b6-40f6-8682-a93c5b98c82c"]
+     [:sheet #uuid "8765be9a-becf-460f-a727-6034b488f43e"]
+     [:source-tick #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4"]},
+   :task-fingerprint "oracle-task",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.529724Z",
+   :status :success,
+   :event/type :sheet/rlm-tree-execution-completed,
+   :generated-tree-source "(sequence (llm \"plan\") (llm \"act\"))",
+   :sheet-id #uuid "8765be9a-becf-460f-a727-6034b488f43e",
+   :event/id #uuid "01a21f9c-9e29-700b-96d3-81e6436565d1",
+   :timestamp #time/instant "2026-11-28T00:44:47.526657Z",
+   :trajectory [],
+   :source-sheet-id #uuid "504fe606-247f-445f-8560-5287aff70043"}
+  {:evidence-event-count 0,
+   :claim-set-version 0,
+   :event/tags
+   #{[:claim-target #uuid "4f6b1bce-079a-33a9-80b9-96d1f8f08ee4"]},
+   :recorded-at "2026-11-27T18:44:47.532219-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.532330Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9e2c-7024-a5d5-9b08e142a1f1",
+   :target-identifier #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :deltas
+   [{:kind :strength,
+     :content
+     "emits the fp-worked worked tree for tasks of this class",
+     :context-guard nil,
+     :recommendation "(sequence (llm \"plan\") (llm \"act\"))",
+     :episodes [],
+     :from-legacy-corpus false,
+     :evidence-basis :emitted-artifact-outcome,
+     :operation :add}]}
+  {:tick-id #uuid "68b117ba-9f60-48a9-ae19-55b2d540371b",
+   :generated-tree (sequence (llm "plan") (llm "act")),
+   :total-usage {},
+   :tree-fingerprint "fp-worked",
+   :source-tick-id #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053",
+   :duration-ms 10,
+   :event/tags
+   #{[:source-tick #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053"]
+     [:tick #uuid "68b117ba-9f60-48a9-ae19-55b2d540371b"]
+     [:sheet #uuid "f674fd73-b49c-44d5-abc9-54607a0e2ae9"]},
+   :task-fingerprint "oracle-task",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.532709Z",
+   :status :success,
+   :event/type :sheet/rlm-tree-execution-completed,
+   :generated-tree-source "(sequence (llm \"plan\") (llm \"act\"))",
+   :sheet-id #uuid "f674fd73-b49c-44d5-abc9-54607a0e2ae9",
+   :event/id #uuid "01a21f9c-9e2c-7026-9b56-fa87f988f3ad",
+   :timestamp #time/instant "2026-11-28T00:44:47.532601Z",
+   :trajectory [],
+   :source-sheet-id #uuid "c7652786-8463-450d-a1f0-8b5fd2152216"}
+  {:evidence-event-count 0,
+   :claim-set-version 1,
+   :event/tags
+   #{[:claim-target #uuid "4f6b1bce-079a-33a9-80b9-96d1f8f08ee4"]},
+   :recorded-at "2026-11-27T18:44:47.533237-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.533329Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9e2d-70f9-a7e0-6a64b65e511e",
+   :target-identifier #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :deltas
+   [{:content
+     "emits the fp-worked worked tree for tasks of this class",
+     :operation :support,
+     :from-legacy-corpus false,
+     :recommendation "(sequence (llm \"plan\") (llm \"act\"))",
+     :episodes [],
+     :context-guard nil,
+     :kind :strength,
+     :target-claim "01a21f9c-9e2c-7024-a5d5-9b08e142a1f1#0",
+     :evidence-basis :emitted-artifact-outcome}]}
+  {:tick-id #uuid "e37f8995-a86b-4d6e-947d-5c6b153d58ec",
+   :generated-tree (sequence (llm "plan") (llm "act")),
+   :total-usage {},
+   :tree-fingerprint "fp-worked",
+   :source-tick-id #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053",
+   :duration-ms 10,
+   :event/tags
+   #{[:sheet #uuid "3de7e389-a1dc-49d9-b82f-40a35a38e12d"]
+     [:source-tick #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053"]
+     [:tick #uuid "e37f8995-a86b-4d6e-947d-5c6b153d58ec"]},
+   :task-fingerprint "oracle-task",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.533550Z",
+   :status :success,
+   :event/type :sheet/rlm-tree-execution-completed,
+   :generated-tree-source
+   "(sequence (llm \"plan\") (llm \"act\" :retries 1))",
+   :sheet-id #uuid "3de7e389-a1dc-49d9-b82f-40a35a38e12d",
+   :event/id #uuid "01a21f9c-9e2d-70fb-a6fd-6308867dd47f",
+   :timestamp #time/instant "2026-11-28T00:44:47.533456Z",
+   :trajectory [],
+   :source-sheet-id #uuid "c7652786-8463-450d-a1f0-8b5fd2152216"}
+  {:evidence-event-count 0,
+   :claim-set-version 2,
+   :event/tags
+   #{[:claim-target #uuid "4f6b1bce-079a-33a9-80b9-96d1f8f08ee4"]},
+   :recorded-at "2026-11-27T18:44:47.533975-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.534061Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9e2e-7067-9cd7-656da0bb3d5e",
+   :target-identifier #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :deltas
+   [{:content
+     "emits the fp-worked worked tree for tasks of this class",
+     :operation :edit,
+     :from-legacy-corpus false,
+     :recommendation
+     "(sequence (llm \"plan\") (llm \"act\" :retries 1))",
+     :episodes [],
+     :context-guard nil,
+     :kind :strength,
+     :target-claim "01a21f9c-9e2c-7024-a5d5-9b08e142a1f1#0",
+     :evidence-basis :emitted-artifact-outcome}]}
+  {:tick-id #uuid "fd48668e-03a6-4420-8c75-11b53f1bdcc6",
+   :generated-tree (llm "one-shot"),
+   :total-usage {},
+   :tree-fingerprint "fp-failed",
+   :source-tick-id #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4",
+   :duration-ms 10,
+   :event/tags
+   #{[:sheet #uuid "30450562-a6e0-4351-ab9a-d59203348c30"]
+     [:tick #uuid "fd48668e-03a6-4420-8c75-11b53f1bdcc6"]
+     [:source-tick #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4"]},
+   :task-fingerprint "oracle-task",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.534268Z",
+   :status :failure,
+   :event/type :sheet/rlm-tree-execution-completed,
+   :generated-tree-source "(llm \"one-shot\")",
+   :sheet-id #uuid "30450562-a6e0-4351-ab9a-d59203348c30",
+   :event/id #uuid "01a21f9c-9e2e-7069-b765-d4c3266f495d",
+   :timestamp #time/instant "2026-11-28T00:44:47.534181Z",
+   :trajectory [],
+   :source-sheet-id #uuid "504fe606-247f-445f-8560-5287aff70043"}
+  {:evidence-event-count 0,
+   :claim-set-version 3,
+   :event/tags
+   #{[:claim-target #uuid "4f6b1bce-079a-33a9-80b9-96d1f8f08ee4"]},
+   :recorded-at "2026-11-27T18:44:47.534723-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.534809Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9e2e-706b-b719-542b4552fc40",
+   :target-identifier #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :deltas
+   [{:kind :weakness,
+     :content
+     "emitted the fp-failed tree for tasks of this class and it failed",
+     :context-guard nil,
+     :recommendation "(llm \"one-shot\")",
+     :episodes [],
+     :from-legacy-corpus false,
+     :evidence-basis :emitted-artifact-outcome,
+     :operation :add}]}
+  {:tick-id #uuid "8851fcc6-1a52-43be-9688-72745cf0cefe",
+   :generated-tree (llm "one-shot"),
+   :total-usage {},
+   :tree-fingerprint "fp-failed",
+   :source-tick-id #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053",
+   :duration-ms 10,
+   :event/tags
+   #{[:sheet #uuid "bc706c72-03ce-4720-8f55-90885aa8c469"]
+     [:source-tick #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053"]
+     [:tick #uuid "8851fcc6-1a52-43be-9688-72745cf0cefe"]},
+   :task-fingerprint "oracle-task",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.534998Z",
+   :status :failure,
+   :event/type :sheet/rlm-tree-execution-completed,
+   :generated-tree-source "(llm \"one-shot\")",
+   :sheet-id #uuid "bc706c72-03ce-4720-8f55-90885aa8c469",
+   :event/id #uuid "01a21f9c-9e2f-70a4-8280-7b81461788da",
+   :timestamp #time/instant "2026-11-28T00:44:47.534917Z",
+   :trajectory [],
+   :source-sheet-id #uuid "c7652786-8463-450d-a1f0-8b5fd2152216"}
+  {:evidence-event-count 0,
+   :claim-set-version 4,
+   :event/tags
+   #{[:claim-target #uuid "4f6b1bce-079a-33a9-80b9-96d1f8f08ee4"]},
+   :recorded-at "2026-11-27T18:44:47.535400-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.535480Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9e2f-70a6-a3b7-7b5c5800e9c9",
+   :target-identifier #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :deltas
+   [{:content
+     "emitted the fp-failed tree for tasks of this class and it failed",
+     :operation :support,
+     :from-legacy-corpus false,
+     :recommendation "(llm \"one-shot\")",
+     :episodes [],
+     :context-guard nil,
+     :kind :weakness,
+     :target-claim "01a21f9c-9e2e-706b-b719-542b4552fc40#0",
+     :evidence-basis :emitted-artifact-outcome}]}
+  {:tick-id #uuid "027ca964-6f65-4cda-8b0f-5d98942935a8",
+   :generated-tree (sequence (llm "plan") (llm "act")),
+   :total-usage {},
+   :source-tick-id #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4",
+   :duration-ms 10,
+   :event/tags
+   #{[:tick #uuid "027ca964-6f65-4cda-8b0f-5d98942935a8"]
+     [:sheet #uuid "4ac0e545-fe2c-4a33-a258-11270107f4e5"]
+     [:source-tick #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4"]},
+   :task-fingerprint "oracle-task",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.535705Z",
+   :status :success,
+   :event/type :sheet/rlm-tree-execution-completed,
+   :generated-tree-source "(sequence (llm \"plan\") (llm \"act\"))",
+   :sheet-id #uuid "4ac0e545-fe2c-4a33-a258-11270107f4e5",
+   :event/id #uuid "01a21f9c-9e2f-70a8-b669-cebba313ec74",
+   :timestamp #time/instant "2026-11-28T00:44:47.535613Z",
+   :trajectory [],
+   :source-sheet-id #uuid "504fe606-247f-445f-8560-5287aff70043"}
+  {:assigned-tree-id #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :source-node-id #uuid "e0e5ea6c-cce5-443d-ad7a-3d7533cb5fa6",
+   :source-tick-id #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4",
+   :event/tags
+   #{[:description-target #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3"]
+     [:tick #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4"]
+     [:node #uuid "e0e5ea6c-cce5-443d-ad7a-3d7533cb5fa6"]},
+   :recorded-at "2026-01-01T00:00:00Z",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.535921Z",
+   :verdict :success,
+   :event/type :ontology/tree-class-occurrence-recorded,
+   :source-completion-event-id
+   #uuid "ee2552d7-8e06-440f-be63-14155b2fb016",
+   :event/id #uuid "01a21f9c-9e2f-70aa-b75a-fb7f1a483d75",
+   :source-sheet-id #uuid "504fe606-247f-445f-8560-5287aff70043"}
+  {:evidence-event-count 0,
+   :claim-set-version 5,
+   :event/tags
+   #{[:claim-target #uuid "4f6b1bce-079a-33a9-80b9-96d1f8f08ee4"]},
+   :recorded-at "2026-11-27T18:44:47.536820-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.536905Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9e30-7046-81f5-1e573f45ac52",
+   :target-identifier #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :deltas
+   [{:content
+     "emits the fp-worked worked tree for tasks of this class",
+     :operation :support,
+     :from-legacy-corpus false,
+     :recommendation
+     "(sequence (llm \"plan\") (llm \"act\" :retries 1))",
+     :episodes [],
+     :context-guard nil,
+     :kind :strength,
+     :target-claim "01a21f9c-9e2c-7024-a5d5-9b08e142a1f1#0",
+     :evidence-basis :campaign-verdict}]}
+  {:assigned-tree-id #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :source-node-id #uuid "03ed6118-b148-4ad3-a85f-f0ea8dda17e5",
+   :source-tick-id #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053",
+   :event/tags
+   #{[:description-target #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3"]
+     [:tick #uuid "6342eb09-d3b8-41a0-86ca-fe701e6c5053"]
+     [:node #uuid "03ed6118-b148-4ad3-a85f-f0ea8dda17e5"]},
+   :recorded-at "2026-01-01T00:00:00Z",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.537012Z",
+   :verdict :success,
+   :event/type :ontology/tree-class-occurrence-recorded,
+   :source-completion-event-id
+   #uuid "f39c5119-0df1-450a-aa39-36342aa6e1ca",
+   :event/id #uuid "01a21f9c-9e31-709b-a7fc-4c103cbf56ad",
+   :source-sheet-id #uuid "c7652786-8463-450d-a1f0-8b5fd2152216"}
+  {:evidence-event-count 0,
+   :claim-set-version 6,
+   :event/tags
+   #{[:claim-target #uuid "4f6b1bce-079a-33a9-80b9-96d1f8f08ee4"]},
+   :recorded-at "2026-11-27T18:44:47.537410-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.537491Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9e31-709d-9444-2a7e77a406db",
+   :target-identifier #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :deltas
+   [{:content
+     "emits the fp-worked worked tree for tasks of this class",
+     :operation :support,
+     :from-legacy-corpus false,
+     :recommendation
+     "(sequence (llm \"plan\") (llm \"act\" :retries 1))",
+     :episodes [],
+     :context-guard nil,
+     :kind :strength,
+     :target-claim "01a21f9c-9e2c-7024-a5d5-9b08e142a1f1#0",
+     :evidence-basis :campaign-verdict}]}
+  {:assigned-tree-id #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3",
+   :source-node-id #uuid "21671671-76d3-44ed-8310-9914fcfa95b0",
+   :source-tick-id #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4",
+   :event/tags
+   #{[:node #uuid "21671671-76d3-44ed-8310-9914fcfa95b0"]
+     [:description-target #uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3"]
+     [:tick #uuid "03a27695-40a7-4b16-a088-96f5d0a861e4"]},
+   :recorded-at "2026-01-01T00:00:00Z",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:47.537588Z",
+   :verdict :failure,
+   :event/type :ontology/tree-class-occurrence-recorded,
+   :source-completion-event-id
+   #uuid "a0e33572-4c5a-4700-b52c-526fca165a2e",
+   :event/id #uuid "01a21f9c-9e31-709f-8a1f-7541439a1f6f",
+   :source-sheet-id #uuid "504fe606-247f-445f-8560-5287aff70043"}],
+ :outputs
+ {:descriptions
+  {:tree-class
+   {#uuid "cf3c4321-b5e2-4425-8cf1-eb045a32e9a3"
+    {:claims
+     [{:updated-at "2026-11-27T18:44:47.537410-06:00",
+       :verdict-corroborations 2,
+       :claim-id "01a21f9c-9e2c-7024-a5d5-9b08e142a1f1#0",
+       :content
+       "emits the fp-worked worked tree for tasks of this class",
+       :support 6,
+       :recommendation
+       "(sequence (llm \"plan\") (llm \"act\" :retries 1))",
+       :context-guard nil,
+       :status :candidate,
+       :kind :strength,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:47.532219-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :emitted-artifact-outcome}
+      {:updated-at "2026-11-27T18:44:47.535400-06:00",
+       :claim-id "01a21f9c-9e2e-706b-b719-542b4552fc40#0",
+       :content
+       "emitted the fp-failed tree for tasks of this class and it failed",
+       :support 3,
+       :recommendation "(llm \"one-shot\")",
+       :context-guard nil,
+       :status :candidate,
+       :kind :weakness,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:47.534723-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :emitted-artifact-outcome}],
+     :retired-claims [],
+     :current
+     {:capabilities [],
+      :representative-uses [],
+      :avoid-when [],
+      :strengths
+      [{:trait
+        "emits the fp-worked worked tree for tasks of this class",
+        :confidence 0.6666666666666666,
+        :evidence-count 0,
+        :recommended-pattern
+        "(sequence (llm \"plan\") (llm \"act\" :retries 1))",
+        :first-observed-at "2026-11-27T18:44:47.532219-06:00",
+        :last-reinforced-at "2026-11-27T18:44:47.537410-06:00",
+        :verdict-corroborations 2}],
+      :weaknesses
+      [{:trait
+        "emitted the fp-failed tree for tasks of this class and it failed",
+        :confidence 0.5,
+        :evidence-count 0,
+        :recommended-alternative "(llm \"one-shot\")",
+        :first-observed-at "2026-11-27T18:44:47.534723-06:00",
+        :last-reinforced-at "2026-11-27T18:44:47.535400-06:00"}],
+      :summary
+      "Strengths: emits the fp-worked worked tree for tasks of this class. Known weaknesses: emitted the fp-failed tree for tasks of this class and it failed.",
+      :version 7,
+      :consolidated-from-event-count 0},
+     :updated-at "2026-11-27T18:44:47.537410-06:00",
+     :history
+     [{:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when [],
+        :strengths
+        [{:trait
+          "emits the fp-worked worked tree for tasks of this class",
+          :confidence 0.4,
+          :evidence-count 0,
+          :recommended-pattern
+          "(sequence (llm \"plan\") (llm \"act\"))",
+          :first-observed-at "2026-11-27T18:44:47.532219-06:00",
+          :last-reinforced-at "2026-11-27T18:44:47.532219-06:00"}],
+        :weaknesses [],
+        :summary
+        "Strengths: emits the fp-worked worked tree for tasks of this class.",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:47.532219-06:00",
+       :event-id #uuid "01a21f9c-9e2c-7024-a5d5-9b08e142a1f1"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when [],
+        :strengths
+        [{:trait
+          "emits the fp-worked worked tree for tasks of this class",
+          :confidence 0.5,
+          :evidence-count 0,
+          :recommended-pattern
+          "(sequence (llm \"plan\") (llm \"act\"))",
+          :first-observed-at "2026-11-27T18:44:47.532219-06:00",
+          :last-reinforced-at "2026-11-27T18:44:47.533237-06:00"}],
+        :weaknesses [],
+        :summary
+        "Strengths: emits the fp-worked worked tree for tasks of this class.",
+        :version 2,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:47.533237-06:00",
+       :event-id #uuid "01a21f9c-9e2d-70f9-a7e0-6a64b65e511e"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when [],
+        :strengths
+        [{:trait
+          "emits the fp-worked worked tree for tasks of this class",
+          :confidence 0.5714285714285714,
+          :evidence-count 0,
+          :recommended-pattern
+          "(sequence (llm \"plan\") (llm \"act\" :retries 1))",
+          :first-observed-at "2026-11-27T18:44:47.532219-06:00",
+          :last-reinforced-at "2026-11-27T18:44:47.533975-06:00"}],
+        :weaknesses [],
+        :summary
+        "Strengths: emits the fp-worked worked tree for tasks of this class.",
+        :version 3,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:47.533975-06:00",
+       :event-id #uuid "01a21f9c-9e2e-7067-9cd7-656da0bb3d5e"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when [],
+        :strengths
+        [{:trait
+          "emits the fp-worked worked tree for tasks of this class",
+          :confidence 0.5714285714285714,
+          :evidence-count 0,
+          :recommended-pattern
+          "(sequence (llm \"plan\") (llm \"act\" :retries 1))",
+          :first-observed-at "2026-11-27T18:44:47.532219-06:00",
+          :last-reinforced-at "2026-11-27T18:44:47.533975-06:00"}],
+        :weaknesses
+        [{:trait
+          "emitted the fp-failed tree for tasks of this class and it failed",
+          :confidence 0.4,
+          :evidence-count 0,
+          :recommended-alternative "(llm \"one-shot\")",
+          :first-observed-at "2026-11-27T18:44:47.534723-06:00",
+          :last-reinforced-at "2026-11-27T18:44:47.534723-06:00"}],
+        :summary
+        "Strengths: emits the fp-worked worked tree for tasks of this class. Known weaknesses: emitted the fp-failed tree for tasks of this class and it failed.",
+        :version 4,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:47.534723-06:00",
+       :event-id #uuid "01a21f9c-9e2e-706b-b719-542b4552fc40"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when [],
+        :strengths
+        [{:trait
+          "emits the fp-worked worked tree for tasks of this class",
+          :confidence 0.5714285714285714,
+          :evidence-count 0,
+          :recommended-pattern
+          "(sequence (llm \"plan\") (llm \"act\" :retries 1))",
+          :first-observed-at "2026-11-27T18:44:47.532219-06:00",
+          :last-reinforced-at "2026-11-27T18:44:47.533975-06:00"}],
+        :weaknesses
+        [{:trait
+          "emitted the fp-failed tree for tasks of this class and it failed",
+          :confidence 0.5,
+          :evidence-count 0,
+          :recommended-alternative "(llm \"one-shot\")",
+          :first-observed-at "2026-11-27T18:44:47.534723-06:00",
+          :last-reinforced-at "2026-11-27T18:44:47.535400-06:00"}],
+        :summary
+        "Strengths: emits the fp-worked worked tree for tasks of this class. Known weaknesses: emitted the fp-failed tree for tasks of this class and it failed.",
+        :version 5,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:47.535400-06:00",
+       :event-id #uuid "01a21f9c-9e2f-70a6-a3b7-7b5c5800e9c9"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when [],
+        :strengths
+        [{:trait
+          "emits the fp-worked worked tree for tasks of this class",
+          :confidence 0.625,
+          :evidence-count 0,
+          :recommended-pattern
+          "(sequence (llm \"plan\") (llm \"act\" :retries 1))",
+          :first-observed-at "2026-11-27T18:44:47.532219-06:00",
+          :last-reinforced-at "2026-11-27T18:44:47.536820-06:00",
+          :verdict-corroborations 1}],
+        :weaknesses
+        [{:trait
+          "emitted the fp-failed tree for tasks of this class and it failed",
+          :confidence 0.5,
+          :evidence-count 0,
+          :recommended-alternative "(llm \"one-shot\")",
+          :first-observed-at "2026-11-27T18:44:47.534723-06:00",
+          :last-reinforced-at "2026-11-27T18:44:47.535400-06:00"}],
+        :summary
+        "Strengths: emits the fp-worked worked tree for tasks of this class. Known weaknesses: emitted the fp-failed tree for tasks of this class and it failed.",
+        :version 6,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:47.536820-06:00",
+       :event-id #uuid "01a21f9c-9e30-7046-81f5-1e573f45ac52"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when [],
+        :strengths
+        [{:trait
+          "emits the fp-worked worked tree for tasks of this class",
+          :confidence 0.6666666666666666,
+          :evidence-count 0,
+          :recommended-pattern
+          "(sequence (llm \"plan\") (llm \"act\" :retries 1))",
+          :first-observed-at "2026-11-27T18:44:47.532219-06:00",
+          :last-reinforced-at "2026-11-27T18:44:47.537410-06:00",
+          :verdict-corroborations 2}],
+        :weaknesses
+        [{:trait
+          "emitted the fp-failed tree for tasks of this class and it failed",
+          :confidence 0.5,
+          :evidence-count 0,
+          :recommended-alternative "(llm \"one-shot\")",
+          :first-observed-at "2026-11-27T18:44:47.534723-06:00",
+          :last-reinforced-at "2026-11-27T18:44:47.535400-06:00"}],
+        :summary
+        "Strengths: emits the fp-worked worked tree for tasks of this class. Known weaknesses: emitted the fp-failed tree for tasks of this class and it failed.",
+        :version 7,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:47.537410-06:00",
+       :event-id #uuid "01a21f9c-9e31-709d-9444-2a7e77a406db"}],
+     :claim-set-version 7}}},
+  :claim-guard {}}}

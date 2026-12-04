@@ -19,7 +19,6 @@
   (:require [runner]
             [clojure.string :as str]
             [ai.obney.orc.orc-service.core.todo-processors :as tp]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.orc.ontology.interface :as ont]))
 
 (def coding-task
@@ -46,7 +45,7 @@
         wedge-ctx (assoc ctx :sheet-id sheet-id :tick-id (random-uuid))
         node (make-node instruction)
         classified (tp/maybe-auto-classify-and-set-context node wedge-ctx)
-        payload (get-in classified [:context :r05-classifier])
+        payload (get-in classified [:orc.runtime/classification :r05-classifier])
         rendered (tp/apply-r05-classifier-context classified wedge-ctx)
         prepend (let [inst (:instruction rendered)
                       parts (str/split inst #"\n---\n" 2)]
@@ -80,10 +79,6 @@
     (runner/start!)
     (let [ctx (runner/current-context)]
       (println "\n--- HARNESS SANITY ---")
-      (let [idxs (filter #(= "ontology-descriptions" (:index-name %))
-                         (colbert/list-indexes ctx))]
-        (println "ontology-descriptions indexes built:" (count idxs)))
-      (println "reindex-state:" (pr-str (ont/get-reindex-state ctx)))
       (let [coding (render-for ctx "CODING TASK (above-threshold expected)" coding-task)
             ood (render-for ctx "OOD TASK (below-threshold / mint expected)" ood-task)]
         (println "\n\n=== ASSERTIONS (real render) ===")
@@ -104,5 +99,4 @@
       (.printStackTrace t))
     (finally
       (try (runner/stop!) (catch Throwable _ nil))
-      (try (colbert/stop-bridge!) (catch Throwable _ nil))
       (shutdown-agents))))

@@ -922,8 +922,8 @@ seed it back into the next GEPA run to inherit via `:inherit-from-previous true`
 
 The `ontology` component is **not** the three-layer ORC taxonomy (Failure / Success /
 Problem). That taxonomy is ORC's own *internal* graph — one tenant of the substrate.
-The substrate itself is a general-purpose event-sourced concept graph with DJL embeddings
-you can use for anything:
+The substrate itself is a general-purpose event-sourced concept graph (the `ai.obney/ontology`
+library) with searchable indexes you can use for anything:
 
 - **Domain knowledge graphs**: contract clauses, medical codes, product classifications
 - **Document memory**: ingest a corpus and search by semantic similarity at runtime
@@ -938,17 +938,17 @@ For a curated graph, start with an empty ontology and use the supported public m
 functions. The lifecycle and every lookup are tenant-scoped through `ctx`.
 
 ```clojure
-(require '[ai.obney.orc.ontology.interface :as ontology])
+(require '[ai.obney.ontology.interface :as lib])
 
 (def memory
-  (ontology/create-ontology!
+  (lib/create-ontology!
    ctx {:name "Contract concepts"
         :scope :custom
         :base-uri "urn:contracts:"}))
 
 (def memory-id (:ontology-id memory))
 
-(ontology/create-concept!
+(lib/create-concept!
  ctx memory-id
  {:uri "urn:contracts:governing-law"
   :label "Governing law"
@@ -956,172 +956,96 @@ functions. The lifecycle and every lookup are tenant-scoped through `ctx`.
   :scope :custom
   :provenance {:kind :human-authored}})
 
-(ontology/get-concept-by-uri ctx memory-id "urn:contracts:governing-law")
+(lib/get-concept-by-uri ctx memory-id "urn:contracts:governing-law")
 ```
 
-Keep a caller-generated `:command/id` with any outbound mutation and reuse it after a
-lost response; retrying the same ID does not append a duplicate. Duplicate URIs within
+Persist a caller-generated `:request-id` with each graph mutation. If a response is lost, retry the same payload and request ID to recover its original result. Duplicate URIs within
 one ontology are rejected, while the same URI in a different ontology remains legal.
-See [ONTOLOGY.md — Ontology Lifecycle](ONTOLOGY.md#ontology-lifecycle) for updates,
-relationships, provenance, validation, and recovery semantics.
+See [ONTOLOGY.md](ONTOLOGY.md) and the library's usage guide (`docs/usage.md` in the
+ontology library checkout) for updates, relationships, provenance, validation, and
+recovery semantics.
 
-### Building a concept graph from sources
+### Embeddings: an `Embedder` and a vector index
 
-`build-from-sources` (`interface/evolutionary.clj`) ingests CSV, JSON, text, SQL, or
-deterministic N-Triples RDF and
-extracts concepts. No file on disk required — pass content inline via `:content`:
-
-```clojure
-(require '[ai.obney.orc.ontology.interface.evolutionary :as evolutionary])
-
-(def clause-csv
-  "clause_id,label,description,clause_type
-C001,Governing Law,Which jurisdiction's law controls the agreement.,governing-law
-C002,Binding Arbitration,Requires arbitration for dispute resolution.,dispute-resolution
-C003,Payment Terms,Specifies when and how payments are due.,payment
-C004,Late Payment Interest,Interest rate that accrues on unpaid invoices.,payment
-C005,License Scope,Grants of rights including sub-licensing exclusions.,licensing")
-
-(def build-result
-  (evolutionary/build-from-sources ctx
-    {:sources [{:content clause-csv :type "csv"}]
-     :config  {:base-uri "http://contracts.local/"}}))
-```
-
-**Source-verified result shape** (from `interface/evolutionary.clj:68-80`):
+Concepts carry no vectors. A vector is derived index data that your host's `Embedder`
+computes from concept text. The library's `embed-djl` companion supplies one: a
+sentence-transformer on DJL PyTorch, `all-MiniLM-L6-v2` (384 dimensions) by default. The
+model loads lazily on first use and the embedder is `AutoCloseable`.
 
 ```clojure
-;; => {:ontology-id        #uuid "..."     ; keep — needed for scoped searches
-;;     :build-id           #uuid "..."
-;;     :total-sources      1
-;;     :total-concepts     5
-;;     :total-triples      18
-;;     :entities-resolved  0
-;;     :ttl-output         "@prefix rdf: <...> . (SKOS Turtle output)"
-;;     :duration-ms        1240}
+(require '[ai.obney.ontology.embed-djl :as embed-djl]
+         '[ai.obney.ontology.index-store :as index-store]
+         '[ai.obney.ontology.interface :as o])
+
+(def embedder (embed-djl/embedder))                       ;; or {:model-id "..."}
+
+(def search-ctx
+  (assoc ctx
+         :ontology/store-id    store-id                     ;; stable id of the event store
+         :ontology/index-store (index-store/directory-index-store index-root)
+         :ontology/indexes     {:vectors {:kind :vector
+                                          :fields [:label :description]
+                                          :embedder embedder}}))
 ```
 
-Keep the `:ontology-id`. You pass it to embedding and ColBERT search calls to scope
-results to this graph (see BFS scoping note below for an important caveat).
+Swap the model with `:model-id`, for example `sentence-transformers/all-mpnet-base-v2`.
+A new model id builds a new index from the concepts' text.
 
-To add sources later, call `evolutionary/evolve` with that ID. It also accepts an
-initially empty ontology returned by `ontology/create-ontology!`; manually created
-concepts remain canonical when extraction encounters the same scoped URI.
+### Searching the graph
 
-### `embed-text` — 384-dim vector
-
-`ontology/embed-text` wraps DJL's `TextEmbeddingTranslatorFactory`. The default model
-is `all-MiniLM-L6-v2`. The model loads lazily on the first call; subsequent calls reuse
-the cached model.
+The library's `search` takes the context, an ontology id and a request. It combines the
+signals you name by weighted reciprocal rank fusion. A search catches the index up to the
+graph before it reads, so a concept written before the search is found.
 
 ```clojure
-(require '[ai.obney.orc.ontology.interface :as ontology])
-
-(count (ontology/embed-text "arbitration clause in commercial contracts"))
-;; => 384
+(o/search search-ctx memory-id
+          {:query-text "which law governs the agreement"
+           :signals    #{:embedding}
+           :limit      3})
+;; => [{:uri "urn:contracts:governing-law" :label "Governing law" :score ... :signal-scores {...}} ...]
 ```
 
-The default `sentence-transformers/all-MiniLM-L6-v2` model produces a 384-dimensional
-embedding. `embed-text` returns its coordinates as a vector of doubles.
-[Ontology interface](../components/ontology-service/src/ai/obney/orc/ontology/interface.clj)
-
-Swap the model for any HuggingFace sentence-transformer that DJL supports:
-
-```clojure
-;; 768-dim model (larger; slower first load; higher-quality embeddings)
-(ontology/embed-text "arbitration clause"
-  {:model-id "sentence-transformers/all-mpnet-base-v2"})
-;; => vector of 768 doubles
-```
-
-### Semantic search over the graph
-
-`semantic-search-concepts` generates an embedding for the query and finds concepts by
-cosine similarity. Requires concept embeddings to be generated first via
-`embed-concepts-batch!`:
-
-```clojure
-;; Source-verified signature (interface.clj:1019-1025):
-;; (semantic-search-concepts event-store query-text & {:keys [scope limit min-similarity model-id]})
-(ontology/semantic-search-concepts ctx
-  "arbitration clause in commercial contracts"
-  :limit          3
-  :min-similarity 0.4)
-```
-
-**Source-verified return shape** (from `interface.clj:1007-1017` docstring):
-
-```clojure
-;; => [{:uri        "http://contracts.local/C002"
-;;      :similarity 0.83
-;;      :label      "Binding Arbitration"
-;;      :description "Requires arbitration for dispute resolution."}
-;;    {:uri        "http://contracts.local/C001"
-;;     :similarity 0.62
-;;     :label      "Governing Law"
-;;     :description "Which jurisdiction's law controls the agreement."}]
-```
+[ONTOLOGY.md](ONTOLOGY.md) covers the signals, the indexes and ORC's host context.
 
 ### `ontology-id` isolation
 
-Each `build-from-sources` call returns a fresh `:ontology-id` UUID. All events for
+Each `create-ontology!` call returns a fresh `:ontology-id` UUID. All events for
 that graph are tagged with that ID. Multiple separate graphs coexist:
 
 ```clojure
-;; Build a second graph — totally independent from build-result above.
-(def products-result
-  (evolutionary/build-from-sources ctx
-    {:sources [{:content products-csv :type "csv"}]
-     :config  {:base-uri "http://products.local/"}}))
+;; A second graph, totally independent from `memory` above.
+(def products
+  (lib/create-ontology!
+   ctx {:name "Products" :scope :custom :base-uri "urn:products:"}))
 
-;; (:ontology-id products-result) ≠ (:ontology-id build-result)
-;; Embedding search respects :ontology-id — pass it to scope results.
-;; BFS does NOT respect it on main (see Known issue below).
+;; (:ontology-id products) ≠ memory-id
+;; Pass the ontology ID to search one graph.
 ```
 
-### Hybrid search — graph + embeddings via RRF
+### Combining signals
 
-`hybrid-search` fuses BFS graph traversal and embedding similarity via Reciprocal Rank
-Fusion (RRF). ColBERT is optional — control signals with `:signals`:
+`search` runs the signals you name in `:signals` and fuses them by weighted reciprocal
+rank fusion. The signals are `:graph`, `:lexical`, `:embedding` and `:late-interaction`.
+Each needs its inputs: `:graph` needs `:seed-uris`, and `:embedding` and
+`:late-interaction` need an index in the context.
 
 ```clojure
-;; No ColBERT — graph + embedding signals only.
-;; (source-verified: retrieval.clj:860 — signals default is #{:graph :embedding :colbert};
-;;  passing #{:graph :embedding} disables ColBERT)
-(ontology/hybrid-search ctx
-  {:query-text "dispute resolution mechanisms in contracts"
-   :signals    #{:graph :embedding}
-   :limit      5})
-
-;; With ColBERT (Layer 5 — pure JVM; the colbert component on the classpath).
-;; colbert-index-id is obtained from (colbert/create-index! ctx ...) first.
-(ontology/hybrid-search ctx
-  {:query-text       "dispute resolution mechanisms in contracts"
-   :colbert-index-id colbert-index-id
-   :signals          #{:graph :embedding :colbert}
-   :limit            5})
+(o/search search-ctx memory-id
+          {:query-text "dispute resolution mechanisms in contracts"
+           :seed-uris  ["urn:contracts:governing-law"]
+           :signals    #{:graph :lexical :embedding}
+           :limit      5})
 ```
 
-**Source-verified**: `:signals` parameter documented at `retrieval.clj:860-861`.
-Default when omitted: `#{:graph :embedding :colbert}`.
+The `:late-interaction` signal (ColBERT) reads an index built on the library's `colbert`
+companion. See [COLBERT-INTEGRATION.md](COLBERT-INTEGRATION.md). A failed signal fails the
+search unless the request passes `:on-signal-failure :partial`.
 
-### Known issue — BFS scoping on `main`
+### Search one stored graph
 
-> **The graph (`BFS`) signal crosses ontology boundaries on the current `main` branch.**
-> `expand-concept-neighborhood` (called internally when `:graph` is in `:signals`) walks
-> all concepts in the event store regardless of `:ontology-id`. If you have multiple
-> ontologies in the same event store, BFS results may include concepts from other graphs.
->
-> **Workaround today:** call `hybrid-search` with `:signals #{:embedding}` or
-> `:signals #{:graph :embedding}` AND pass `:ontology-id` — the embedding signal IS
-> correctly scoped. For purely ontology-scoped results without BFS, use
-> `semantic-search-concepts` directly.
->
-> **Fix landed in `feature/ontology-architecture`** — `expand-concept-neighborhood` now
-> accepts `:ontology-id`/`:ontology-ids` and scopes the BFS accordingly. Merges to `main`
-> when that branch lands.
->
-> **Source:** `COMPONENT-MAP.md § BFS scoping — fixed in feature branch, not yet on main`.
+`search` takes the ontology id as its second argument, so every search reads one stored
+graph. Indexes are isolated by store, tenant, ontology and model, so equal URIs in different
+graphs stay distinct.
 
 ### What you just added
 
@@ -1130,8 +1054,7 @@ Default when omitted: `#{:graph :embedding :colbert}`.
 > | 4 / 6 | `ontology-service` | No | DJL downloads model on first use (~22 MB, cached) |
 >
 > The JVM download is one-time. DJL manages the PyTorch engine natively — no Python
-> process is spawned. `ontology/close-all-embedding-models!` releases model memory
-> for REPL cleanup.
+> process is spawned. Close the embedder (`with-open`, or `.close`) to release model memory.
 
 ---
 
@@ -1141,18 +1064,18 @@ Default when omitted: `#{:graph :embedding :colbert}`.
 >
 > | Layer | Component | DJL required |
 > |-------|-----------|:------------:|
-> | 7 | `orc-service` + `evaluation-service` + `ontology-service` + `colbert-service` | **Yes** |
+> | 7 | `orc-service` + `evaluation-service` + `ontology-service` + the library's `colbert` companion | **Yes** |
 >
-> The loop's retrieval runs entirely on the JVM: the `colbert` component runs its
-> encoder checkpoint on DJL OnnxRuntime for late-interaction re-ranking and index
-> search (a ~133MB model downloads into a local cache on first use). No Python.
+> The loop's retrieval runs entirely on the JVM: the library's `colbert` companion runs its
+> encoder checkpoint on DJL OnnxRuntime for late-interaction search over the description
+> index (a ~133MB model downloads into a local cache on first use). No Python.
 > See [COMPONENT-MAP.md](COMPONENT-MAP.md) — Layer 7.
 
 ### First: seed the corpus
 
 `:auto-classify?` prepends patterns from the seed corpus to the researcher's context.
 Before it can retrieve anything, the corpus must be seeded. The baseline seed corpus
-ships with the `ontology` component — 68 hand-authored descriptions covering common
+ships with the `ontology` component — 68 description dispatches over about 45 hand-authored seeds covering common
 node types, structural tree-classes, and behavioral subtrees.
 
 Call `seed-baseline-corpus!` on first application start (idempotent — safe to call
@@ -1161,16 +1084,18 @@ on every start):
 ```clojure
 (require '[ai.obney.orc.ontology.interface :as ontology])
 
-;; Source-verified: interface.clj:132-151 (seed-baseline-corpus! docstring).
+;; Source-verified: the `seed-baseline-corpus!` docstring in
+;; components/ontology-service/src/ai/obney/orc/ontology/interface.clj.
 ;; Without this, the R-Inject classifier has nothing to retrieve against and
 ;; the Living Description consolidator has no seed bodies to refine.
 ;; Total dispatches: 68 (23 structural tree-class seeds, node-type seeds,
 ;; behavioral-subtree seeds). Idempotent.
 (ontology/seed-baseline-corpus! ctx)
-
-;; Then trigger the initial ColBERT index build:
-(ontology/bootstrap-reindex! ctx)
 ```
+
+The description index is derived data. The host's context declares it (`orc-dev` does this),
+and each search catches it up to the learning ontology, so no separate index build step
+exists. See [COLBERT-INTEGRATION.md](COLBERT-INTEGRATION.md).
 
 ### `:repl-researcher` as a node inside a larger tree
 
@@ -1327,9 +1252,9 @@ before the model starts Phase 1:
    instruction — capabilities, worked-example DSL snippets, observed strengths with
    evidence-counts, observed weaknesses with recommended fixes, representative uses.
 4. **Post-execution body evolution**: after the tree runs, the execution events feed the
-   Living Description loop. Strength/weakness confidence counts increment; when the
-   pattern hits the consolidation threshold, a consolidator cycle updates the pattern
-   body so the next task that matches the same pattern sees enriched examples.
+   Living Description loop. While the learning setting is on, counted events accumulate
+   toward the pattern's targets; when a target hits the consolidation threshold, a
+   consolidator cycle updates the pattern body so the next task that matches the same pattern sees enriched examples.
 
 `:auto-classify?` is independent of `:recursive?` — you can enable either without the
 other. The corpus prepend improves tree **design**; recursive mode improves tree
@@ -1367,8 +1292,8 @@ task is novel/uncertain and accrues evidence rather than fabricating a
 durable behavior on the spot — durable creation is the evidence-grounded
 harvest path. If your workflow aligns with the shipped seed corpus, the
 loop is useful from day one. If your tasks fall far outside the corpus,
-you can still author your own seeds via `:ontology/record-tree-description`
-(structural), and the behavioral `mint-behavior!` primitive remains
+you can still author your own seeds with `ontology/record-seed!`
+(structural tree classes, or behaviors with `:scope :behavioral-subtree`), and while the tenant's learning setting is on the behavioral `mint-behavior!` primitive is
 available for a model to contribute an adjacent behavior informed by the
 surfaced references (it *informs*, it does not gate).
 
@@ -1376,16 +1301,15 @@ surfaced references (it *informs*, it does not gate).
 
 > | Layer | Component | DJL | Notes |
 > |-------|-----------|:---:|-------|
-> | 7 | `ontology-service` + `colbert-service` | **Yes** | `colbert-service` runs its encoder on DJL OnnxRuntime (pure JVM; one-time model download) |
+> | 7 | `ontology-service` + the library's `colbert` companion | **Yes** | The companion runs its encoder on DJL OnnxRuntime (pure JVM; one-time model download) |
 >
 > **Setup required before the loop runs:**
 > 1. `(ontology/seed-baseline-corpus! ctx)` — once on first start
-> 2. `(ontology/bootstrap-reindex! ctx)` — triggers the initial ColBERT index build
+> 2. A host context that declares the description index (`orc-dev` builds one)
 >
-> **Graceful degradation**: without a built ColBERT index, `search-descriptions` returns
-> `[]` and the R-Inject prepend is silently skipped. The `:repl-researcher` node still
-> runs in recursive mode — the self-improving corpus loop simply doesn't fire until the
-> index is ready.
+> **Without a description index**, `search-descriptions` returns `[]` and the R-Inject
+> prepend is skipped. The `:repl-researcher` node still runs in recursive mode — the
+> self-improving corpus loop simply doesn't fire until the host declares the index.
 
 ---
 
@@ -1398,7 +1322,7 @@ surfaced references (it *informs*, it does not gate).
 | 3 | Custom scale + custom judge workflows | `evaluation-service` | 1 | No |
 | 4 | GEPA — evolutionary instruction optimization | `gepa-service` + `evaluation-service` | 3 | No |
 | 5 | Ontology — general-purpose semantic memory | `ontology-service` (DJL) | 4 / 6 | **Yes** |
-| 6 | Self-improving loop — corpus-driven tree design | `ontology-service` + `colbert-service` | 7 | **Yes** |
+| 6 | Self-improving loop — corpus-driven tree design | `ontology-service` + the library's `colbert` companion | 7 | **Yes** |
 
 ---
 

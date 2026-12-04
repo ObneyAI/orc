@@ -19,13 +19,13 @@
    paid call is made). Everything between — classify-task,
    classify-behaviors, search-descriptions, apply-rerank, rerank!, sheet
    build + execution — is the real code path."
-  (:require [clojure.test :refer [deftest testing is]]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [clojure.test :refer [deftest testing is]]
             [clojure.data.json :as json]
             [ai.obney.orc.orc-service.core.todo-processors :as tp-core]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.todo-processors]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.orc.llm.interface]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-v3.interface.schemas]
@@ -45,7 +45,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/rr-cfg-r05-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -95,24 +95,22 @@
                         :target-id (str (random-uuid))
                         :confidence 0.8 :last-update "2026"}}])
 
-(defn- fake-list-indexes [_ctx & _opts]
-  [{:index-name "ontology-descriptions"
-    :index-id (random-uuid)
-    :created-at "2026-05-28T00:00:00Z"}])
+
 
 (defn- with-faked-edges
   "ColBERT bridge + LLM provider only. Everything between is real."
   [f]
-  (let [payload (json/write-str
-                  (mapv (fn [c] {:document_id (:document-id c)
-                                 :reasoning "fits the caller's intent"
-                                 :fitness_score 0.95})
-                        colbert-hit))]
-    (with-redefs [colbert/list-indexes fake-list-indexes
-                  colbert/search (fn [_ctx _opts] colbert-hit)
+  (let [payload (into [] (map-indexed (fn [i _c] {:position (inc i)
+                                                  :reasoning "fits the caller's intent"
+                                                  :fitness_score 0.95
+                                                  :domain_reasoning "" :domain_coverage :unknown}))
+                      colbert-hit)]
+    (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv ontology-logic/normalize-search-result colbert-hit))
                   ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs options]
-                    {:outputs {:reranked-json payload}
+                    {:outputs {:domain_description "A fake domain description."
+                               :domain_label "fake-domain"
+                               :ranked payload}
                      :usage {:total-tokens 100}
                      :model (:model options)})]
       (f))))

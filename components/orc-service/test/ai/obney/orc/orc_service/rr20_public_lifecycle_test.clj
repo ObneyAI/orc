@@ -34,6 +34,7 @@
    return value alone. Every wait is a settle loop on the real store; no
    fixed sleep stands in for a proof."
   (:require [clojure.test :refer [deftest testing is]]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.core.read-models :as rm]
             [ai.obney.orc.orc-service.core.logic :as logic]
@@ -47,8 +48,7 @@
             [ai.obney.orc.ontology.core.todo-processors]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
-            [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.core.queries :as ontology-queries]))
+            [ai.obney.grain.time.interface :as time]))
 
 (def ^:private tree-a
   '[:sequence
@@ -78,7 +78,7 @@
 (defn- classify! [ctx source-sheet-id source-tick-id source-node-id class-id]
   (cp/process-command
    (assoc ctx :command
-          {:command/name :ontology/assign-task-class
+          {:command/name :classification/assign-task-class
            :command/id (random-uuid)
            :command/timestamp (time/now)
            :source-sheet-id source-sheet-id
@@ -97,7 +97,7 @@
   [ctx class-id signature]
   (cp/process-command
    (assoc ctx :command
-          {:command/name :ontology/record-claim-deltas
+          {:command/name :living-description/record-claim-deltas
            :command/id (random-uuid)
            :command/timestamp (time/now)
            :granularity :tree-class
@@ -114,14 +114,27 @@
                        (= fingerprint (:tree-fingerprint %)))
                  events)))
 
+(defn- with-learning-on
+  "These tests describe learning: an emitted pattern recorded as a claim and its campaign
+   corroboration are written only while the tenant's learning setting is on, so the context
+   turns it on with the real command."
+  [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true}))
+  ctx)
+
 (deftest a-fail-then-repair-campaign-crystallizes-the-repaired-shape-as-the-proven-pattern
   (testing "RR-20 Cycle 6 — the full public lifecycle: through sheet/execute, a
             checkpointed researcher's Phase-2 tree FAILS then a repair SUCCEEDS
             and finalizes; the campaign's durable evidence — bookends,
             iteration records, the RR-19 occurrence, the claim set, and
-            harvest — all agree the REPAIRED shape is the class's proven
+            the assembled strengths — all agree the REPAIRED shape is the class's proven
             worked pattern and the failed shape is recorded as failed"
     (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
+      (with-learning-on ctx)
       (let [class-id (random-uuid)
             calls (atom 0)
             definition
@@ -198,7 +211,7 @@
                     "the iteration records carry BOTH shapes"))
 
               (is (h/settle-until!
-                   #(= 1 (count (filter (fn [e] (and (= :ontology/tree-class-occurrence-recorded
+                   #(= 1 (count (filter (fn [e] (and (= :harvest/tree-class-occurrence-recorded
                                                           (:event/type e))
                                                       (= sheet-id (:source-sheet-id e))
                                                       (= tick-id (:source-tick-id e))))
@@ -206,7 +219,7 @@
                                                           {:tenant-id (:tenant-id ctx)})))))
                    :timeout-ms 10000)
                   "exactly one durable campaign verdict for this occurrence")
-              (let [occurrences (filter #(and (= :ontology/tree-class-occurrence-recorded
+              (let [occurrences (filter #(and (= :harvest/tree-class-occurrence-recorded
                                                     (:event/type %))
                                                (= sheet-id (:source-sheet-id %))
                                                (= tick-id (:source-tick-id %)))
@@ -238,11 +251,10 @@
                     "distinct claims — neither displaced the other"))
 
               (let [desc (ontology/get-description ctx :tree-class class-id)
-                    body (ontology-queries/harvest-body desc 12)
                     b-entry (first (filter #(= (pr-str tree-b) (:recommended-pattern %))
                                            (:strengths desc)))]
-                (is (= (pr-str tree-b) (:recommended-pattern body))
-                    "harvest-body offers the repaired, proven shape — never the failed one")
                 (is (some? b-entry) "the assembled body carries B's strength entry")
+                (is (not-any? #(= (pr-str tree-a) (:recommended-pattern %)) (:strengths desc))
+                    "the failed shape is never offered as a worked pattern")
                 (is (= 1 (:verdict-corroborations b-entry))
                     "the assembled strength entry surfaces the verdict corroboration")))))))))

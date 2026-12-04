@@ -12,14 +12,14 @@
 
    Assertions read the classifier/search read-back, never a bare return
    value of the thing under test where a read-back exists."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.orc-service.interface :as orc]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-v3.interface.schemas]
             [ai.obney.grain.command-processor-v2.interface :as cp]
@@ -34,7 +34,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/rr1-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -78,14 +78,9 @@
                         :confidence 0.6 :last-update "2026"}}])
 
 
-(defn- fake-list-indexes [_ctx & _opts]
-  [{:index-name "ontology-descriptions"
-    :index-id   (random-uuid)
-    :created-at "2026-05-28T00:00:00Z"}])
 
-(defmacro with-discoverable-index [& body]
-  `(with-redefs [colbert/list-indexes fake-list-indexes]
-     ~@body))
+
+
 
 (def ^:private colbert-candidates
   [{:content "chunked extraction over long documents"
@@ -101,14 +96,19 @@
     :document_metadata {:granularity "tree-fingerprint" :target-id "c"
                         :confidence 0.4 :last-update "2026"}}])
 
-(def ^:private reranked-json
-  "A well-formed reranker payload echoing the three candidate document-ids."
-  (str "[{\"document_id\":\"a\",\"reasoning\":\"chunking fits the long-document read\",\"fitness_score\":0.91},"
-       "{\"document_id\":\"b\",\"reasoning\":\"risk framing is adjacent but not the task\",\"fitness_score\":0.44},"
-       "{\"document_id\":\"c\",\"reasoning\":\"comparison needs two inputs; task has one\",\"fitness_score\":0.20}]"))
+(def ^:private reranked-outputs
+  "A well-formed reranker reply echoing the three candidate document-ids."
+  {:domain_description "A fake domain description."
+   :domain_label "fake-domain"
+   :ranked [{:position 1 :reasoning "chunking fits the long-document read" :fitness_score 0.91
+             :domain_reasoning "" :domain_coverage :unknown}
+            {:position 2 :reasoning "risk framing is adjacent but not the task" :fitness_score 0.44
+             :domain_reasoning "" :domain_coverage :unknown}
+            {:position 3 :reasoning "comparison needs two inputs; task has one" :fitness_score 0.20
+             :domain_reasoning "" :domain_coverage :unknown}]})
 
 (defn- timeout-result [] {:status :timeout :error "Execution timed out" :duration-ms 900001})
-(defn- success-result [] {:status :success :outputs {:reranked-json reranked-json}})
+(defn- success-result [] {:status :success :outputs reranked-outputs})
 
 (def ^:private worst-observed-ms 421000)
 
@@ -120,7 +120,7 @@
         (with-redefs [orc/execute (fn [_ctx _sheet-id _inputs & opts]
                                     (swap! seen conj (apply hash-map opts))
                                     {:status :success
-                                     :outputs {:reranked-json "[]"}})]
+                                     :outputs {:domain_description "d" :domain_label "l" :ranked []}})]
           (logic/reranker-rerank! ctx {:query "q" :intent "i" :candidates sample-candidates}))
         (is (= 1 (count @seen))
             "Sanity: the reranker workflow was executed exactly once on the success path")
@@ -171,8 +171,8 @@
   (testing "first attempt times out, retry succeeds → results are stamped :reranker with real fitness/reasoning; NO timeout marker leaks"
     (with-test-ctx [ctx]
       (let [attempts (atom 0)]
-        (with-discoverable-index
-          (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+        (do
+          (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                         orc/execute (fn [_ctx _sheet-id _inputs & _opts]
                                       (if (= 1 (swap! attempts inc))
                                         (timeout-result)
@@ -197,8 +197,8 @@
   (testing "when the retry ALSO times out, every fallback result is stamped :rerank-source :timeout-fallback"
     (with-test-ctx [ctx]
       (let [attempts (atom 0)]
-        (with-discoverable-index
-          (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+        (do
+          (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                         orc/execute (fn [_ctx _sheet-id _inputs & _opts]
                                       (swap! attempts inc)
                                       (timeout-result))]
@@ -218,8 +218,8 @@
 (deftest genuine-failure-still-stamps-colbert-fallback
   (testing "a genuine rerank failure (throw / nil / empty) keeps stamping :colbert-fallback — distinguishable from the timeout case in this same suite"
     (with-test-ctx [ctx]
-      (with-discoverable-index
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)]
+      (do
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))]
           (testing "reranker THROWS"
             (with-redefs [logic/reranker-rerank! (fn [& _] (throw (ex-info "synthetic rerank failure" {})))]
               (let [results (ontology/search-descriptions ctx
@@ -255,8 +255,8 @@
 (deftest classify-defers-on-timeout-fallback-just-like-colbert-fallback
   (testing "structural: a rerank timeout (after retry) derives :outcome :uncertain, assigns NOTHING, and the timeout reason survives onto the surfaced candidates"
     (with-test-ctx [ctx]
-      (with-discoverable-index
-        (with-redefs [colbert/search (fn [_ctx _opts] colbert-candidates)
+      (do
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result colbert-candidates))
                       orc/execute (fn [_ctx _sheet-id _inputs & _opts] (timeout-result))]
           (let [result (ontology/classify-task ctx
                          {:task-signature "read a long contract and pull the obligations"
@@ -275,8 +275,8 @@
 
   (testing "behavioral: same defer, same distinguishable reason"
     (with-test-ctx [ctx]
-      (with-discoverable-index
-        (with-redefs [colbert/search (fn [_ctx _opts] behavioral-colbert-candidates)
+      (do
+        (with-redefs [queries/recall-descriptions (fn [_ctx _opts] (mapv logic/normalize-search-result behavioral-colbert-candidates))
                       orc/execute (fn [_ctx _sheet-id _inputs & _opts] (timeout-result))]
           (let [result (ontology/classify-behaviors ctx
                          {:task-signature "read a long contract and pull the obligations"

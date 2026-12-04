@@ -7,17 +7,12 @@
 (defn- valid? [name body]
   (m/validate (get @schema-util/registry* name) body))
 
-(deftest recording-domain-observations
-  (let [conditions {:region {"floor" 2 :zones #{:west :east}} :battery 90}
-        body {:tree-id (random-uuid) :pattern-uri "success:Stabilize"
-              :confidence 0.95 :evidence-trace-ids [] :avg-score 0.9
-              :recorded-at "2026-03-01T00:00:00Z"
-              :action-taken {:type "stabilize" :target [0 0 1.0]}}]
-    (doseq [name [:ontology/record-tree-strength :ontology/tree-strength-recorded]
-            field [:context-conditions :state-conditions]]
-      (is (valid? name (assoc body field conditions)))
-      (is (not (valid? name (assoc-in body [field :region] {:handler identity}))))
-      (is (not (valid? name (assoc-in body [:action-taken :target] (Object.))))))))
+(deftest graph-scopes-on-orc-operations
+  (let [id (random-uuid)]
+    (doseq [name [:ontology/get-concepts]]
+      (is (valid? name {:ontology-ids [id]}))
+      (is (valid? name {:ontology-ids #{id}}))
+      (is (not (valid? name {:ontology-ids ["unresolved"]}))))))
 
 (deftest persisted-rule-conditions-and-actions
   (let [body {:rule-id (random-uuid) :tree-id (random-uuid) :problem-type "routing"
@@ -58,19 +53,20 @@
     (is (not (valid? :ontology/anti-recency-clamp-applied
                      (assoc body :target-type :node-instance :target-id [(random-uuid)]))))))
 
-(deftest source-metadata-and-extracted-properties
+(deftest contribution-source-and-extracted-properties
   (let [source-id (random-uuid)
-        source {:source-id source-id :source-uri "urn:corpus:invoices" :source-type "json"
-                :content-hash "abc" :file-size 42 :namespace "urn:invoice:"
-                :registered-at "2026-03-01T00:00:00Z"
-                :metadata {:columns {"id" {:aliases #{"identifier"} :sample [12 15]}}}}
+        source {:source-id source-id :content-hash "abc"
+                :producer {:application "orc" :build-reference (str (random-uuid))}}
+        contribution {:ontology-id (random-uuid) :contribution-id (random-uuid)
+                      :source source :concepts []}
         extracted {:source-id source-id :ontology-id (random-uuid)
                    :individuals [{:uri "urn:invoice:12" :type "invoice" :label "Invoice 12"
                                   :properties {"total" 17.50M :lines [{"sku" "A1"}]}}]
                    :extracted-at "2026-03-01T00:00:00Z"}]
-    (doseq [name [:evolutionary/register-source :evolutionary/source-registered]]
-      (is (valid? name source))
-      (is (not (valid? name (assoc-in source [:metadata :columns "id" :reader] identity)))))
+    (doseq [name [:ontology/import-contribution]]
+      (is (valid? name contribution))
+      (is (not (valid? name (assoc-in contribution [:source :producer] identity))))
+      (is (not (valid? name (assoc-in contribution [:source :content-hash] 42)))))
     (is (valid? :evolutionary/abox-extracted extracted))
     (is (not (valid? :evolutionary/abox-extracted
                      (assoc-in extracted [:individuals 0 :properties "total"] (Object.)))))))
@@ -79,6 +75,6 @@
   (let [body {:site-id (random-uuid) :domain "example.org" :pattern-type :pagination
               :pattern-data {:selector "a[rel=next]" :stop {:seen-ids ["a" "b"]}}
               :confidence 0.9 :learned-at "2026-03-01T00:00:00Z"}]
-    (doseq [name [:site/record-site-pattern :site/pattern-learned]]
+    (doseq [name [:site/pattern-learned]]
       (is (valid? name body))
       (is (not (valid? name (assoc-in body [:pattern-data :stop :handler] identity)))))))

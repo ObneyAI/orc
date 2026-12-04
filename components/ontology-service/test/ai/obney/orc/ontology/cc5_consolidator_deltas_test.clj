@@ -41,7 +41,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cc5-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store :cache cache :tenant-id (random-uuid)
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
@@ -88,7 +88,7 @@
   (let [sheet-id (random-uuid) tick-id (random-uuid)]
     (cp/process-command
       (assoc ctx :command
-             {:command/name :ontology/assign-task-class
+             {:command/name :classification/assign-task-class
               :command/id (random-uuid) :command/timestamp (time/now)
               :source-sheet-id sheet-id :source-tick-id tick-id
               :source-node-id (random-uuid)
@@ -107,7 +107,7 @@
   (ground-episodes! ctx (mapcat :episodes deltas))
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/record-claim-deltas
+           {:command/name :living-description/record-claim-deltas
             :command/id (random-uuid) :command/timestamp (time/now)
             :granularity :tree-class :target-identifier target :deltas deltas
             :claim-set-version (ontology/get-claim-set-version ctx :tree-class target)})))
@@ -280,7 +280,7 @@
                          :content "claims success on an empty diff"}]
         (processors/consolidate! ctx :tree-class target))
       (let [evs (into [] (es/read (:event-store ctx)
-                                  {:types #{:ontology/claim-deltas-recorded}
+                                  {:types #{:living-description/claim-deltas-recorded}
                                    :tenant-id (:tenant-id ctx)}))
             prov (:model-provenance (first evs))]
         (is (= 1 (count evs))
@@ -288,11 +288,32 @@
         (is (some? prov)
             "the RECORDED event carries the provenance of the completion that
              proposed the deltas — same shape the description events carry")
-        (is (= "stub-model" (:model prov))
-            "the model is the one the reflection call was pinned to")
+        (is (= "stub" (:model prov))
+            "the model is the one that answered, not the one the reflection call was pinned to")
+        (is (= "stub-model" (:requested-model prov))
+            "and the one it was pinned to is kept as the requested model")
         (is (uuid? (:trace-id prov))
             "the trace-id pins the exact execution that proposed them")
         (is (map? (:usage prov)))))))
+
+(deftest provenance-names-the-model-that-answered-and-keeps-the-one-requested
+  (with-test-ctx [ctx]
+    (let [ctx (assoc ctx :ontology-consolidator-model "requested-model")
+          target (random-uuid)]
+      (with-window! ctx target 6)
+      (with-redefs [llm/predict (fn [& _]
+                                  {:outputs {:operations [{:operation :add :kind :weakness
+                                                           :content "claims success on an empty diff"}]}
+                                   :usage {:total-tokens 1}
+                                   :model "answering-model"})]
+        (processors/consolidate! ctx :tree-class target))
+      (let [prov (:model-provenance (first (into [] (es/read (:event-store ctx)
+                                                             {:types #{:living-description/claim-deltas-recorded}
+                                                              :tenant-id (:tenant-id ctx)}))))]
+        (is (= "answering-model" (:model prov))
+            "the model is the one that answered")
+        (is (= "requested-model" (:requested-model prov))
+            "and the one asked for is kept beside it")))))
 
 (deftest deltas-recorded-without-a-model-still-record-and-fold
   (with-test-ctx [ctx]
@@ -302,7 +323,7 @@
                             :content "an authored insight" :episodes [ep]
                             :from-legacy-corpus false}])
       (let [evs (into [] (es/read (:event-store ctx)
-                                  {:types #{:ontology/claim-deltas-recorded}
+                                  {:types #{:living-description/claim-deltas-recorded}
                                    :tenant-id (:tenant-id ctx)}))]
         (is (= 1 (count evs)) "the provenance-less write was accepted")
         (is (not (contains? (first evs) :model-provenance))

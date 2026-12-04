@@ -104,6 +104,8 @@ version-1 cache could return state computed by a previous reducer. Keep the old
 cache available for rollback. Stop the old processors before starting the new
 ones and verify the rebuilt state through the public queries.
 
+The ontology package uses the standalone ontology library through its public API only. An existing store's learning history is cut over once; see [the cutover](docs/ontology-separation/CUTOVER.md). The renamed events and commands (`:living-description/*`, `:classification/*`, `:harvest/*`) keep legacy `:ontology/*` history readable. [The ontology boundary](docs/ONTOLOGY-EXTRACTION.md)
+
 Consumers that require `ai.obney.orc.orc-service.interface.read-models` should
 use `ai.obney.orc.orc-service.interface.projections`. The corresponding replacement
 for `ai.obney.orc.orc-service.interface.todo-processors` is
@@ -113,22 +115,19 @@ ORC read-model versions are fixed at 1. Key the projection cache directory by
 ORC release, for example `<cache-root>/<orc-sha>/`. Each upgrade then starts a
 fresh cache rebuilt from the event store, and the previous directory remains
 for rollback. See
-[ADR 0009](docs/adr/0009-projection-caches-are-invalidated-at-the-deployment-boundary.md).
+the ADR [projection caches are invalidated at the deployment boundary](docs/adr/0009-projection-caches-are-invalidated-at-the-deployment-boundary.md).
 
 Living Description consolidation now runs in every application that includes
 the ontology package. Before, its handler was never loaded outside tests. On
 first start, ORC answers pending consolidation requests with about one
 reflection call per pending target. To defer this, raise the thresholds first
-with `:ontology/set-consolidation-threshold`.
+with `:living-description/set-consolidation-threshold`.
 
 Consumers that called `core.dsl/sheet-id-for-name`, `core.dsl/node-id-for-name`,
 `core.value-log/exec-context`, `core.executor/build-module` or
 `core.executor/gather-inputs` should use `sheet-id-for-name`,
 `node-id-for-name`, `exec-context`, `build-module` and `gather-inputs` in
-`ai.obney.orc.orc-service.interface`. Consumers that called ColBERT
-`core.encoder`, `core.model-store` or `core.maxsim` functions should use
-`get-encoder`, `encode-doc`, `encode-query`, `resolve-model-dir` and `max-sim`
-in `ai.obney.orc.colbert.interface`.
+`ai.obney.orc.orc-service.interface`.
 
 Authored tool contracts must declare Malli schemas. Omit a side instead of
 writing `:untyped`.
@@ -155,8 +154,7 @@ Choose a package for the capabilities you need; its dependencies are included.
 | Just run behavior trees (the engine) | `obneyai/orc-service` → `projects/orc-service` | — |
 | …plus LLM-as-judge evaluation | `obneyai/orc-evaluation` → `projects/orc-evaluation` | — |
 | …plus GEPA prompt optimization | `obneyai/orc-gepa` → `projects/orc-gepa` | — |
-| …plus concept graph + DJL embeddings | `obneyai/orc-ontology` → `projects/orc-ontology` | DJL (JVM) |
-| …plus ColBERT retrieval (added to ontology) | also `obneyai/orc-colbert` → `projects/orc-colbert` | DJL (JVM) |
+| …plus the ontology library, learning ontology and DJL embeddings | `obneyai/orc-ontology` → `projects/orc-ontology` | DJL (JVM) |
 | **Everything** / the full self-improving loop | `obneyai/orc` → `projects/orc` | DJL (JVM) |
 
 Pin to a specific `:git/sha` and review the diff before updating.
@@ -172,11 +170,12 @@ See [Packages](docs/PACKAGES.md) for dependency details.
 
 ### ColBERT Setup (Optional)
 
-For ColBERT retrieval, add `orc-colbert` alongside `orc-ontology`. The full
-self-improving loop requires the ColBERT component (pure JVM).
+ColBERT is a companion of the ontology library (`companions/colbert`, pure JVM). A host adds the
+companion to its classpath and declares the description and family indexes on its model.
+`orc-dev` does this for you.
 
-ColBERT downloads its model automatically on first use (~133 MB), then runs offline.
-See [model configuration](docs/COLBERT-INTEGRATION.md#model-resolution-auto-download-cache-override)
+The companion downloads its model on first use (~133 MB), then runs offline.
+See [model files and the cache](docs/COLBERT-INTEGRATION.md#model-files-and-the-cache)
 for cache and air-gapped setup.
 
 ## Quick Start
@@ -314,7 +313,7 @@ state. Event processors execute workflow steps asynchronously. See
 
 ORC supports [restart recovery](docs/ORC-SERVICE-GUIDE.md#restart-recovery),
 [resumable optimization](docs/GEPA-GUIDE.md#resuming-and-publishing-a-winner),
-[atomic retrieval-index switching](docs/COLBERT-INTEGRATION.md#stable-production-alias),
+[checkpointed retrieval-index catch-up](docs/COLBERT-INTEGRATION.md#how-an-index-stays-fresh),
 and [telemetry export](docs/ORC-SERVICE-GUIDE.md#failure-isolated-telemetry-export).
 
 For production persistence and diagnostics, see [Value Storage](docs/VALUE-STORAGE.md)
@@ -336,8 +335,8 @@ and [Tracing and Correlation](docs/ORC-SERVICE-GUIDE.md#tracing-correlation-and-
 | [Architecture](docs/ARCHITECTURE.md) | System architecture and design decisions |
 | [GEPA Guide](docs/GEPA-GUIDE.md) | Prompt optimization with GEPA |
 | [Evaluation](docs/EVALUATION-COMPONENT.md) | LLM-as-judge evaluation framework |
-| [ColBERT Integration](docs/COLBERT-INTEGRATION.md) | The pure-JVM late-interaction retrieval signal |
-| [Ontology](docs/ONTOLOGY.md) | Custom graphs, source imports, and pattern discovery |
+| [ColBERT Integration](docs/COLBERT-INTEGRATION.md) | The library's late-interaction companion and how ORC's indexes use it |
+| [Ontology](docs/ONTOLOGY.md) | The learning ontology, the ontology library's search and indexes, description claims and the cutover |
 | [MCP Client](docs/MCP-CLIENT.md) | Connecting behavior trees to MCP tool servers |
 | [Self-Improving Loop](docs/SELF-IMPROVING-LOOP.md) | Alpha-stage: auto-classify, pattern evolution, behavior minting |
 | [Event Store Patterns](docs/EVENT-STORE-PATTERNS.md) | Grain event sourcing patterns |
@@ -390,7 +389,7 @@ The source checks need neither a running ORC system nor an event store.
 
 #### Service ownership and base review
 
-Grain declarations belong to five service bricks: `orc-service`, `colbert-service`,
+Grain declarations belong to four service bricks: `orc-service`,
 `evaluation-service`, `gepa-service` and `ontology-service`. Use the suffixed
 brick names in local roots and Polylith selectors (for example, `brick:gepa-service`).
 Existing public Clojure namespaces, package project names and persisted event IDs

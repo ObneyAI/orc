@@ -1,0 +1,5 @@
+;; Equivalence rules for branch replays only: [regex replacement reason], applied to
+;; both the recorded (main) request and the branch's request, each added after the
+;; difference it covers is analysed and classified. Empty: the rank rule moved to the
+;; noise rules once main was seen to vary it between its own runs.
+[]

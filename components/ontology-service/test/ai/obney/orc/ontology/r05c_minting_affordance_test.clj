@@ -1,6 +1,6 @@
 (ns ai.obney.orc.ontology.r05c-minting-affordance-test
-  "R05c — Minting affordance: :ontology/mint-behavioral-subtree defcommand
-   + :ontology/behavioral-subtree-minted event. Sandbox primitive lives
+  "R05c — Minting affordance: :classification/mint-behavioral-subtree defcommand
+   + :classification/behavioral-subtree-minted event. Sandbox primitive lives
    in orc-service and is exercised in a separate test file.
 
    Covers:
@@ -9,15 +9,16 @@
    - Defcommand emits BOTH events (audit-trail + description-updated)
    - Both events carry the same target-id (audit trail joins to description)
    - Defcommand stamps :minted-at ISO timestamp
-   - Defcommand stamps :scope :behavioral-subtree on the description body
+   - Defcommand stamps :scope :behavioral-subtree on the behavior's metadata
    - Defcommand rejects a body whose :scope is not :behavioral-subtree
    - Minted concept appears in :ontology/concepts after R05a processor runs
    - Skos:broader link projected when :parent-behavior provided
    - Hand-authored mint path with :provenance :human-authored works"
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
-            [ai.obney.orc.ontology.core.commands :as commands]
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as lib]
+            [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -41,7 +42,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/r05c-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)]
     {:event-store event-store
      :cache cache
@@ -77,10 +78,10 @@
 
 
 (deftest mint-command-schema-validates
-  (let [schema (get @schema-util/registry* :ontology/mint-behavioral-subtree)]
+  (let [schema (get @schema-util/registry* :classification/mint-behavioral-subtree)]
     (testing "schema exists"
       (is (some? schema)
-          ":ontology/mint-behavioral-subtree command schema registered"))
+          ":classification/mint-behavioral-subtree command schema registered"))
 
     (testing "validates with :provenance :agent-minted + :minted-by-* present"
       (is (m/validate schema
@@ -108,7 +109,7 @@
 
 
 (deftest mint-command-rejects-missing-provenance
-  (let [schema (get @schema-util/registry* :ontology/mint-behavioral-subtree)]
+  (let [schema (get @schema-util/registry* :classification/mint-behavioral-subtree)]
     (testing "schema validation FAILS when :provenance is omitted"
       (is (not (m/validate schema
                            {:name "missing-provenance-test"
@@ -124,10 +125,10 @@
 
 
 (deftest behavioral-subtree-minted-event-schema
-  (let [schema (get @schema-util/registry* :ontology/behavioral-subtree-minted)]
+  (let [schema (get @schema-util/registry* :classification/behavioral-subtree-minted)]
     (testing "event schema exists"
       (is (some? schema)
-          ":ontology/behavioral-subtree-minted event schema registered"))
+          ":classification/behavioral-subtree-minted event schema registered"))
 
     (testing "validates with required fields"
       (is (m/validate schema
@@ -167,11 +168,11 @@
   (last (read-events ctx event-type)))
 
 
-(deftest mint-defcommand-emits-both-events
+(deftest mint-defcommand-records-the-mint-its-metadata-and-its-claims
   (with-test-ctx [ctx]
     (cp/process-command
       (assoc ctx :command
-             {:command/name :ontology/mint-behavioral-subtree
+             {:command/name :classification/mint-behavioral-subtree
               :command/id (random-uuid)
               :command/timestamp (time/now)
               :name "agent-discovered-analysis-variant"
@@ -180,23 +181,28 @@
               :minted-by-sheet-id (random-uuid)
               :minted-by-tick-id (random-uuid)}))
 
-    (let [audit-event (last-event ctx :ontology/behavioral-subtree-minted)
-          desc-event (last-event ctx :ontology/tree-description-updated)]
+    (let [audit-event (last-event ctx :classification/behavioral-subtree-minted)
+          metadata-event (last-event ctx :living-description/target-metadata-set)
+          claims-event (last-event ctx :living-description/claim-deltas-recorded)]
 
-      (testing "audit-trail :ontology/behavioral-subtree-minted event landed"
+      (testing "audit-trail :classification/behavioral-subtree-minted event landed"
         (is (some? audit-event)
             "behavioral-subtree-minted event landed"))
 
-      (testing "description-updated :ontology/tree-description-updated event landed"
-        (is (some? desc-event)
-            "tree-description-updated event landed alongside the audit-trail event"))
+      (testing "the behavior's graph metadata is stated by a decision of its own"
+        (is (some? metadata-event)
+            "target-metadata-set event landed alongside the audit-trail event"))
 
-      (testing "both events share the same target-id"
-        (is (= (:target-id audit-event) (:target-id desc-event))
-            "Audit-trail UUID matches description target-id — they join via :target-id"))
+      (testing "its knowledge is recorded as claims, and no whole body is written"
+        (is (some? claims-event) "claim-deltas-recorded event landed alongside the audit-trail event")
+        (is (empty? (read-events ctx :living-description/tree-description-updated))))
 
-      (testing "description-updated body has :scope :behavioral-subtree (stamped by handler)"
-        (is (= :behavioral-subtree (-> desc-event :body :scope))
+      (testing "the three events share the same target-id"
+        (is (= (:target-id audit-event) (:target-identifier metadata-event) (:target-identifier claims-event))
+            "Audit-trail UUID matches the metadata and claim target — they join via the target"))
+
+      (testing "the metadata states :scope :behavioral-subtree (stamped by handler)"
+        (is (= :behavioral-subtree (-> metadata-event :metadata :scope))
             "Defcommand stamps :scope :behavioral-subtree so R05a processor picks it up"))
 
       (testing "audit-trail carries :name + :provenance"
@@ -210,13 +216,13 @@
   (with-test-ctx [ctx]
     (cp/process-command
       (assoc ctx :command
-             {:command/name :ontology/mint-behavioral-subtree
+             {:command/name :classification/mint-behavioral-subtree
               :command/id (random-uuid)
               :command/timestamp (time/now)
               :name "timestamp-test"
               :body (valid-mint-body)
               :provenance :human-authored}))
-    (let [audit-event (last-event ctx :ontology/behavioral-subtree-minted)]
+    (let [audit-event (last-event ctx :classification/behavioral-subtree-minted)]
       (is (string? (:minted-at audit-event))
           ":minted-at is an ISO-formatted string stamped by the handler")
       (is (pos? (count (:minted-at audit-event)))
@@ -229,7 +235,7 @@
       (let [result (try
                      (cp/process-command
                        (assoc ctx :command
-                              {:command/name :ontology/mint-behavioral-subtree
+                              {:command/name :classification/mint-behavioral-subtree
                                :command/id (random-uuid)
                                :command/timestamp (time/now)
                                :name "wrong-scope"
@@ -245,42 +251,34 @@
       (let [body (dissoc (valid-mint-body) :scope)]
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/mint-behavioral-subtree
+                 {:command/name :classification/mint-behavioral-subtree
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :name "no-scope-on-body"
                   :body body
                   :provenance :human-authored}))
-        (let [desc-event (last-event ctx :ontology/tree-description-updated)]
-          (is (= :behavioral-subtree (-> desc-event :body :scope))
+        (let [metadata-event (last-event ctx :living-description/target-metadata-set)]
+          (is (= :behavioral-subtree (-> metadata-event :metadata :scope))
               "Handler stamps :scope :behavioral-subtree even when caller omits it"))))))
 
 
-(defn- drive-r05a-processor! [ctx]
-  (let [handler #'processors/on-behavioral-subtree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
-      (handler (assoc ctx :event e)))))
-
-
-(deftest mint-projects-via-r05a-processor
+(deftest mint-writes-to-the-learning-ontology
   (with-test-ctx [ctx]
     (let [parent-name "parent-behavior"
           parent-result (cp/process-command
                           (assoc ctx :command
-                                 {:command/name :ontology/mint-behavioral-subtree
+                                 {:command/name :classification/mint-behavioral-subtree
                                   :command/id (random-uuid)
                                   :command/timestamp (time/now)
                                   :name parent-name
                                   :body (valid-mint-body)
                                   :provenance :human-authored}))
-          parent-event (last-event ctx :ontology/behavioral-subtree-minted)
+          parent-event (last-event ctx :classification/behavioral-subtree-minted)
           parent-id (:target-id parent-event)]
 
       (cp/process-command
         (assoc ctx :command
-               {:command/name :ontology/mint-behavioral-subtree
+               {:command/name :classification/mint-behavioral-subtree
                 :command/id (random-uuid)
                 :command/timestamp (time/now)
                 :name "child-behavior"
@@ -290,45 +288,48 @@
                 :minted-by-sheet-id (random-uuid)
                 :minted-by-tick-id (random-uuid)}))
 
-      (drive-r05a-processor! ctx)
-
-      (let [concepts (rmp/project ctx :ontology/concepts)
+      (let [lid learning/learning-ontology-id
+            concepts (into {} (map (juxt :uri identity)) (lib/get-concepts ctx {:ontology-id lid}))
+            broader-edges (into #{} (comp (filter #(= "skos:broader" (:predicate %)))
+                                          (map (juxt :source-uri :target-uri)))
+                                (lib/get-relationships ctx lid))
             child-events (filter #(= "child-behavior" (:name %))
                                  (into [] (es/read (:event-store ctx)
                                                    {:tenant-id (:tenant-id ctx)
-                                                    :types #{:ontology/behavioral-subtree-minted}})))
+                                                    :types #{:classification/behavioral-subtree-minted}})))
             child-id (:target-id (first child-events))
-            parent-uri (str "behavioral-subtree:" parent-id)
-            child-uri (str "behavioral-subtree:" child-id)]
+            parent-uri (logic/learning-target-uri :tree-fingerprint parent-id)
+            child-uri (logic/learning-target-uri :tree-fingerprint child-id)]
 
-        (testing "parent behavioral-subtree concept exists in graph"
+        (testing "parent behavioral-subtree target exists in the learning ontology"
           (is (contains? concepts parent-uri)
-              "Parent minted concept projected to concept graph"))
+              "Parent minted target written to the learning ontology"))
 
-        (testing "child behavioral-subtree concept exists in graph"
+        (testing "child behavioral-subtree target exists in the learning ontology"
           (is (contains? concepts child-uri)
-              "Child minted concept projected to concept graph"))
+              "Child minted target written to the learning ontology"))
 
         (testing "child carries skos:broader link to parent"
-          (is (contains? (get-in concepts [child-uri :broader]) parent-uri)
-              "Child's :broader set includes parent's URI (skos:broader projected)"))
+          (is (contains? broader-edges [child-uri parent-uri])
+              "Child's skos:broader link to the parent is stated in the learning ontology"))
 
-        (testing "child concept scope is :behavioral-subtree"
-          (is (= :behavioral-subtree (get-in concepts [child-uri :scope]))))))))
+        (testing "child target kind is BehavioralSubtree"
+          (is (= (:behavioral-subtree learning/learning-target-classes)
+                 (:entity-type (get concepts child-uri)))))))))
 
 
 (deftest hand-authored-mint-path
   (with-test-ctx [ctx]
     (cp/process-command
       (assoc ctx :command
-             {:command/name :ontology/mint-behavioral-subtree
+             {:command/name :classification/mint-behavioral-subtree
               :command/id (random-uuid)
               :command/timestamp (time/now)
               :name "operator-curated-behavior"
               :body (valid-mint-body)
               :provenance :human-authored}))
 
-    (let [audit-event (last-event ctx :ontology/behavioral-subtree-minted)]
+    (let [audit-event (last-event ctx :classification/behavioral-subtree-minted)]
       (testing "audit-trail tagged :human-authored"
         (is (= :human-authored (:provenance audit-event))
             "Hand-authored entries are distinguishable from agent-minted"))
@@ -344,7 +345,7 @@
     (with-test-ctx [ctx]
       (let [_ (cp/process-command
                 (assoc ctx :command
-                       {:command/name :ontology/mint-behavioral-subtree
+                       {:command/name :classification/mint-behavioral-subtree
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :name "idempotency-test-behavior"
@@ -352,12 +353,12 @@
                         :provenance :human-authored}))
             first-events (into [] (es/read (:event-store ctx)
                                             {:tenant-id (:tenant-id ctx)
-                                             :types #{:ontology/behavioral-subtree-minted}}))
+                                             :types #{:classification/behavioral-subtree-minted}}))
             first-target-id (:target-id (last first-events))
 
             _ (cp/process-command
                 (assoc ctx :command
-                       {:command/name :ontology/mint-behavioral-subtree
+                       {:command/name :classification/mint-behavioral-subtree
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :name "idempotency-test-behavior"
@@ -365,7 +366,7 @@
                         :provenance :human-authored}))
             second-events (into [] (es/read (:event-store ctx)
                                              {:tenant-id (:tenant-id ctx)
-                                              :types #{:ontology/behavioral-subtree-minted}}))
+                                              :types #{:classification/behavioral-subtree-minted}}))
             second-target-id (:target-id (last second-events))]
         (is (= first-target-id second-target-id)
             "Same name + same parent (nil here) must derive to the same target-id; current random-uuid impl violates this")))))
@@ -377,7 +378,7 @@
             parent-b (random-uuid)
             _ (cp/process-command
                 (assoc ctx :command
-                       {:command/name :ontology/mint-behavioral-subtree
+                       {:command/name :classification/mint-behavioral-subtree
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :name "shared-name"
@@ -386,12 +387,12 @@
                         :parent-behavior parent-a}))
             events-after-a (into [] (es/read (:event-store ctx)
                                               {:tenant-id (:tenant-id ctx)
-                                               :types #{:ontology/behavioral-subtree-minted}}))
+                                               :types #{:classification/behavioral-subtree-minted}}))
             id-under-a (:target-id (last events-after-a))
 
             _ (cp/process-command
                 (assoc ctx :command
-                       {:command/name :ontology/mint-behavioral-subtree
+                       {:command/name :classification/mint-behavioral-subtree
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :name "shared-name"
@@ -400,7 +401,7 @@
                         :parent-behavior parent-b}))
             events-after-b (into [] (es/read (:event-store ctx)
                                               {:tenant-id (:tenant-id ctx)
-                                               :types #{:ontology/behavioral-subtree-minted}}))
+                                               :types #{:classification/behavioral-subtree-minted}}))
             id-under-b (:target-id (last events-after-b))]
         (is (not= id-under-a id-under-b)
             "Same name UNDER different parents must produce different target-ids — parent is part of the identity")))))
@@ -411,7 +412,7 @@
       (let [parent-id (random-uuid)
             _ (cp/process-command
                 (assoc ctx :command
-                       {:command/name :ontology/mint-behavioral-subtree
+                       {:command/name :classification/mint-behavioral-subtree
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :name "name-a"
@@ -420,12 +421,12 @@
                         :parent-behavior parent-id}))
             events-1 (into [] (es/read (:event-store ctx)
                                         {:tenant-id (:tenant-id ctx)
-                                         :types #{:ontology/behavioral-subtree-minted}}))
+                                         :types #{:classification/behavioral-subtree-minted}}))
             id-a (:target-id (last events-1))
 
             _ (cp/process-command
                 (assoc ctx :command
-                       {:command/name :ontology/mint-behavioral-subtree
+                       {:command/name :classification/mint-behavioral-subtree
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :name "name-b"
@@ -434,7 +435,7 @@
                         :parent-behavior parent-id}))
             events-2 (into [] (es/read (:event-store ctx)
                                         {:tenant-id (:tenant-id ctx)
-                                         :types #{:ontology/behavioral-subtree-minted}}))
+                                         :types #{:classification/behavioral-subtree-minted}}))
             id-b (:target-id (last events-2))]
         (is (not= id-a id-b)
             "Different names under same parent must produce different target-ids")))))

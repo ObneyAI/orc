@@ -21,7 +21,6 @@
   (:require [runner]
             [ai.obney.orc.ontology.interface :as ont]
             [ai.obney.orc.orc-service.core.todo-processors :as otp]
-            [ai.obney.orc.colbert.interface :as colbert]
             [clojure.string :as str]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
@@ -126,11 +125,6 @@
       (let [ctx (runner/current-context)]
 
         (println "\n############ 0. RULE-OUT-HARNESS ############")
-        (let [idxs (filter #(= "ontology-descriptions" (:index-name %)) (colbert/list-indexes ctx))]
-          (println "ontology-descriptions indexes built:" (count idxs))
-          (doseq [i idxs]
-            (println "  index doc-count:" (or (:document-count i) (:doc-count i) (:count i) "?"))))
-        (println "reindex-state:" (pr-str (ont/get-reindex-state ctx)))
 
         (println "\n--- POOL PROBE: :tree-fingerprint (the structural axis) ---")
         (let [tf (ont/search-descriptions ctx
@@ -235,7 +229,7 @@
                     tres (classify-task-one ctx instruction)
                     node {:id (random-uuid) :name "e4-fallback-perf-tune"
                           :instruction "ORIGINAL INSTRUCTION BODY (sentinel)."
-                          :context {:tree-id (:assigned-tree-id tres)
+                          :orc.runtime/classification {:tree-id (:assigned-tree-id tres)
                                     :r05-classifier
                                     {:structural {:assigned-tree-id (:assigned-tree-id tres)
                                                   :confidence (:confidence tres)
@@ -334,5 +328,4 @@
         (.printStackTrace t))
       (finally
         (try (runner/stop!) (catch Throwable _ nil))
-        (try (colbert/stop-bridge!) (catch Throwable _ nil))
         (shutdown-agents)))))

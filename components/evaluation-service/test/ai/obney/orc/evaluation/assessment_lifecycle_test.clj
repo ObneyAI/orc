@@ -10,7 +10,7 @@
    deterministic heuristic evaluator are ever substituted."
   (:require [ai.obney.orc.evaluation.core.logic :as eval-logic]
             [ai.obney.orc.evaluation.core.todo-processors :as eval-processors]
-            [clojure.test :refer [deftest testing is]]
+            [clojure.test :refer [deftest testing is use-fixtures]]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.judge-runtime]
             [ai.obney.orc.evaluation.core.commands]
@@ -37,11 +37,24 @@
             [ai.obney.grain.time.interface :as time]
             [litellm.router :as litellm-router]))
 
-(litellm-router/register! :openrouter
-                          {:provider :openrouter
-                           :model "test-noop"
-                           :config {:api-base "http://localhost:0"
-                                    :api-key "test"}})
+(defn- with-unreachable-openrouter
+  "Registers an unreachable :openrouter for this namespace's tests, so a model
+   call fails at once instead of reaching the network, and restores the
+   previous registration after them, so no other namespace inherits it."
+  [f]
+  (let [previous (litellm-router/get-config :openrouter)]
+    (litellm-router/register! :openrouter
+                              {:provider :openrouter
+                               :model "test-noop"
+                               :config {:api-base "http://localhost:0"
+                                        :api-key "test"}})
+    (try (f)
+         (finally
+           (if previous
+             (litellm-router/register! :openrouter previous)
+             (litellm-router/unregister! :openrouter))))))
+
+(use-fixtures :once with-unreachable-openrouter)
 
 
 (defn- create-context
@@ -52,7 +65,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/assessment-lifecycle-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store
                   :cache cache
                   :tenant-id (random-uuid)
@@ -101,8 +114,8 @@
 (defn- scored [ctx] (events-of ctx #{:evaluation/assessment-scored}))
 (defn- legacy-scores [ctx] (events-of ctx #{:judge/score-emitted}))
 
-(defn- set-living-description-enabled! [ctx enabled?]
-  (command! ctx {:command/name :ontology/set-living-description-enabled :enabled? enabled?}))
+(defn- set-learning-judges-enabled! [ctx enabled?]
+  (command! ctx {:command/name :evaluation/set-learning-judges-enabled :enabled? enabled?}))
 
 (defn- create-sheet! [ctx]
   (-> (command! ctx {:command/name :sheet/create-sheet :name (str "s7-" (random-uuid))})
@@ -146,7 +159,7 @@
 (deftest an-attached-judge-is-requested-with-living-descriptions-off
   (testing "LD flag OFF + an explicitly attached judge -> the completion requests an assessment"
     (with-test-ctx [ctx]
-      (is (false? (ontology/get-living-description-enabled? ctx))
+      (is (false? (evaluation/get-learning-judges-enabled? ctx))
           "pre-condition: the Living Description flag is off")
       (let [{:keys [sheet-id node-id]} (sheet-with-attached-judge!
                                         ctx "structure" {:type :heuristic-structural})
@@ -538,7 +551,7 @@
             (pr-str (evaluation/get-assessments ctx {})))
         (let [before (evaluation/get-assessments ctx {})
               fresh-dir (str "/tmp/assessment-lifecycle-fresh-" (random-uuid))
-              fresh-cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir fresh-dir :db-name "fresh"}))]
+              fresh-cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir fresh-dir :db-name "fresh" :map-size (* 8 1024 1024 1024)}))]
           (try
             (rmp/l1-clear!)
             (let [after (evaluation/get-assessments (assoc ctx :cache fresh-cache) {})]

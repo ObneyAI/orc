@@ -23,6 +23,7 @@
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -39,7 +40,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cc9a-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store :cache cache :tenant-id (random-uuid)
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
@@ -161,16 +162,13 @@
 (deftest a-target-with-no-claims-behaves-exactly-as-before
   (with-test-ctx [ctx]
     (let [legacy (random-uuid)]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/record-tree-class-description
-                :command/id (random-uuid) :command/timestamp (time/now)
-                :target-id legacy
-                :body {:capabilities [] :strengths [] :weaknesses []
-                       :representative-uses []
-                       :avoid-when ["avoid when the task is data processing"]
-                       :summary "a legacy body" :version 1
-                       :consolidated-from-event-count 3}}))
+      (legacy-history/append-whole-bodies!
+        ctx [[:tree-class legacy {:capabilities [] :strengths [] :weaknesses []
+                                  :representative-uses []
+                                  :avoid-when ["avoid when the task is data processing"]
+                                  :summary "a legacy body" :version 1
+                                  :consolidated-from-event-count 3}]])
+      (ontology/cut-over! ctx)
       (let [c (first (enriched ctx legacy))
             avoid (logic/avoid-strings c)]
         (is (some #{"avoid when the task is data processing"} avoid)

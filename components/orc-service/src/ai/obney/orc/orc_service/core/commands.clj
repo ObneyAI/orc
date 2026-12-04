@@ -610,7 +610,7 @@
 ;; --- Runtime ---
 
 (defn collect-tick-classification
-  "Query the event store for :ontology/task-classified events tagged with
+  "Query the event store for :classification/task-classified events tagged with
    [:tick tick-id]; if any, return the original as a run-result envelope
    map {:tree-id :confidence :top-candidates :was-fresh-mint?}. Returns
    nil when no classification event exists for this tick."
@@ -619,7 +619,7 @@
     (when-let [event-store (:event-store context)]
       (let [events (->> (es/read event-store
                                   {:tenant-id (:tenant-id context)
-                                   :types #{:ontology/task-classified}
+                                   :types (logic/name-types :classification/task-classified)
                                    :tags #{[:tick tick-id]}})
                         (into []))]
         (when-let [e (first events)]
@@ -1779,38 +1779,6 @@
                          :instruction instruction}
                   (:instruction node) (assoc :previous-instruction (:instruction node)))})]})))
 
-(defcommand :sheet set-node-context
-  {:authorized? logic/commands-authenticated?}
-  "Set the ontology context for a node (for self-learning injection).
-
-   Originally restricted to :leaf nodes; relaxed in C-1 to also accept
-   :repl-researcher nodes, since the runtime apply-ontology-context
-   pipeline (todo_processors.clj) reads :context from any node with
-   :instruction and prepends formatted principles to it. The read-model
-   projection is generic so no other change was needed."
-  [{{:keys [sheet-id node-id context]} :command
-    :as ctx}]
-  (let [node (rm/get-node ctx sheet-id node-id)]
-    (cond
-      (not node)
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message "Node not found"}
-
-      (not (#{:leaf :repl-researcher} (:type node)))
-      {:cognitect.anomalies/category :cognitect.anomalies/incorrect
-       :cognitect.anomalies/message "Only :leaf and :repl-researcher nodes can have context"}
-
-      :else
-      {:command-result/events
-       [(->event
-         {:type :sheet/node-context-set
-          :tags #{[:sheet sheet-id]
-                  [:node node-id]}
-          :body (cond-> {:sheet-id sheet-id
-                         :node-id node-id
-                         :context context}
-                  (:context node) (assoc :previous-context (:context node)))})]})))
-
 (defcommand :sheet set-node-io
   {:authorized? logic/commands-authenticated?}
   "Set the reads/writes (blackboard keys) for a leaf node."
@@ -2609,6 +2577,7 @@
                              :tick-id new-tick-id}
                       parent-tick-id (assoc :parent-tick-id parent-tick-id)
                       correlation-id (assoc :correlation-id correlation-id)
+                      options (assoc :options options)
                       tool-context (assoc :tool-context tool-context))})]
            :command-result/cas tick-start-cas}))))))
 
@@ -2748,7 +2717,7 @@
 
 (defcommand :sheet renew-node-execution-lease
   {:authorized? logic/commands-authenticated?}
-  "Extend the durable ownership lease of one running leaf or delegate start."
+  "Extend the durable ownership lease of one running leaf, delegate or researcher start."
   [{{:keys [sheet-id tick-id node-id exec-context start-event-id
             lease-owner lease-expires-at]} :command}]
   {:command-result/events
@@ -2762,6 +2731,23 @@
                      :lease-owner lease-owner
                      :lease-expires-at lease-expires-at}
               (seq exec-context) (assoc :exec-context exec-context))})]})
+
+(defn- successor-start-body
+  "The body of the start a yielding researcher quantum appends for its
+   successor. The start is always leased from the moment it is recorded, and the
+   lease is kept renewed while it waits to run, as every other start of a
+   researcher is (OwnedWorkIsNotAbandoned). Recovery therefore takes it for
+   abandoned only once that lease has expired."
+  [ctx {:keys [sheet-id tick-id node-id inputs]} extra]
+  (stamp ctx
+         (get-in (rm/get-tick-execution-context ctx tick-id)
+                 [:nodes-by-id node-id])
+         (merge {:sheet-id sheet-id
+                 :tick-id tick-id
+                 :node-id node-id
+                 :inputs inputs
+                 :researcher-resume? true}
+                extra)))
 
 (defn- commit-researcher-iteration-v2
   [{{:keys [sheet-id tick-id node-id resume-state iteration-record inputs resume?
@@ -2848,13 +2834,12 @@
                   (rm/event ctx
                    {:type :sheet/node-execution-started
                     :tags #{[:sheet sheet-id] [:tick tick-id] [:node node-id]}
-                    :body {:sheet-id sheet-id
-                           :tick-id tick-id
-                           :node-id node-id
-                           :inputs inputs
-                           :researcher-resume? true
-                           :checkpoint-version (:version resume-state)
-                           :checkpoint-next-iteration (:next-iteration resume-state)}}))))}
+                    :body (successor-start-body
+                           ctx
+                           {:sheet-id sheet-id :tick-id tick-id :node-id node-id
+                            :inputs inputs}
+                           {:checkpoint-version (:version resume-state)
+                            :checkpoint-next-iteration (:next-iteration resume-state)})}))))}
       (not already-recorded?)
       (assoc :command-result/cas
              {:types #{:rlm/researcher-iteration-recorded
@@ -2979,13 +2964,12 @@
                   (rm/event ctx
                    {:type :sheet/node-execution-started
                     :tags #{[:sheet sheet-id] [:tick tick-id] [:node node-id]}
-                    :body {:sheet-id sheet-id
-                           :tick-id tick-id
-                           :node-id node-id
-                           :inputs inputs
-                           :researcher-resume? true
-                           :checkpoint-version (:version checkpoint)
-                           :checkpoint-next-iteration (:next-iteration checkpoint)}}))))}
+                    :body (successor-start-body
+                           ctx
+                           {:sheet-id sheet-id :tick-id tick-id :node-id node-id
+                            :inputs inputs}
+                           {:checkpoint-version (:version checkpoint)
+                            :checkpoint-next-iteration (:next-iteration checkpoint)})}))))}
       (not already-recorded?)
       (assoc :command-result/cas
              {:types #{:rlm/researcher-checkpointed}
@@ -3950,16 +3934,16 @@
 (defn- prepare-researcher-classification-effect
   [ctx effect-command]
   (let [command-name (:command/name effect-command)
-        handler (case command-name
+        handler (case (logic/canonical-name command-name)
                   :sheet/record-injection sheet-record-injection
-                  (:ontology/record-claim-deltas :ontology/assign-task-class
-                   :ontology/record-task-classification-deferral :ontology/mint-domain-child)
+                  (:living-description/record-claim-deltas :classification/assign-task-class
+                   :classification/record-task-classification-deferral :classification/mint-domain-child)
                   (when (integrations/load-provider! :ontology)
                     (get-in (cp/global-command-registry) [command-name :handler-fn]))
                   nil)]
     (if (and handler
              (m/validate (:command/name effect-command) effect-command))
-      (handler (assoc ctx :command effect-command))
+      (handler (assoc ctx :command effect-command :defer-learning-writes true))
       {:cognitect.anomalies/category :cognitect.anomalies/incorrect
        :cognitect.anomalies/message
        (str "Unsupported or invalid researcher classification effect: "
@@ -3974,7 +3958,10 @@
   "Atomically publish a fully prepared checkpointed classification under the
    active campaign epoch.  Timeout/cancellation and this append contend on the
    same durable CAS, so an interruption-ignoring worker cannot publish late or
-   leave convergence/injection facts without its classification outcome."
+   leave convergence/injection facts without its classification outcome. The effects leave
+   their learning-ontology writes to the commit, which prepares those of every decision once
+   under the `:ontology :learning-writes` capability, so a target several effects touch is
+   created once and the commit's guard covers the effects' guards and the learning guard."
   [{:keys [command] :as ctx}]
   (if-let [boundary-error (logic/researcher-classification-commit-error command)]
     {:cognitect.anomalies/category :cognitect.anomalies/incorrect
@@ -3993,14 +3980,22 @@
          :cognitect.anomalies/message "Researcher classification convergence capture was stale"}
 
         :else
-        {:command-result/events
-         (into [] (mapcat :command-result/events) results)
-         :command-result/cas
-         (logic/compose-researcher-classification-cas
-          (into [(logic/researcher-classification-commit-cas
-                  tick-id node-id ownership-epoch)]
-                (keep :command-result/cas)
-                results))}))))
+        (let [events (into [] (mapcat :command-result/events) results)
+              learning (if (seq events)
+                         ((integrations/capability :ontology :learning-writes) ctx events)
+                         {:command-result/events []})]
+          (if (:cognitect.anomalies/category learning)
+            learning
+            (let [guards (into [(logic/researcher-classification-commit-cas
+                                 tick-id node-id ownership-epoch)]
+                               (keep :command-result/cas)
+                               (conj results learning))
+                  merged (apply (integrations/capability :ontology :merge-anchored-guards)
+                                ctx guards)]
+              (if (:cognitect.anomalies/category merged)
+                merged
+                {:command-result/events (into events (:command-result/events learning))
+                 :command-result/cas merged}))))))))
 
 (defcommand :sheet expire-researcher-classification
   {:authorized? logic/commands-authenticated?}
@@ -4056,7 +4051,8 @@
   "Recursively build a node and its children. Returns the node-id.
    Node ID is deterministic based on sheet-id and node name (v5 UUID)."
   [ctx sheet-id node parent-id index]
-  (let [node-type (:node-type node)
+  (let [node (logic/strip-runtime-keys node)
+        node-type (:node-type node)
         node-name (:name node)
         node-id (when node-name (logic/node-id-for-name sheet-id node-name))
         create-result (run-build-command! ctx
@@ -4101,10 +4097,7 @@
         (when-let [retry (:retry node)]
           (run-build-command! ctx
             (logic/make-set-node-retry-command sheet-id node-id
-              (:max-attempts retry) (:backoff-ms retry))))
-        (when-let [context (:context node)]
-          (run-build-command! ctx
-            (logic/make-set-node-context-command sheet-id node-id context))))
+              (:max-attempts retry) (:backoff-ms retry)))))
 
       :condition
       (when-let [check (:check node)]
@@ -4129,10 +4122,7 @@
             :max-iterations (:max-iterations node)
             :rlm (:rlm node)
             :timeout-ms (:timeout-ms node)
-            :options (:options node)))
-        (when-let [context (:context node)]
-          (run-build-command! ctx
-            (logic/make-set-node-context-command sheet-id node-id context))))
+            :options (:options node))))
 
       :delegate
       (do
@@ -4311,7 +4301,8 @@
 (defn- import-node!
   "Recursively import a node and its children from exported structure."
   [ctx sheet-id node parent-id index]
-  (let [node-type (:type node)
+  (let [node (logic/strip-runtime-keys node)
+        node-type (:type node)
         create-result (run-command ctx
                         (logic/make-create-node-command sheet-id node-type
                           :parent-id parent-id
@@ -4384,10 +4375,7 @@
               :max-iterations (:max-iterations node)
               :rlm (:rlm node)
               :timeout-ms (:timeout-ms node)
-              :options (:options node))))
-        (when-let [context (:context node)]
-          (run-command ctx
-            (logic/make-set-node-context-command sheet-id node-id context))))
+              :options (:options node)))))
 
       :delegate
       (when (:target-sheet-id node)

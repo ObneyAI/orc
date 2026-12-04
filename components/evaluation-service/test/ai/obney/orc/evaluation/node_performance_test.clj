@@ -3,7 +3,7 @@
    opt-in. Every test drives the real flow (completion -> request -> outcome ->
    queries/events) through public boundaries."
   (:require [ai.obney.orc.evaluation.core.logic :as eval-logic]
-            [clojure.test :refer [deftest testing is]]
+            [clojure.test :refer [deftest testing is use-fixtures]]
             [malli.core :as m]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.judge-runtime]
@@ -33,11 +33,24 @@
             [ai.obney.grain.time.interface :as time]
             [litellm.router :as litellm-router]))
 
-(litellm-router/register! :openrouter
-                          {:provider :openrouter
-                           :model "test-noop"
-                           :config {:api-base "http://localhost:0"
-                                    :api-key "test"}})
+(defn- with-unreachable-openrouter
+  "Registers an unreachable :openrouter for this namespace's tests, so a model
+   call fails at once instead of reaching the network, and restores the
+   previous registration after them, so no other namespace inherits it."
+  [f]
+  (let [previous (litellm-router/get-config :openrouter)]
+    (litellm-router/register! :openrouter
+                              {:provider :openrouter
+                               :model "test-noop"
+                               :config {:api-base "http://localhost:0"
+                                        :api-key "test"}})
+    (try (f)
+         (finally
+           (if previous
+             (litellm-router/register! :openrouter previous)
+             (litellm-router/unregister! :openrouter))))))
+
+(use-fixtures :once with-unreachable-openrouter)
 
 
 (defn- create-context
@@ -48,7 +61,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/node-performance-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store
                   :cache cache
                   :tenant-id (random-uuid)
@@ -97,8 +110,8 @@
 (defn- scored [ctx] (events-of ctx #{:evaluation/assessment-scored}))
 (defn- legacy-scores [ctx] (events-of ctx #{:judge/score-emitted}))
 
-(defn- set-living-description-enabled! [ctx enabled?]
-  (command! ctx {:command/name :ontology/set-living-description-enabled :enabled? enabled?}))
+(defn- set-learning-judges-enabled! [ctx enabled?]
+  (command! ctx {:command/name :evaluation/set-learning-judges-enabled :enabled? enabled?}))
 
 (defn- create-sheet! [ctx]
   (-> (command! ctx {:command/name :sheet/create-sheet :name (str "s7-" (random-uuid))})
@@ -303,7 +316,7 @@
    queries return is rebuilt from the events alone."
   [ctx]
   (let [dir (str "/tmp/node-performance-rebuild-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     (rmp/l1-clear!)
     (assoc ctx :cache cache ::rebuild-dir dir)))
 

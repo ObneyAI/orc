@@ -27,7 +27,10 @@
                   :extra-deps {orc/evaluation-service {:local/root "../../components/evaluation-service"}
                                orc/gepa-service {:local/root "../../components/gepa-service"}
                                orc/ontology-service {:local/root "../../components/ontology-service"}
-                               orc/colbert-service {:local/root "../../components/colbert-service"}
+                               ;; The ontology library is declared here, at the top level: each companion names it by a
+                               ;; relative path inside its own checkout, which tools.deps cannot compare with a Git
+                               ;; coordinate, and a top-level coordinate wins without comparing.
+                               ai.obney/ontology {:git/url "https://github.com/ObneyAI/ontology.git" :git/sha "96a07f5d54f1488b57bebc84434ea14e7ec941d4"}
                                orc/mcp-client {:local/root "../../components/mcp-client"}
                                orc/predict-rlm-pdf {:local/root "../../components/predict-rlm-pdf"}
                                orc/predict-rlm-redaction-tools {:local/root "../../components/predict-rlm-redaction-tools"}

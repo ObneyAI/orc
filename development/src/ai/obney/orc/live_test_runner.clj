@@ -9,12 +9,22 @@
     ai.obney.orc.orc-service.real-llm-adaptive-loop-e2e-test 2
     ai.obney.orc.orc-service.real-llm-gepa-e2e-test 3
     ai.obney.orc.orc-service.real-llm-living-description-e2e-test 3
-    ai.obney.orc.orc-service.real-llm-ontology-builder-e2e-test 2
     ai.obney.orc.orc-service.real-llm-projection-replay-e2e-test 1
     ai.obney.orc.orc-service.real-llm-recursive-rlm-e2e-test 3
     ai.obney.orc.orc-service.real-llm-tenant-isolation-e2e-test 1})
 
 (def live-test-namespaces (vec (keys expected-live-tests)))
+
+(def ^:private live-context-namespaces
+  "Namespaces a live test context needs loaded. The live gate gives every async test context
+   the learning ontology's description indexes, whose provider registers itself when its
+   namespace loads; a live test that never enters `with-real-openrouter` would not load it."
+  '[ai.obney.orc.orc-service.ontology-indexes-support])
+
+(defn- load-live-suite!
+  "Load the live test namespaces and the namespaces their contexts need."
+  []
+  (clojure.core/run! require (concat live-context-namespaces live-test-namespaces)))
 
 (defn- true-env?
   [name]
@@ -32,7 +42,7 @@
 (defn run!
   []
   (require-live-configuration!)
-  (clojure.core/run! require live-test-namespaces)
+  (load-live-suite!)
   (let [discovered (into {}
                          (map (fn [namespace]
                                 [namespace

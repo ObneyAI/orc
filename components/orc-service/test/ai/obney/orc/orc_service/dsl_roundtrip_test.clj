@@ -32,7 +32,7 @@
 
 (def ^:private researcher-roundtrip-fields
   [:model :instruction :reads :writes :mcp-tools :tool-contracts
-   :tool-caller-fn :max-iterations :rlm :context :options])
+   :tool-caller-fn :max-iterations :rlm :options])
 
 (def ^:private delegate-roundtrip-fields
   [:target-sheet-id :reads :writes :timeout-ms :max-ticks :inherit-ontology?])
@@ -42,7 +42,7 @@
 ;; =============================================================================
 
 (deftest det-e2e-164-researcher-configuration-survives-public-roundtrips
-  (testing "researcher gates, contracts, context, and options survive export, DSL, and import"
+  (testing "researcher gates, contracts, and options survive export, DSL, and import"
     (h/with-test-context [ctx]
       (let [tool-contracts {"search" {:arguments [:map [:query :string]]
                                        :result [:map [:hits [:vector :string]]]}}
@@ -55,8 +55,6 @@
                       :tool-caller-fn "consumer.security/build-tool-caller"
                       :max-iterations 4
                       :rlm {:recursive? true :auto-classify? false}
-                      :context {:problem-type "problem:Research"
-                                :self-learning? true}
                       :options {:optional-writes [:optional-note]
                                 :tool-arg-specs {"search" ["query"]}}}
             definition (service-logic/workflow "det-e2e-164-researcher-roundtrip"
@@ -85,17 +83,16 @@
             "EDN import persists the same configuration through commands and projection")))))
 
 (deftest det-e2e-164-explicit-empty-researcher-choices-survive-public-roundtrips
-  (testing "empty recursive configuration and context remain explicit choices"
+  (testing "empty recursive configuration remains an explicit choice"
     (h/with-test-context [ctx]
-      (let [expected {:rlm {} :context {}}
+      (let [expected {:rlm {}}
             definition (service-logic/workflow "det-e2e-164-empty-researcher-choices"
                          (service-logic/dsl-blackboard {:question :string :answer :string})
                          (service-logic/repl-researcher "researcher"
-                           :instruction "Research without injected context."
+                           :instruction "Research without recursive options."
                            :reads [:question]
                            :writes [:answer]
-                           :rlm {}
-                           :context {}))
+                           :rlm {}))
             source-id (service-commands/build-workflow! ctx definition)
             exported (service-commands/export-sheet ctx source-id)
             dsl-code (service-logic/export-to-dsl exported)
@@ -105,12 +102,12 @@
                          ctx
                          (assoc-in exported [:sheet :name]
                                    "det-e2e-164-empty-researcher-choices-imported"))]
-        (is (= expected (select-keys (:nodes exported) [:rlm :context]))
+        (is (= expected (select-keys (:nodes exported) [:rlm]))
             "EDN export retains explicit empty researcher choices")
-        (is (= expected (select-keys (:root-node regenerated) [:rlm :context]))
+        (is (= expected (select-keys (:root-node regenerated) [:rlm]))
             "rendered and evaluated DSL retains explicit empty researcher choices")
         (is (= expected
-               (select-keys (:nodes (service-commands/export-sheet ctx imported-id)) [:rlm :context]))
+               (select-keys (:nodes (service-commands/export-sheet ctx imported-id)) [:rlm]))
             "EDN import persists explicit empty researcher choices")))))
 
 (deftest det-e2e-171-delegate-configuration-survives-public-roundtrips

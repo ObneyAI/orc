@@ -12,7 +12,7 @@
    (granularity SET #{:tree-fingerprint :tree-class}).
 
    This probe records a :tree-class description (stand-in for a previously
-   fresh-minted-then-described class), rebuilds the index, then:
+   fresh-minted-then-described class), then:
      BEFORE  — search :tree-fingerprint only       -> recorded class ABSENT
                classify-task on a similar task      -> fresh-mint
      AFTER   — search #{:tree-fingerprint :tree-class} -> recorded class PRESENT
@@ -23,10 +23,6 @@
      clojure -M:dev -m el1a-convergence-proto"
   (:require [runner]
             [ai.obney.orc.ontology.interface :as ont]
-            [ai.obney.orc.ontology.core.todo-processors :as ont-tp]
-            [ai.obney.orc.colbert.interface :as colbert]
-            [ai.obney.grain.command-processor-v2.interface :as cp]
-            [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
             [ai.obney.orc.ontology.core.queries :as ontology-queries]))
 
@@ -83,8 +79,6 @@
           sig (build-sig similar-instruction)]
 
       (println "\n############ 0. RULE-OUT-HARNESS ############")
-      (let [idxs (filter #(= "ontology-descriptions" (:index-name %)) (colbert/list-indexes ctx))]
-        (println "ontology-descriptions indexes built:" (count idxs)))
       (let [tf (ont/search-descriptions ctx
                  {:query sig :granularity :tree-fingerprint
                   :rerank-with-intent classifier-intent :k 5})]
@@ -98,23 +92,15 @@
                  " assigned=" (:assigned-tree-id pt)
                  " conf=" (double (or (:confidence pt) 0.0))))
 
-      (println "\n############ 2. RECORD :tree-class + rebuild index ############")
-      (let [res (cp/process-command
-                  (assoc ctx :command
-                         {:command/id (random-uuid)
-                          :command/timestamp (time/now)
-                          :command/name :ontology/record-tree-class-description
-                          :target-id recorded-class-id
-                          :body recorded-class-body}))]
-        (println "record command result events:" (count (:command-result/events res))
-                 " error?:" (pr-str (:command-result/error res))))
+      (println "\n############ 2. RECORD :tree-class ############")
+      (let [res (ont/record-seed! ctx :tree-class {:target-id recorded-class-id
+                                                     :body recorded-class-body})]
+        (println "record-seed! result events:" (count (:command-result/events res))
+                 " anomaly?:" (pr-str (:cognitect.anomalies/category res))))
       (Thread/sleep 500)
       (let [desc (ont/get-description ctx :tree-class recorded-class-id)]
         (println "get-description :tree-class ->" (boolean desc)
                  " summary-prefix:" (some-> desc :summary (subs 0 (min 60 (count (:summary desc)))))))
-      (println "Force-rebuilding index to include the new :tree-class description...")
-      (ont-tp/force-rebuild! ctx)
-      (Thread/sleep 1000)
 
       (println "\n############ 3. BUG: :tree-fingerprint-only retrieval ############")
       (let [tf (ont/search-descriptions ctx
@@ -189,5 +175,4 @@
       (.printStackTrace t))
     (finally
       (try (runner/stop!) (catch Throwable _ nil))
-      (try (colbert/stop-bridge!) (catch Throwable _ nil))
       (shutdown-agents))))

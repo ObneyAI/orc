@@ -21,10 +21,12 @@ development/bench/generalization-results/
 # Large binary test fixtures. Keep these local; share via external storage if needed.
 development/resources/
 
-# Pure-JVM ColBERT index artifacts (ADR 0002) — derived data, always
-# rebuildable from the events that describe the corpus. Default index root
-# (override via -Dcolbert.index.root).
+# Index directories that the retired colbert-service and earlier orc-dev
+# builds wrote by default. Nothing writes them now (orc-dev keeps each start's
+# indexes in a directory it removes when it stops); they stay ignored so a
+# leftover copy is never committed.
 .orc-colbert-indexes/
+.orc-ontology-indexes/
 
 # Local-only follow-up working notes. Survive compaction (filesystem-tracked)
 # but never committed — they're scratch planning that becomes stale fast.

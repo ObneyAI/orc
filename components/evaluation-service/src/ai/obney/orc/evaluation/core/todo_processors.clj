@@ -70,17 +70,17 @@
             trace-entry (cond-> {} (:node-id evidence) (assoc :node-id (:node-id evidence)))
             host-trace (if (= :vector (first host-trace-schema)) [trace-entry] trace-entry)
             rubric (:rubric judge-config)
-            inputs (cond-> {:host-inputs (or (:inputs evidence) {})
-                            :host-outputs (or (:outputs evidence) {})
+            inputs (cond-> {:host-inputs (logic/host-value (or (:inputs evidence) {}))
+                            :host-outputs (logic/host-value (or (:outputs evidence) {}))
                             :host-instruction (or (:instruction evidence) "")
                             :host-trace host-trace}
                      rubric (assoc :rubric (logic/rubric-value rubric))
                      (contains? declared :original-task)
-                     (assoc :original-task (or (:original-task evidence) {}))
+                     (assoc :original-task (logic/host-value (or (:original-task evidence) {})))
                      (contains? declared :host-family)
-                     (assoc :host-family (logic/execution-family ctx evidence))
+                     (assoc :host-family (logic/host-value (logic/execution-family ctx evidence)))
                      (contains? declared :child-assessments)
-                     (assoc :child-assessments (or (:child-assessments evidence) [])))
+                     (assoc :child-assessments (logic/host-value (or (:child-assessments evidence) []))))
             result (logic/execute-workflow ctx eval-sheet-id inputs timeout-ms origin)]
         (finish ctx result {:judge-type :custom :rubric rubric
                             :timeout-ms timeout-ms :provider (:llm-provider ctx)})))))
@@ -642,8 +642,10 @@
        :result/effect (fn [] (doseq [request waiting] (start-judging! context request)))})))
 
 (defn- on-rlm-tree-generated
-  "Handler for :rlm/tree-generated. Gated on the Living Description
-   opt-in flag.
+  "Handler for :rlm/tree-generated. Grades the tree with the tree-shape judges
+   among the node's effective judges: the explicitly attached ones whatever the
+   learning setting, plus the defaults when the learning setting is on. With
+   nothing effective, no judge runs.
 
    The event body carries :execution-id (= tick-id) + :raw-dsl. As of
    Gap-7b's producer-side change, it also carries :sheet-id + :node-id
@@ -658,8 +660,7 @@
    async discipline as on-node-execution-completed. NO deref in the
    handler, NO :result/events."
   [{:keys [event] :as context}]
-  (when (and (queries/living-description-enabled? context)
-             (not (orc/assessment-origin context (:execution-id event)))
+  (when (and (not (orc/assessment-origin context (:execution-id event)))
              (not (orc/optimization-origin context (:execution-id event))))
     (let [tick-id (:execution-id event)
           raw-dsl (:raw-dsl event)

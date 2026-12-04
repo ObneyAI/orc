@@ -28,6 +28,7 @@
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -44,7 +45,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cc5-claim-path-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store :cache cache :tenant-id (random-uuid)
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
@@ -118,9 +119,9 @@
 
 (defn- body-events [ctx]
   (into [] (es/read (:event-store ctx)
-                    {:types #{:ontology/tree-description-updated
-                              :ontology/node-type-description-updated
-                              :ontology/node-instance-description-updated}
+                    {:types #{:living-description/tree-description-updated
+                              :living-description/node-type-description-updated
+                              :living-description/node-instance-description-updated}
                      :tenant-id (:tenant-id ctx)})))
 
 
@@ -353,11 +354,7 @@
                   :summary "A legacy whole-body description."
                   :version 4
                   :consolidated-from-event-count 40}]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/record-tree-class-description
-                :command/id (random-uuid) :command/timestamp (time/now)
-                :target-id target :body legacy}))
+      (legacy-history/append-whole-bodies! ctx [[:tree-class target legacy]])
       (is (empty? (claims ctx target)) "precondition: no claims yet")
       (with-window! ctx target 2)
       (with-reflection [{:operation :add :kind :weakness
@@ -392,7 +389,7 @@
       (is (zero? (ontology/get-recent-consolidation-count ctx :tree-class))
           "precondition: nothing consolidated yet")
       (with-reflection [{:operation :add :kind :weakness :content "an insight"}]
-        (processors/consolidate! ctx :tree-class target))
+        (processors/consolidate! (assoc ctx :consolidation-request-id (random-uuid)) :tree-class target))
       (is (= 1 (ontology/get-recent-consolidation-count ctx :tree-class))
           "a claim-path consolidation costs the same LLM call as a body-path one
            and must count against the same budget — it emits no

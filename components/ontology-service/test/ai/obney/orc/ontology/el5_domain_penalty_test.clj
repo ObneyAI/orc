@@ -23,13 +23,13 @@
    No real backend here by design — the contrast + adapter mapping are
    reproducible run-to-run; this is the discipline 'TDD the deterministic
    penalty math + seam'. The live four-case verify is the rate probe / harness."
-  (:require [ai.obney.orc.ontology.core.logic :as logic]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [clojure.string]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-v3.interface.schemas]
@@ -203,9 +203,9 @@
         (is (contains? res :cos-avoid)))))
 
   (testing "make-scorer with :colbert routes through colbert/rerank (stubbed -> no bridge)"
-    (with-redefs [colbert/rerank (fn [_ _] [{:content "a" :score 20.0}
+    (with-redefs [logic/penalty-model-rerank (fn [_ _] [{:content "a" :score 20.0}
                                             {:content "b" :score 10.0}])]
-      (let [scorer (logic/make-scorer nil {:scorer :colbert})
+      (let [scorer (logic/make-scorer {:domain-penalty-model ::stubbed} {:scorer :colbert})
             res (scorer {:avoid-when ["a"] :content "b"} "task")]
         (is (map? res))
         (is (approx? 1.0 (:cos-avoid res)))
@@ -263,7 +263,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/el5-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     {:event-store event-store :cache cache :tenant-id (random-uuid)
      :event-pubsub ps :llm-provider :openrouter
      :command-registry (cp/global-command-registry)
@@ -284,15 +284,9 @@
   `(let [~sym (create-context)] (try ~@body (finally (stop-context ~sym)))))
 
 (defn- record-body! [ctx target-id body]
-  (cp/process-command
-    (assoc ctx :command {:command/name :ontology/record-tree-description
-                         :command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :target-id target-id :body body})))
+  (ontology/record-seed! ctx :tree-fingerprint {:target-id target-id :body body}))
 
-(defn- fake-list-indexes [_ctx & _opts]
-  [{:index-name "ontology-descriptions" :index-id (random-uuid)
-    :created-at "2026-05-28T00:00:00Z"}])
+
 
 (def ^:private shape-winner-body
   "rename-move-symbol-shaped: its :avoid-when guard fits the refactor/extract
@@ -365,9 +359,9 @@
   (testing "EL-5.1 HEADLINE: penalize-candidates over M candidates makes EXACTLY 1
             colbert/rerank call (the batched pass), NOT M — locked against regression"
     (let [calls (atom 0)]
-      (with-redefs [colbert/rerank (let [rf (counting-rerank-fn calls)]
+      (with-redefs [logic/penalty-model-rerank (let [rf (counting-rerank-fn calls)]
                                      (fn [_ctx opts] (rf opts)))]
-        (let [out (logic/penalize-candidates nil batch-candidates batch-task el51-cfg)]
+        (let [out (logic/penalize-candidates {:domain-penalty-model ::stubbed} batch-candidates batch-task el51-cfg)]
           (is (= 1 @calls)
               (str "exactly ONE bridge round-trip for " (count batch-candidates)
                    " candidates (not " (count batch-candidates) "); calls=" @calls))
@@ -380,12 +374,12 @@
             candidates' guards (deduped — C's shared guards collapse onto A's)"
     (let [captured (atom nil)
           calls (atom 0)]
-      (with-redefs [colbert/rerank (fn [_ctx {:keys [documents] :as opts}]
+      (with-redefs [logic/penalty-model-rerank (fn [_ctx {:keys [documents] :as opts}]
                                      (swap! calls inc)
                                      (reset! captured documents)
                                      (mapv (fn [c] {:content c :score (fake-colbert-score c)})
                                            documents))]
-        (logic/penalize-candidates nil batch-candidates batch-task el51-cfg)
+        (logic/penalize-candidates {:domain-penalty-model ::stubbed} batch-candidates batch-task el51-cfg)
         (is (= 1 @calls) "still exactly one call")
         (let [docs @captured
               expected (distinct (mapcat logic/scored-strings batch-candidates))]
@@ -411,9 +405,9 @@
                                                            batch-task)]))
                          batch-candidates)
           b-calls (atom 0)
-          batch-out (with-redefs [colbert/rerank (let [rf (counting-rerank-fn b-calls)]
+          batch-out (with-redefs [logic/penalty-model-rerank (let [rf (counting-rerank-fn b-calls)]
                                                    (fn [_ctx opts] (rf opts)))]
-                      (logic/penalize-candidates nil batch-candidates batch-task el51-cfg))
+                      (logic/penalize-candidates {:domain-penalty-model ::stubbed} batch-candidates batch-task el51-cfg))
           batch-cand (into {} (map (juxt :document-id #(select-keys % [:cos-avoid :cos-good]))) batch-out)]
       (is (= (count batch-candidates) @n-calls) "the reference path made N calls (one per candidate)")
       (is (= 1 @b-calls) "the batch path made exactly 1 call")
@@ -431,8 +425,8 @@
     (let [calls (atom 0)
           no-guards [{:document-id "x" :fitness-score 0.6}
                      {:document-id "y" :fitness-score 0.4}]]
-      (with-redefs [colbert/rerank (fn [_ _] (swap! calls inc) [])]
-        (let [out (logic/penalize-candidates nil no-guards batch-task el51-cfg)]
+      (with-redefs [logic/penalty-model-rerank (fn [_ _] (swap! calls inc) [])]
+        (let [out (logic/penalize-candidates {:domain-penalty-model ::stubbed} no-guards batch-task el51-cfg)]
           (is (= 0 @calls) "empty distinct-guard set => no bridge call")
           (is (every? #(= 0.0 (:domain-penalty %)) out))
           (is (= ["x" "y"] (mapv :document-id out)) "order preserved (all penalty 0)"))))))
@@ -441,8 +435,8 @@
   (testing "EL-5.1 fail-open: if the SINGLE batched colbert/rerank throws, EVERY
             candidate => penalty 0 and the LLM order is UNTOUCHED (never a crash,
             never a fabricated penalty) — matching the per-candidate fail-open"
-    (with-redefs [colbert/rerank (fn [_ _] (throw (ex-info "bridge down" {})))]
-      (let [out (logic/penalize-candidates nil batch-candidates batch-task el51-cfg)]
+    (with-redefs [logic/penalty-model-rerank (fn [_ _] (throw (ex-info "bridge down" {})))]
+      (let [out (logic/penalize-candidates {:domain-penalty-model ::stubbed} batch-candidates batch-task el51-cfg)]
         (is (= ["A" "B" "C"] (mapv :document-id out)) "untouched LLM order on fail-open")
         (is (every? #(= 0.0 (:domain-penalty %)) out) "every candidate penalty 0")
         (is (approx? 0.95 (:fitness-score (first out))) "fitness unchanged on fail-open")))))
@@ -492,8 +486,7 @@
                 :document-id (str "cb::" correct-id)
                 :document_metadata {:granularity "tree-fingerprint" :target-id (str correct-id)
                                     :confidence 0.7 :last-update "2026"}}]]
-          (with-redefs [colbert/list-indexes fake-list-indexes
-                        colbert/search (fn [_ _] candidates)
+          (with-redefs [queries/recall-descriptions (fn [_ _] (mapv logic/normalize-search-result candidates))
                         logic/reranker-rerank! (fn [_ {:keys [candidates]}]
                                            (mapv (fn [c]
                                                    {:document-id (:document-id c)

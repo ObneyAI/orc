@@ -9,12 +9,12 @@
    diff > case (3) diff (separable)?  If yes → option D (pluggable ColBERT
    scorer) is viable. If no → the distinction is beyond token-matching → (c)/B/C.
 
-   colbert/rerank scores ALL docs against ONE query in a single call, so the
+   penalty-model-rerank scores ALL docs against ONE query in a single call, so the
    avoid vs good scores for a given task are directly comparable (same scale).
 
    Run (pure-JVM ColBERT signal): clojure -M:dev -m el5-colbert-separability-probe"
   (:require [runner]
-            [ai.obney.orc.colbert.interface :as colbert]))
+            [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
 (def refactor-task
   "INSTRUCTION:\nRefactor the order service to extract a pure pricing helper from the request handler, preserving existing behavior and keeping all current tests green.\n\nREADS: :user-message :active-plan :workspace-root\nWRITES: :assistant-response\nMCP-TOOLS: shell/exec fs/read fs/list\nBROWSER-TOOLS: (none)")
@@ -40,12 +40,12 @@
    "the task needs current external information not already in context"])
 
 (defn score-task
-  "One colbert/rerank call: query=task, documents=avoid++good. Returns max avoid
+  "One penalty-model-rerank call: query=task, documents=avoid++good. Returns max avoid
    score, max good score, and the contrast diff (same scale → comparable)."
   [ctx task avoid-docs good-docs]
   (let [avoid (vec (remove empty? avoid-docs))
         good (vec (remove empty? good-docs))
-        res (colbert/rerank ctx {:query task :documents (vec (concat avoid good))})
+        res (ontology-logic/penalty-model-rerank ctx {:query task :documents (vec (concat avoid good))})
         by-content (into {} (map (juxt :content :score)) res)
         amax (apply max (keep by-content avoid))
         gmax (apply max (keep by-content good))]

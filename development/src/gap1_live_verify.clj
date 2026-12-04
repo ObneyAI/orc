@@ -62,7 +62,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/gap1-live-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "g1"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "g1" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -177,7 +177,7 @@
                 :enabled? true}))
       (Thread/sleep 100)
       (println "  → opt-in flag is now:"
-               (ontology/get-living-description-enabled? ctx))
+               (evaluation/get-learning-judges-enabled? ctx))
 
       (println "  → creating sheet, declaring [grounding, reasoning] judges, leaf node, attaching")
       (let [{:keys [sheet-id node-id]} (setup-sheet+judges! ctx)

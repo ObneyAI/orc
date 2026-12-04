@@ -58,8 +58,8 @@
    :name "cc13-node"
    :model "anthropic/claude-opus-4"
    :instruction instruction
-   :context {:tree-id (get-in payload [:structural :assigned-tree-id])
-             :r05-classifier payload}})
+   :orc.runtime/classification {:tree-id (get-in payload [:structural :assigned-tree-id])
+                               :r05-classifier payload}})
 
 (defn- body-with-version
   [version]

@@ -1,0 +1,141 @@
+{:golden :classify/matched-assignment,
+ :seam ai.obney.orc.ontology.interface/classify-task,
+ :why
+ "A confident match: top-1 (0.95) clears both the match threshold (0.7) and the specificity threshold (0.9), so the task is assigned to it directly with no walk-down and no domain axis (a :tree-fingerprint candidate).",
+ :inputs
+ {:opts
+  {:task-signature "extract key dates and entities from a long RFP document", :threshold 0.7},
+  :vocabulary
+  ["recipe"
+   "scale"
+   "batch"
+   "bake"
+   "cookie"
+   "bread"
+   "marathon"
+   "running"
+   "mileage"
+   "week"
+   "race"
+   "chess"
+   "opening"
+   "study"
+   "document"
+   "extract"
+   "date"
+   "summary"
+   "meal"
+   "keto"
+   "plan"
+   "carb"
+   "shopping"
+   "training"],
+  :colbert-documents
+  [{:document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+    :granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :content "ChunkedExtraction: per-chunk :llm extraction then aggregate.",
+    :score 0.9,
+    :rank 1}
+   {:document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000101",
+    :granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000101",
+    :content "SequentialPipeline: chain :llm calls.",
+    :score 0.7,
+    :rank 2}],
+  :reranker-answers
+  [{:document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+    :fitness-score 0.95,
+    :reasoning "Chunked extraction matches the long-document key-date task."}
+   {:document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000101",
+    :fitness-score 0.55,
+    :reasoning "A pipeline is a weaker fit for a single long document."}],
+  :fresh-uuid #uuid "00000000-0000-4000-8000-000000009999"},
+ :output
+ {:result
+  {:assigned-tree-id #uuid "00000000-0000-4000-8000-000000000100",
+   :parent-tree-id nil,
+   :rerank-fallback? false,
+   :reasoning "Chunked extraction matches the long-document key-date task.",
+   :outcome :matched,
+   :top-candidates
+   [{:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-fingerprint,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label nil,
+     :content "ChunkedExtraction: per-chunk :llm extraction then aggregate.",
+     :domain-coverage nil,
+     :rank 1,
+     :reasoning "Chunked extraction matches the long-document key-date task.",
+     :cos-good-with-content 0.5773502691896258,
+     :domain-reasoning nil,
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.9,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.95,
+     :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}
+    {:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-fingerprint,
+      :target-id "00000000-0000-4000-8000-000000000101",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label nil,
+     :content "SequentialPipeline: chain :llm calls.",
+     :domain-coverage nil,
+     :rank 2,
+     :reasoning "A pipeline is a weaker fit for a single long document.",
+     :cos-good-with-content 0.0,
+     :domain-reasoning nil,
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.7,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.55,
+     :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000101",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}],
+   :confidence 0.95,
+   :ranked-candidates
+   [{:target-id "00000000-0000-4000-8000-000000000100",
+     :granularity :tree-fingerprint,
+     :rerank-source :reranker,
+     :fitness-score 0.95,
+     :score 0.9}
+    {:target-id "00000000-0000-4000-8000-000000000101",
+     :granularity :tree-fingerprint,
+     :rerank-source :reranker,
+     :fitness-score 0.55,
+     :score 0.7}],
+   :was-fresh-mint? false,
+   :assigned-via :match},
+  :calls
+  {:colbert
+   [{:query "extract key dates and entities from a long RFP document",
+     :k 20,
+     :classes ["learning:TreeClass" "learning:TreeFingerprint"],
+     :exclude-classes ["learning:BehavioralSubtree" "learning:DomainFamily"]}],
+   :reranker
+   [{:query "extract key dates and entities from a long RFP document",
+     :intent
+     "I'm classifying a task to find the best-matching tree-class. Return the candidate whose recommended pattern best fits the task's structural shape and inputs/outputs. Weight domain / subject-matter fit, not only structural shape: if a candidate's avoid-when matches what the task is doing, down-rank it even if its shape fits. Higher fitness = better tree-class match.",
+     :candidate-ids
+     [":tree-fingerprint:00000000-0000-4000-8000-000000000100"
+      ":tree-fingerprint:00000000-0000-4000-8000-000000000101"],
+     :existing-domain-labels [],
+     :model nil}],
+   :merge-judge []}}}

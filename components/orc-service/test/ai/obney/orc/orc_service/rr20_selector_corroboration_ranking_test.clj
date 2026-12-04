@@ -3,9 +3,8 @@
    criterion is 'The selector prefers success-backed, occurrence-corroborated
    claims over bare emitted artefacts' — support-only reinforcement does NOT
    meet this: a bare artefact re-emitted three times (support 4) can outrank
-   a shape corroborated by only ONE campaign verdict (support 3), and
-   `harvest-body` returned the bare one. Orchestrator design decision,
-   implemented exactly:
+   a shape corroborated by only ONE campaign verdict (support 3). Orchestrator
+   design decision, implemented exactly:
 
      (a) new mechanical `evidence-basis :campaign-verdict`, used ONLY on the
          occurrence-corroboration reinforcement delta;
@@ -13,14 +12,11 @@
          `:verdict-corroborations` claim field when the applied delta
          declares `:campaign-verdict`; forwarded onto the assembled
          `principle-entry` ONLY when positive; never forwarded through
-         `interface/compact-strengths`;
-     (c) `harvest/best-recommended-pattern` ranks `:verdict-corroborations`
-         DESCENDING first, then `:confidence` descending, then
-         `:last-reinforced-at`. `harvest-body` stays `[desc occurrences]`.
+         `interface/compact-strengths`.
 
-   This namespace tests (a)-(c) through PUBLIC interfaces: the real
-   `:ontology/record-claim-deltas` command, `ontology/get-claims`,
-   `ontology/get-description`, `harvest/harvest-body`."
+   This namespace tests (a) and (b) through PUBLIC interfaces: the real
+   `:ontology/record-claim-deltas` command, `ontology/get-claims` and
+   `ontology/get-description`."
   (:require [clojure.test :refer [deftest testing is use-fixtures]]
             [malli.core :as m]
             [ai.obney.orc.llm.interface :as llm]
@@ -52,7 +48,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/rr20-selector-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store :cache cache :tenant-id (random-uuid)
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
@@ -160,30 +156,3 @@
                 entry-after (first (filter #(= "shape-y" (:trait %)) strengths-after))]
             (is (= 1 (:verdict-corroborations entry-after))
                 "present and correct once corroborated")))))))
-
-
-(deftest a-corroborated-shape-outranks-a-more-repeated-bare-artefact
-  (testing "bare-x3 (support 4, no corroboration) vs corroborated-x1 (support 3,
-            :verdict-corroborations 1): harvest-body returns the CORROBORATED one"
-    (with-test-ctx [ctx]
-      (let [class-id (random-uuid)]
-        (add-claim! ctx class-id "bare-shape" "bare-pattern")
-        (let [bare (claim-by-content ctx class-id "bare-shape")]
-          (support-delta! ctx class-id (:claim-id bare) :emitted-artifact-outcome)
-          (support-delta! ctx class-id (:claim-id bare) :emitted-artifact-outcome))
-        (add-claim! ctx class-id "corroborated-shape" "corroborated-pattern")
-        (let [corroborated (claim-by-content ctx class-id "corroborated-shape")]
-          (support-delta! ctx class-id (:claim-id corroborated) :campaign-verdict))
-        (let [bare-final (claim-by-content ctx class-id "bare-shape")
-              corroborated-final (claim-by-content ctx class-id "corroborated-shape")]
-          (is (= 4 (:support bare-final)) "bare artefact has MORE raw support")
-          (is (= 3 (:support corroborated-final)) "corroborated shape has LESS raw support")
-          (is (zero? (or (:verdict-corroborations bare-final) 0)))
-          (is (= 1 (:verdict-corroborations corroborated-final))))
-        (let [desc (ontology/get-description ctx :tree-class class-id)
-              body (ontology-queries/harvest-body desc 12)]
-          (is (= "corroborated-pattern" (:recommended-pattern body))
-              "THE ACCEPTANCE CRITERION: harvest-body offers the CORROBORATED shape
-               (lower raw support, 3) over the bare artefact re-emitted more times
-               (higher raw support, 4) — verdict-corroborations is the primary sort
-               key, ahead of confidence/support"))))))

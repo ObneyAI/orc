@@ -7,8 +7,7 @@
             [clojure.string :as str]))
 
 (def service-interfaces
-  (sorted-map "colbert-service" "colbert"
-              "evaluation-service" "evaluation"
+  (sorted-map "evaluation-service" "evaluation"
               "gepa-service" "gepa"
               "ontology-service" "ontology"
               "orc-service" "orc-service"))

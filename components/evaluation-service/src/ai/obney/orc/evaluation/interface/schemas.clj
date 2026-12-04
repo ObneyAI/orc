@@ -133,6 +133,11 @@
    :evaluation/performance-coverage-degraded PerformanceSignal
    :evaluation/performance-coverage-restored PerformanceSignal
 
+   :evaluation/learning-judges-enabled-set
+   [:map
+    [:enabled? :boolean]
+    [:set-at :string]]
+
    :judge/composite-score-computed
    [:map
     [:sheet-id :uuid]
@@ -169,6 +174,14 @@
     [:dimensions [:vector DimensionScore]]
     [:model-provenance {:optional true} [:maybe :map]]
     [:emitted-at {:optional true} :string]]
+
+   :evaluation/set-learning-judges-enabled
+   [:map
+    [:enabled? :boolean]]
+
+   :ontology/set-living-description-enabled
+   [:map
+    [:enabled? :boolean]]
 
    :evaluation/record-assessment-outcome
    [:map

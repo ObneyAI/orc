@@ -13,15 +13,15 @@
      reverse edge in the concept graph
    - classify-behaviors :structural-context with empty filtered set falls
      back to unfiltered candidates (retrieval hints, not gates)
-   - :ontology/assign-task-class defcommand forwards :behavioral-subtrees
+   - :classification/assign-task-class defcommand forwards :behavioral-subtrees
      onto the emitted task-classified event body
    - C-2c-2 wedge calls classify-behaviors after classify-task and
      forwards :behavioral-subtrees through the command path"
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
+  (:require [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
+            [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.ontology.core.logic :as logic]
-            [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.core.commands]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -45,7 +45,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/r05b-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)]
     {:event-store event-store
      :cache cache
@@ -134,7 +134,7 @@
 (deftest classify-behaviors-empty-returns-fresh-mint-marker
   (let [calls (atom [])]
     (with-redefs [ontology/search-descriptions (stub-search! calls [])]
-      (let [result (queries/classify-behaviors
+      (let [result (logic/classify-behaviors
                      {}
                      {:task-signature "x"
                       :threshold 0.7})]
@@ -154,7 +154,7 @@
 (deftest classify-behaviors-uses-shared-intent-constant
   (let [calls (atom [])]
     (with-redefs [ontology/search-descriptions (stub-search! calls [])]
-      (queries/classify-behaviors
+      (logic/classify-behaviors
         {}
         {:task-signature "x" :threshold 0.7}))
     (testing "search-descriptions called with :granularity :behavioral-subtree"
@@ -172,7 +172,7 @@
   (testing "When the caller supplies :model, classify-behaviors forwards it unchanged to search-descriptions"
     (let [calls (atom [])]
       (with-redefs [ontology/search-descriptions (stub-search! calls [])]
-        (queries/classify-behaviors
+        (logic/classify-behaviors
           {}
           {:task-signature "x" :threshold 0.7 :model "anthropic/claude-sonnet-4"}))
       (is (= "anthropic/claude-sonnet-4" (-> @calls first :model))
@@ -181,7 +181,7 @@
   (testing "When the caller omits :model, classify-behaviors forwards nil (no breaking change — search-descriptions/rerank! resolve their own default)"
     (let [calls (atom [])]
       (with-redefs [ontology/search-descriptions (stub-search! calls [])]
-        (queries/classify-behaviors
+        (logic/classify-behaviors
           {}
           {:task-signature "x" :threshold 0.7}))
       (is (nil? (-> @calls first :model))
@@ -214,7 +214,7 @@
                     (mk-candidate b4 0.40 "Below threshold — drop")]]
     (with-redefs [ontology/search-descriptions
                   (stub-search! (atom []) candidates)]
-      (let [result (queries/classify-behaviors
+      (let [result (logic/classify-behaviors
                      {}
                      {:task-signature "x"
                       :threshold 0.7})]
@@ -243,7 +243,7 @@
                       (mk-candidate (random-uuid) 0.78 "c")]]
       (with-redefs [ontology/search-descriptions
                     (stub-search! (atom []) candidates)]
-        (let [result (queries/classify-behaviors
+        (let [result (logic/classify-behaviors
                        {}
                        {:task-signature "x"
                         :threshold 0.7
@@ -259,7 +259,7 @@
                       (mk-candidate (random-uuid) nil nil :colbert-fallback)]]
       (with-redefs [ontology/search-descriptions
                     (stub-search! (atom []) candidates)]
-        (let [result (queries/classify-behaviors
+        (let [result (logic/classify-behaviors
                        {}
                        {:task-signature "x"
                         :threshold 0.7})]
@@ -270,7 +270,7 @@
     (let [candidates [(mk-candidate (random-uuid) 0.9 "ok" :reranker)]]
       (with-redefs [ontology/search-descriptions
                     (stub-search! (atom []) candidates)]
-        (let [result (queries/classify-behaviors
+        (let [result (logic/classify-behaviors
                        {}
                        {:task-signature "x"
                         :threshold 0.7})]
@@ -282,32 +282,24 @@
 ;; =============================================================================
 
 (defn- emit-behavioral-seed!
-  "Drive the R05a seed pipeline to land a behavioral-subtree concept
-   into the concept graph with the requested composes-into edges to
-   shells (tree-class UUIDs). Returns the behavioral-subtree URI."
+  "Record a behavioral-subtree description, which writes the behavior's target and its
+   composes-into links to the shells (tree-class UUIDs) into the learning ontology in the
+   same command. Returns the behavior's learning URI."
   [ctx behavior-id shell-ids]
-  (cp/process-command
-    (assoc ctx :command
-           {:command/name :ontology/record-tree-description
-            :command/id (random-uuid)
-            :command/timestamp (time/now)
-            :target-id behavior-id
-            :body {:capabilities ["x"]
-                   :strengths []
-                   :weaknesses []
-                   :representative-uses ["x"]
-                   :avoid-when ["x"]
-                   :summary "x"
-                   :version 1
-                   :consolidated-from-event-count 1
-                   :scope :behavioral-subtree
-                   :composes-into shell-ids}}))
-  (let [handler #'processors/on-behavioral-subtree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
-      (handler (assoc ctx :event e))))
-  (str "behavioral-subtree:" behavior-id))
+  (ontology/record-seed!
+    ctx :tree-fingerprint
+    {:target-id behavior-id
+     :body {:capabilities ["x"]
+            :strengths []
+            :weaknesses []
+            :representative-uses ["x"]
+            :avoid-when ["x"]
+            :summary "x"
+            :version 1
+            :consolidated-from-event-count 1
+            :scope :behavioral-subtree
+            :composes-into shell-ids}})
+  (logic/learning-target-uri :tree-fingerprint behavior-id))
 
 
 (deftest classify-behaviors-structural-context-boosts-composers-without-gating
@@ -323,7 +315,7 @@
             calls (atom [])]
         (with-redefs [ontology/search-descriptions
                       (stub-search! calls candidates)]
-          (let [result (queries/classify-behaviors
+          (let [result (logic/classify-behaviors
                          ctx
                          {:task-signature "x"
                           :threshold 0.7
@@ -350,7 +342,7 @@
           calls (atom [])]
       (with-redefs [ontology/search-descriptions
                     (stub-search! calls candidates)]
-        (let [result (queries/classify-behaviors
+        (let [result (logic/classify-behaviors
                        ctx
                        {:task-signature "x"
                         :threshold 0.7
@@ -366,7 +358,7 @@
 (defn- read-task-classified-by-tick [ctx tick-id]
   (->> (into [] (es/read (:event-store ctx)
                          {:tenant-id (:tenant-id ctx)
-                          :types #{:ontology/task-classified}}))
+                          :types #{:classification/task-classified}}))
        (filter #(= tick-id (:source-tick-id %)))
        first))
 
@@ -384,7 +376,7 @@
       (testing "command WITHOUT :behavioral-subtrees → event WITHOUT :behavioral-subtrees (legacy preserved)"
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/assign-task-class
+                 {:command/name :classification/assign-task-class
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :source-sheet-id sheet-id
@@ -404,7 +396,7 @@
       (testing "command WITH :behavioral-subtrees → event carries the same vector"
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/assign-task-class
+                 {:command/name :classification/assign-task-class
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :source-sheet-id sheet-id

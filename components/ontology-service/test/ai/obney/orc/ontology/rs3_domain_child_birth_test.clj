@@ -1,28 +1,28 @@
 (ns ai.obney.orc.ontology.rs3-domain-child-birth-test
-  "RS-3 cycle 1 — `:ontology/mint-domain-child` births a domain child
-   through ONE command: the child's tree-class concept exists, carrying
-   its judged label; the parent's narrower set contains the child
-   (`get-narrower-concepts`, the same graph edge walk-down's own child
-   lookup reads); and `:ontology/domain-child-minted` is emitted.
-   RS-P2's verdict: the COMMAND path (ensure both concepts + dispatch
-   `create-relationship`), never a description body write (CC-6).
+  "RS-3 cycle 1 — `:classification/mint-domain-child` births a domain child
+   through ONE command: the child's target exists in the learning ontology,
+   carrying its judged label; the parent's narrower set contains the child
+   (the same link walk-down's own child lookup reads); and
+   `:classification/domain-child-minted` is emitted. No managed graph is written.
 
    Idempotent: minting the same child identity again emits nothing new
    (`@invariant DomainChildIdentityIsStable`)."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.queries :as queries]
+  (:require [ai.obney.orc.ontology.core.todo-processors]
             [ai.obney.orc.ontology.core.logic :as logic]
-            [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
+            [ai.obney.ontology.interface :as graph]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.test-helpers :as th]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.late-interaction :as li]
+            [ai.obney.ontology.index-store :as index-store]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]))
 
 (defn- mint-command [parent-id child-id label]
-  {:command/name :ontology/mint-domain-child
+  {:command/name :classification/mint-domain-child
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :parent-tree-id parent-id
@@ -40,59 +40,120 @@
   [ctx command]
   (cp/process-command (assoc ctx :command command)))
 
-(defn- tree-class-uri [id] (str "tree-class:" id))
+(defn- tree-class-uri
+  "A tree class's target in the learning ontology."
+  [id] (logic/learning-target-uri :tree-class id))
+
+(defn- family
+  "The family's concept in the learning ontology."
+  [ctx id]
+  (graph/get-concept-by-uri ctx learning/learning-ontology-id (tree-class-uri id)))
+
+(defn- narrower-of
+  "The URIs the learning ontology states as narrower than `uri`."
+  [ctx uri]
+  (into #{} (comp (filter #(and (= uri (:source-uri %)) (= "skos:narrower" (:predicate %))))
+                  (map :target-uri))
+        (graph/get-relationships ctx learning/learning-ontology-id)))
+
+(defn- with-family-index
+  "The context with the family index of full descriptions, encoded by the late-interaction `model`."
+  [ctx model]
+  (assoc ctx :ontology/store-id (random-uuid)
+         :ontology/index-store (index-store/directory-index-store
+                                (.toFile (java.nio.file.Files/createTempDirectory "rs3-family-index-" (make-array java.nio.file.attribute.FileAttribute 0))))
+         :ontology/indexes {logic/family-index-id (logic/family-index-definition model)}))
+
+(defn- constant-model
+  "A late-interaction model that gives every text the one row `v`, as one passage."
+  [v]
+  (let [rows (fn [] [(float-array v)])]
+    (reify li/LateInteractionModel
+      (model-id [_] "constant")
+      (encode-documents [_ texts] (mapv (fn [_] [{:rows (rows) :skip (boolean-array 1)}]) texts))
+      (encode-query [_ _] {:rows (rows)}))))
 
 (deftest mint-domain-child-births-the-child-concept-and-parent-edge
   (testing "the child's tree-class concept exists with :label = the domain
             label, the parent's narrower set contains the child, and
-            :ontology/domain-child-minted is emitted"
+            :classification/domain-child-minted is emitted"
     (th/with-test-context [base]
       (let [ctx (assoc base :command-registry (cp/global-command-registry))
             parent-id (random-uuid)
             child-id (random-uuid)
             r (dispatch! ctx (mint-command parent-id child-id "marathon-training-plan"))
             events (:command-result/events r)
-            child-concept (ontology/get-concept-by-uri ctx (tree-class-uri child-id))]
-        (is (some #(= :ontology/domain-child-minted (:event/type %)) events)
-            ":ontology/domain-child-minted was emitted")
+            child-concept (family ctx child-id)]
+        (is (some #(= :classification/domain-child-minted (:event/type %)) events)
+            ":classification/domain-child-minted was emitted")
         (is (some? child-concept)
             "the child's tree-class concept exists")
         (is (= "marathon-training-plan" (:label child-concept))
             "the child concept's :label is the domain label")
-        (is (= :tree-class (:scope child-concept)) "born in the tree-class scope")
-        (is (= :agent-authored (get-in child-concept [:provenance :kind]))
-            "provenance names the agent-authored kind")
+        (is (= learning/learning-domain-family-class (:entity-type child-concept))
+            "born as a DomainFamily of the learning ontology")
         (is (contains? (set (:broader child-concept)) (tree-class-uri parent-id))
             "the child's broader set names its parent from birth")
-        (is (contains? (ontology/get-narrower-concepts ctx (tree-class-uri parent-id))
+        (is (contains? (narrower-of ctx (tree-class-uri parent-id))
                        (tree-class-uri child-id))
-            "the parent's narrower set contains the child — the same edge
+            "the parent's narrower set contains the child — the same link
              walk-down's own child lookup reads")))))
 
-(deftest a-family-birth-whose-embedding-fails-is-refused-and-appends-nothing
-  (testing "orchestrator inspection (DomainFamilyDescribesItselfFromBirth): a
-            family born with a birth description must be embedded at birth;
-            when the embedding cannot be generated the mint is refused
-            loudly and nothing lands, never an unembedded family"
+(deftest graph-api-can-find-the-born-family-by-identity-and-meaning
+  (testing "the born family is found by identity in the graph API, and by meaning through the
+            derived index of full descriptions (rows are index data, never stored on
+            a concept)"
     (th/with-test-context [base]
-      (let [ctx (assoc base :command-registry (cp/global-command-registry))
-            parent-id (random-uuid)
+      (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry))
+                  (constant-model [0.25 0.75]))
+            child (random-uuid)
+            cmd (assoc (mint-command (random-uuid) child "race-planning")
+                       :birth-description "Plans a race training schedule.")
+            result (dispatch! ctx cmd)
+            event (first (filter #(= :classification/domain-child-minted (:event/type %))
+                                 (:command-result/events result)))
+            concept (family ctx child)
+            oid (:ontology-id concept)
+            cid (:concept-id concept)
+            family-uri (logic/learning-target-uri :tree-class child)]
+        (is (some? event))
+        (is (uuid? oid))
+        (is (uuid? cid))
+        (is (= concept (graph/get-concept ctx oid cid)))
+        (is (nil? (graph/get-concept (assoc ctx :tenant-id (random-uuid)) oid cid)))
+        (is (nil? (:embedding concept)) "no concept carries a stored vector")
+        (is (= "Plans a race training schedule."
+               (:description (graph/get-concept-by-uri ctx learning/learning-ontology-id family-uri))))
+        (is (= family-uri (:uri (first (graph/search ctx learning/learning-ontology-id
+                                                     {:query-text "training" :signals #{:late-interaction}
+                                                      :late-interaction-index logic/family-index-id :limit 1})))))
+        (let [revision (graph/get-revision ctx oid)]
+          (is (empty? (:command-result/events (dispatch! ctx (assoc cmd :command/id (random-uuid))))))
+          (is (= revision (graph/get-revision ctx oid))))))))
+
+(deftest a-family-whose-birth-description-cannot-be-encoded-is-born-and-searching-it-by-meaning-fails-loudly
+  (testing "the index rows are derived data: the family is born with its birth description,
+            and a search by meaning fails loudly, naming the late-interaction signal, until the
+            model works; there is never a family without its description"
+    (th/with-test-context [base]
+      (let [broken (reify li/LateInteractionModel
+                     (model-id [_] "broken")
+                     (encode-documents [_ _] (throw (ex-info "the model is down" {})))
+                     (encode-query [_ _] (throw (ex-info "the model is down" {}))))
+            ctx (with-family-index (assoc base :command-registry (cp/global-command-registry)) broken)
             child-id (random-uuid)
-            cmd (assoc (mint-command parent-id child-id "marathon-training-plan")
-                       :birth-description "Plans a marathon build toward a race date.")
-            outcome (with-redefs [logic/embedding-embed-text (fn [& _] nil)]
-                      (try {:result (dispatch! ctx cmd)}
-                           (catch Throwable t {:thrown t})))
-            minted (into [] (es/read (:event-store ctx)
-                                     {:tenant-id (:tenant-id ctx)
-                                      :types #{:ontology/domain-child-minted
-                                               :ontology/concept-created
-                                               :ontology/concept-embedded}}))]
-        (is (or (:thrown outcome)
-                (not (seq (:command-result/events (:result outcome)))))
-            (str "the mint is refused: " (pr-str (select-keys (:result outcome) [:command-result/events :error/message]))))
-        (is (empty? minted) "no concept, no embedding, no mint event landed")
-        (is (nil? (ontology/get-concept-by-uri ctx (tree-class-uri child-id))))))))
+            cmd (assoc (mint-command (random-uuid) child-id "marathon-training-plan")
+                       :birth-description "Plans a marathon build toward a race date.")]
+        (is (seq (:command-result/events (dispatch! ctx cmd))) "the mint lands")
+        (is (= "Plans a marathon build toward a race date."
+               (:description (graph/get-concept-by-uri ctx learning/learning-ontology-id
+                                                       (logic/learning-target-uri :tree-class child-id)))))
+        (is (empty? (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx) :types #{:ontology/concept-embedded}}))))
+        (let [r (graph/search ctx learning/learning-ontology-id
+                              {:query-text "marathon" :signals #{:late-interaction}
+                               :late-interaction-index logic/family-index-id})]
+          (is (= :cognitect.anomalies/fault (:cognitect.anomalies/category r)))
+          (is (re-find #"late-interaction" (str (:cognitect.anomalies/message r)))))))))
 
 (deftest mint-domain-child-is-idempotent-on-the-same-identity
   (testing "minting the same child identity again emits nothing new"
@@ -106,11 +167,11 @@
               "re-minting the SAME identity emits nothing new")
           (is (= 1 (count (into [] (es/read (:event-store ctx)
                                             {:tenant-id (:tenant-id ctx)
-                                             :types #{:ontology/domain-child-minted}}))))
+                                             :types #{:classification/domain-child-minted}}))))
               "exactly ONE domain-child-minted event in the store after two mints")
-          (is (contains? (ontology/get-narrower-concepts ctx (tree-class-uri parent-id))
+          (is (contains? (narrower-of ctx (tree-class-uri parent-id))
                          (tree-class-uri child-id))
-              "the edge still holds after the no-op re-mint"))))))
+              "the link still holds after the no-op re-mint"))))))
 
 
 (deftest default-domain-children-fn-reads-the-concepts-label-after-mint
@@ -131,7 +192,7 @@
 
 
 (defn- claim-command [ctx child-id content]
-  {:command/name :ontology/record-claim-deltas
+  {:command/name :living-description/record-claim-deltas
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :granularity :tree-class
@@ -194,21 +255,12 @@
             fallback is preserved"
     (th/with-test-context [base]
       (let [ctx (assoc base :command-registry (cp/global-command-registry))
-            parent-uri "tree-class:seed-parent"
             child-fp "seed:tree:ChunkedExtraction"
             body {:capabilities [] :strengths [] :weaknesses [] :avoid-when []
                   :representative-uses [] :summary "seed child" :version 1
                   :consolidated-from-event-count 0
                   :parent-tree-id "seed-parent"}]
-        (dispatch! ctx {:command/name :ontology/record-tree-description
-                        :command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :target-id child-fp
-                        :body body})
-        (let [ev (last (into [] (es/read (:event-store ctx)
-                                         {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/tree-description-updated}})))]
-          (processors/on-tree-description-updated-project-concept (assoc ctx :event ev)))
+        (ontology/record-seed! ctx :tree-fingerprint {:target-id child-fp :body body})
         (let [children (#'logic/get-tree-class-children ctx "seed-parent")]
           (is (= 1 (count children)))
           (is (= child-fp (:target-id (first children))))

@@ -1,7 +1,8 @@
 (ns ai.obney.orc.orc-service.core.logic
   "Behavior tree execution, validation and projection helpers."
   (:refer-clojure :exclude [descendants sequence])
-  (:require [ai.obney.grain.event-store-v3.interface :refer [->event]]
+  (:require [ai.obney.orc.orc-service.core.names :as names]
+            [ai.obney.grain.event-store-v3.interface :refer [->event]]
             [ai.obney.grain.pubsub.interface :as pubsub]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.file-store.interface :as fs]
@@ -32,6 +33,54 @@
            [java.time.format DateTimeFormatter]
            [java.util UUID]
            [java.util.concurrent Callable Future FutureTask]))
+
+;; --- Learning names ---
+
+(def ^:private legacy->new
+  (into {} (mapcat val) names/name-aliases))
+
+(def ^:private new->legacy
+  (into {} (map (fn [[legacy new]] [new legacy])) legacy->new))
+
+(defn canonical-name
+  "The current name for `k`: a mapped legacy name maps to its new name; any
+   other name (a new name, a legacy-only name, a lib-owned name) is returned
+   as is."
+  [k]
+  (get legacy->new k k))
+
+(defn legacy-name
+  "The legacy name recorded history may carry for `k`, or nil when `k` has none."
+  [k]
+  (or (get new->legacy k)
+      (when (contains? legacy->new k) k)))
+
+(defn name-types
+  "The set of every name under which `names` may appear: each given name plus
+   its legacy or new counterpart. Use it for every event-type filter and
+   event-type set so that history under both names is read alike."
+  [& names]
+  (into #{}
+        (mapcat (fn [k]
+                  (let [current (canonical-name k)]
+                    (cond-> [current]
+                      (legacy-name current) (conj (legacy-name current))))))
+        names))
+
+(defn same-name?
+  "True when `a` and `b` name the same thing, whichever generation of name each is."
+  [a b]
+  (= (canonical-name a) (canonical-name b)))
+
+(defn with-legacy-aliases
+  "Given `m` keyed by NEW names of `kind`, also register every mapped legacy
+   name against the same value."
+  [kind m]
+  (into m
+        (keep (fn [[legacy new]]
+                (when (contains? m new) [legacy (get m new)])))
+        (get names/name-aliases kind)))
+
 
 ;; --- Blackboard schema ---
 
@@ -125,6 +174,7 @@
      (vector? schema)
      (let [tag (first schema)]
        (cond
+         (contains? unconstrained-scalars tag) (violation path :unconstrained-type schema)
          (= :map tag) (map-violations violations schema path)
          (= :map-of tag) (map-of-violations violations schema path)
          (contains? collection-tags tag) (collection-violations violations schema path)
@@ -2456,15 +2506,15 @@
    :node-id node-id
    :judges (vec judges)})
 
-(defn make-set-node-context-command
-  "Create a set-node-context command for self-learning injection."
-  [sheet-id node-id context]
-  {:command/name :sheet/set-node-context
-   :command/id (random-uuid)
-   :command/timestamp (time/now)
-   :sheet-id sheet-id
-   :node-id node-id
-   :context context})
+(defn strip-runtime-keys
+  "Remove the internal runtime keys from an authored node definition and its
+   children, so that authors cannot set runtime state.
+
+   `:orc.runtime/classification` is written only by the researcher wedge
+   (R-Inject); it is never part of a workflow definition."
+  [node]
+  (cond-> (dissoc node :orc.runtime/classification)
+    (seq (:children node)) (update :children #(mapv strip-runtime-keys %))))
 
 (defn make-declare-key-command
   "Create a declare-key command with a Malli schema."
@@ -4277,7 +4327,7 @@
           (= :repl-researcher (:type node))
           (merge (select-keys node [:instruction :reads :writes :model :options :rlm
                                     :mcp-tools :tool-contracts :tool-caller-fn
-                                    :max-iterations :context :judges]))
+                                    :max-iterations :judges]))
           (= :parallel (:type node))
           (merge {:success-policy (or (:success-policy node) :all)
                   :failure-policy (or (:failure-policy node) :any)})
@@ -4302,13 +4352,8 @@
 
 (defn researcher-classification-commit-cas
   [tick-id node-id ownership-epoch]
-  {:types #{:rlm/researcher-frontier-claimed
-            :sheet/node-execution-completed
-            :sheet/tick-cancelled
-            :sheet/tree-tick-completed
-            :ontology/task-classified
-            :ontology/task-classification-deferred
-            :rlm/researcher-classification-expired}
+  {:types (into (name-types :classification/task-classified :classification/task-classification-deferred)
+                #{:rlm/researcher-frontier-claimed :sheet/node-execution-completed :sheet/tick-cancelled :sheet/tree-tick-completed :rlm/researcher-classification-expired})
    :tags #{[:tick tick-id]}
    :predicate-fn
    (fn [existing]
@@ -4335,8 +4380,8 @@
            already-settled?
            (some (fn [event]
                    (or
-                    (and (contains? #{:ontology/task-classified
-                                      :ontology/task-classification-deferred}
+                    (and (contains? (name-types :classification/task-classified
+                                                 :classification/task-classification-deferred)
                                     (:event/type event))
                          (= node-id (:source-node-id event))
                          (= ownership-epoch
@@ -4350,51 +4395,17 @@
             (not terminal?)
             (not already-settled?))))})
 
-(defn- cas-filter-events
-  "Recreate one Grain CAS guard's filtered view from a wider transactional
-   view. Tags retain Grain's all-tags (set-subset) semantics."
-  [events {:keys [types tags]}]
-  (filter
-   (fn [event]
-     (and (or (nil? types)
-              (contains? types (:event/type event)))
-          (or (nil? tags)
-              (every? (:event/tags event) tags))))
-   events))
-
-(defn compose-researcher-classification-cas
-  "Compose the campaign fence with every prepared effect's own CAS.
-
-   Grain evaluates one filtered CAS view per append. Classification spans the
-   tick stream and, for a fresh mint, a disjoint ontology claim-target stream,
-   so the composed guard reads the union of their event types transactionally
-   and recreates each child view before invoking its predicate."
-  [guards]
-  (let [guards (vec guards)
-        all-type-filtered? (every? :types guards)
-        selected-types (when all-type-filtered?
-                         (into #{} (mapcat :types) guards))]
-    (cond->
-     {:predicate-fn
-      (fn [existing]
-        (let [events (into [] existing)]
-          (every?
-           (fn [{:keys [predicate-fn] :as guard}]
-             (predicate-fn (cas-filter-events events guard)))
-           guards)))}
-      selected-types (assoc :types selected-types))))
-
 (def ^:private commands-researcher-classification-outcome-command-names
-  #{:ontology/assign-task-class
-    :ontology/record-task-classification-deferral})
+  (name-types :classification/assign-task-class
+               :classification/record-task-classification-deferral))
 
 (def ^:private researcher-classification-effect-priority
   {
-   :ontology/mint-domain-child 5
-   :ontology/record-claim-deltas 10
+   :classification/mint-domain-child 5
+   :living-description/record-claim-deltas 10
    :sheet/record-injection 20
-   :ontology/assign-task-class 100
-   :ontology/record-task-classification-deferral 100})
+   :classification/assign-task-class 100
+   :classification/record-task-classification-deferral 100})
 
 (def ^:private commands-domain-mint-assignment-vias
   #{:mint-domain-child :mint-sibling-domain-child})
@@ -4405,7 +4416,7 @@
    command with :fallback-source :domain-coverage. By name it looks like a
    second outcome; it is the domain axis of the same outcome."
   [effect]
-  (and (= :ontology/record-task-classification-deferral (:command/name effect))
+  (and (same-name? :classification/record-task-classification-deferral (:command/name effect))
        (= :domain-coverage (:fallback-source effect))))
 
 (defn- researcher-classification-effect-order
@@ -4415,7 +4426,7 @@
   [effect]
   (if (commands-domain-axis-deferral? effect)
     110
-    (get researcher-classification-effect-priority (:command/name effect) 50)))
+    (get researcher-classification-effect-priority (canonical-name (:command/name effect)) 50)))
 
 (defn researcher-classification-commit-error
   [{:keys [sheet-id tick-id node-id ownership-epoch effects]}]
@@ -4443,15 +4454,15 @@
           injections
           (filterv #(= :sheet/record-injection (:command/name %)) effects)
           convergence-captures
-          (filterv #(= :ontology/record-claim-deltas (:command/name %)) effects)
+          (filterv #(same-name? :living-description/record-claim-deltas (:command/name %)) effects)
           convergence-capture (first convergence-captures)
-          assignment? (= :ontology/assign-task-class (:command/name outcome))
+          assignment? (same-name? :classification/assign-task-class (:command/name outcome))
           fresh-mint-assignment?
           (and assignment? (true? (:was-fresh-mint? outcome)))
           domain-mint-assignment?
           (and assignment?
                (contains? commands-domain-mint-assignment-vias (:assigned-via outcome)))
-          mints (filterv #(= :ontology/mint-domain-child (:command/name %)) effects)
+          mints (filterv #(same-name? :classification/mint-domain-child (:command/name %)) effects)
           mint (first mints)
           domain-deferrals (filterv commands-domain-axis-deferral? effects)
           domain-deferral (first domain-deferrals)
@@ -4772,15 +4783,9 @@
      :writes - Vector of blackboard keys to write (e.g., [:result])
      :retry - {:max-attempts n :backoff-ms [100 500]}
      :judges - Vector of judge names (defined in sheet/judges)
-     :context - Ontology context injection config:
-                {:problem-type \"problem:Classification\"
-                 :include-patterns true
-                 :include-failures true
-                 :tree-id uuid  ;; for self-learning
-                 :self-learning? true}
      :options - Executor options passed through to ORC LLM for this node"
-  [name & {:keys [model instruction reads writes retry judges context options provider fallback-models fallback-policy] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :writes :retry :judges :context :options :provider :fallback-models :fallback-policy})
+  [name & {:keys [model instruction reads writes retry judges options provider fallback-models fallback-policy] :as config}]
+  (validate-model-config-keys! config #{:model :instruction :reads :writes :retry :judges :options :provider :fallback-models :fallback-policy})
   (validate-config!
    (merge (select-keys config [:provider :fallback-models :fallback-policy])
          (cond-> {:node-type :leaf
@@ -4792,7 +4797,6 @@
            :writes (vec writes)}
     retry (assoc :retry retry)
     judges (assoc :judges (vec judges))
-    context (assoc :context context)
     options (assoc :options options)))))
 
 (defn llm-decision
@@ -5000,8 +5004,8 @@
      - (final! {:key value}) - Capture validated output
      - (get-input :key) - Load full input value
      - inputs - Preview map (metadata only)"
-  [name & {:keys [model instruction reads writes mcp-tools tool-contracts tool-caller-fn browser-tools max-iterations rlm judges context options provider fallback-models fallback-policy timeout-ms] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :writes :mcp-tools :tool-contracts :tool-caller-fn :browser-tools :max-iterations :rlm :judges :context :options :provider :fallback-models :fallback-policy :timeout-ms})
+  [name & {:keys [model instruction reads writes mcp-tools tool-contracts tool-caller-fn browser-tools max-iterations rlm judges options provider fallback-models fallback-policy timeout-ms] :as config}]
+  (validate-model-config-keys! config #{:model :instruction :reads :writes :mcp-tools :tool-contracts :tool-caller-fn :browser-tools :max-iterations :rlm :judges :options :provider :fallback-models :fallback-policy :timeout-ms})
   (when (and (some? timeout-ms) (not (pos-int? timeout-ms)))
     (throw (ex-info "Researcher :timeout-ms must be a positive integer"
                     {:timeout-ms timeout-ms})))
@@ -5021,7 +5025,6 @@
     judges (assoc :judges (vec judges))
     tool-contracts (assoc :tool-contracts tool-contracts)
     tool-caller-fn (assoc :tool-caller-fn tool-caller-fn)
-    context (assoc :context context)
     options (assoc :options options)))))
 
 (defn delegate
@@ -5391,7 +5394,6 @@
                    (seq (:reads node)) (assoc :reads (:reads node))
                    (seq (:writes node)) (assoc :writes (:writes node))
                    (:retry node) (assoc :retry (:retry node))
-                   (:context node) (assoc :context (:context node))
                    (= :decision (:executor node))
                    (merge (cond-> {}
                             (:options-from node) (assoc :options-from (:options-from node))
@@ -5431,7 +5433,6 @@
                    (:max-iterations node) (assoc :max-iterations (:max-iterations node))
                    (some? (:timeout-ms node)) (assoc :timeout-ms (:timeout-ms node))
                    (some? (:rlm node)) (assoc :rlm (:rlm node))
-                   (:context node) (assoc :context (:context node))
                    (:options node) (assoc :options (:options node))))
           (= :delegate (:type node))
           (merge (cond-> {}
@@ -5596,9 +5597,8 @@
                 :timeout-ms (:timeout-ms node)
                 :rlm (:rlm node)
                 :judges (:judges node)
-                :context (:context node)
                 :options (:options node)}
-               #{:rlm :context :fallback-models :options})]
+               #{:rlm :fallback-models :options})]
     (if (empty? opts)
       (list (dsl-sym 'repl-researcher) (:name node))
       (apply list (dsl-sym 'repl-researcher) (:name node) opts))))
@@ -6298,8 +6298,8 @@
 ;; =============================================================================
 
 (def ^:private schemas-researcher-classification-outcome-command-names
-  #{:ontology/assign-task-class
-    :ontology/record-task-classification-deferral})
+  (name-types :classification/assign-task-class
+               :classification/record-task-classification-deferral))
 
 (def ^:private schemas-domain-mint-assignment-vias
   #{:mint-domain-child :mint-sibling-domain-child})
@@ -6311,7 +6311,7 @@
    looks like a second outcome — it is not; it is the domain axis of the
    same outcome."
   [effect]
-  (and (= :ontology/record-task-classification-deferral (:command/name effect))
+  (and (same-name? :classification/record-task-classification-deferral (:command/name effect))
        (= :domain-coverage (:fallback-source effect))))
 
 (defn valid-researcher-classification-commit?
@@ -6326,16 +6326,16 @@
         injections
         (filterv #(= :sheet/record-injection (:command/name %)) effects)
         convergence-captures
-        (filterv #(= :ontology/record-claim-deltas (:command/name %)) effects)
+        (filterv #(same-name? :living-description/record-claim-deltas (:command/name %)) effects)
         fresh-mint-assignment?
-        (and (= :ontology/assign-task-class (:command/name outcome))
+        (and (same-name? :classification/assign-task-class (:command/name outcome))
              (true? (:was-fresh-mint? outcome)))
         convergence-capture (first convergence-captures)
-        assignment? (= :ontology/assign-task-class (:command/name outcome))
+        assignment? (same-name? :classification/assign-task-class (:command/name outcome))
         domain-mint-assignment?
         (and assignment?
              (contains? schemas-domain-mint-assignment-vias (:assigned-via outcome)))
-        mints (filterv #(= :ontology/mint-domain-child (:command/name %)) effects)
+        mints (filterv #(same-name? :classification/mint-domain-child (:command/name %)) effects)
         mint (first mints)
         domain-deferrals (filterv schemas-domain-axis-deferral? effects)
         domain-deferral (first domain-deferrals)
@@ -7027,8 +7027,8 @@
   (assoc-in state [(:node-id event) :instruction] (:instruction event)))
 
 (defmethod nodes* :sheet/node-context-set
-  [state event]
-  (assoc-in state [(:node-id event) :context] (:context event)))
+  [state _event]
+  state)
 
 (defmethod nodes* :sheet/node-io-set
   [state event]
@@ -9128,8 +9128,7 @@
                        :instructions-from (:instructions-from snapshot-node)
                        :inherit-ontology? (if (contains? snapshot-node :inherit-ontology?)
                                             (:inherit-ontology? snapshot-node)
-                                            true)
-                       :context (:context snapshot-node)})
+                                            true)})
           child-records (mapcat (fn [i child]
                                   (parse-snapshot-nodes child node-id i (str path "/" i)))
                                 (range)
@@ -9631,7 +9630,13 @@
 
 (defn reservation-decision
   "Consume the dedicated root stream once. Duplicates cannot masquerade as
-   exhaustion; canonical ownership and terminal fences are inside the CAS."
+   exhaustion; canonical ownership and terminal fences are inside the CAS.
+
+   An ordinary node's reservation must name the node's latest start. A
+   campaign's must name any start recorded for its execution: delivery is
+   at-least-once, so a duplicate start that lost its frontier claim stays in
+   the history and may be the latest, and the ownership epoch (not the start)
+   is what fences a stale owner."
   [{:keys [budget-sheet-id budget-tick-id sheet-id tick-id node-id node-start-id
            exec-context admission-kind campaign-sheet-id campaign-tick-id
            campaign-node-id iteration-index invocation-identity ownership-epoch model-configuration-id model-logical-action-id]
@@ -9650,9 +9655,14 @@
                       :sheet/tree-tick-completed
                       (if (= :running (:root-status event)) state (update state :terminals conj (:tick-id event)))
                       :sheet/node-execution-started
-                      (-> state (assoc-in [:node-starts node-key] event) (update :node-completed disj node-key))
+                      (-> state (assoc-in [:node-starts node-key] event)
+                          (update-in [:node-start-ids node-key] (fnil conj #{}) (:event/id event))
+                          (update :node-completed disj node-key))
                       :sheet/node-execution-completed
-                      (if (= :tree-generated (:completion-kind event)) state (update state :node-completed conj node-key))
+                      (if (= :tree-generated (:completion-kind event))
+                        state
+                        (-> state (update :node-completed conj node-key)
+                            (update :node-start-ids dissoc node-key)))
                       :rlm/researcher-frontier-claimed
                       (if (and (= campaign-sheet-id (:sheet-id event)) (= campaign-tick-id (:tick-id event))
                                (= campaign-node-id (:node-id event)))
@@ -9665,7 +9675,7 @@
                       (-> state (update :count inc)
                           (update :duplicate? #(or % (= invocation-identity (:invocation-identity event)))))
                       state)))
-                {:starts {} :node-starts {} :node-completed #{} :terminals #{}
+                {:starts {} :node-starts {} :node-start-ids {} :node-completed #{} :terminals #{}
                  :epoch 0 :iterations #{} :count 0 :duplicate? false} events)
         starts (:starts state)
         root (get starts budget-tick-id)
@@ -9686,7 +9696,7 @@
                            (not (true? (get-in invoking [:options :checkpointed-campaign?])))
                            (not (contains? (:node-completed state) execution-key)))
                       (and campaign campaign-path
-                           start (= node-start-id (:event/id start))
+                           start (contains? (get-in state [:node-start-ids execution-key]) node-start-id)
                            (= sheet-id (:sheet-id start))
                            (not (contains? (:node-completed state) execution-key))
                            (= campaign-sheet-id (:sheet-id campaign))
@@ -9911,21 +9921,31 @@
     (swap! effects conj {:kind kind :command command})
     (run!)))
 
+(defn blank->nil
+  "The trimmed string `s`, or nil when it is nil or blank."
+  [s]
+  (when (string? s)
+    (let [t (str/trim s)] (when (seq t) t))))
+
 (defn domain-family-birth-description
   "CV-A item 5, as corrected in inspection: the rich, self-contained text
    minted onto the family's OWN concept :description and embedded at birth
    (`DomainFamilyDescribesItselfFromBirth`). Carries substance only: the
-   family's label, its purpose (the verdict's domain-reasoning), the birth
-   shape's OWN summary (the role it plays), and the birth task signature. No
-   ids: the embedding and the merge judge read this text, and an id means
-   nothing to either. Pure — no I/O."
-  [domain-label parent-summary domain-reasoning signature]
-  (str "Domain family \"" domain-label "\". "
-       "Purpose (subject matter, material, output kind): "
-       (or domain-reasoning "(no domain reasoning recorded at birth)") " "
-       "It specialises the shape: "
-       (or parent-summary "(the birth shape's summary was unavailable)") " "
-       "Birth task: " signature))
+   family's label, its purpose (the reranker's `domain-description`: subject
+   matter, material and output kind), the birth shape's OWN summary (the role
+   it plays), and the birth task as instructed (the instruction text, not the
+   classifier's signature scaffolding). No ids: the embedding and the merge
+   judge read this text, and an id means nothing to either. A blank
+   `domain-description` leaves the purpose sentence out; the coverage
+   reasoning is never a substitute. Pure — no I/O."
+  [domain-label parent-summary domain-description instruction]
+  (let [present blank->nil]
+    (str "Domain family \"" domain-label "\". "
+         (when-let [d (present domain-description)]
+           (str "Purpose (subject matter, material, output kind): " d " "))
+         "It specialises the shape: "
+         (or parent-summary "(the birth shape's summary was unavailable)") " "
+         "Birth task: " (or (present instruction) "(no instruction recorded)"))))
 
 (defn ->uuid
   "Normalize a target-id to a java.util.UUID before the read-model lookup.
@@ -9947,6 +9967,28 @@
     (string? v) (try (java.util.UUID/fromString v)
                      (catch IllegalArgumentException _ nil))
     :else nil))
+
+(def ^:private enrichment-wait-timeout-path
+  [:rlm :timeouts :enrichment-ms])
+
+(defn await-phase2-enrichment!
+  "O8: before a researcher goes on from a completed Phase-2 tree, wait for the
+   ontology's enrichment decision about that tree, so that the descriptions it reads
+   next (its resumed prompt, `get-description`) include what the tree taught. The
+   bound is the node's `[:rlm :timeouts :enrichment-ms]`, a few seconds by default;
+   past it the researcher goes on and the ontology logs the miss. Never throws."
+  [context node child-tick-id]
+  (when child-tick-id
+    (when-let [await-enrichment (integrations/capability :ontology :await-tree-enrichment)]
+      (try
+        (await-enrichment context child-tick-id
+                          (if-let [timeout-ms (get-in node enrichment-wait-timeout-path)]
+                            {:timeout-ms timeout-ms}
+                            {}))
+        (catch Exception e
+          (u/log ::enrichment-wait-failed
+                 :child-tick-id child-tick-id
+                 :error (ex-message e)))))))
 
 (defn fetch-tree-body
   "Pull a tree-class description body via ontology/get-description.
@@ -10175,13 +10217,12 @@
 
    E3 Part-1 (scope fix): behavioral seed bodies — and minted children —
    land in the Living-Description read-model under the :tree-fingerprint
-   granularity, NOT :tree-class. Both emission paths stamp
-   :target-type :tree-fingerprint on the description-updated event:
-     - seed-baseline-corpus! emits behavioral seeds via
-       :ontology/record-tree-description (commands.clj record-tree-
-       description → :target-type :tree-fingerprint)
-     - :ontology/mint-behavioral-subtree emits the same event with
-       :target-type :tree-fingerprint, keyed by the derived stable id.
+   granularity, NOT :tree-class. Both paths record their knowledge as
+   claims of a :tree-fingerprint target:
+     - seed-baseline-corpus! records the behavioral seeds as authored claims
+       (commands.clj seed-target!)
+     - :classification/mint-behavioral-subtree records the minted behavior as
+       claims, keyed by the derived stable id.
    (Structural tree-class seeds are DUAL-emitted under :tree-class for the
    structural read path — behavioral ones are not, so a behavioral id read
    against :tree-class misses → rich body nil → no strengths rendered.)
@@ -10199,7 +10240,7 @@
           (get-description ctx :tree-fingerprint uuid-target))
         (catch Exception _ nil)))))
 
-(defn- derive-seed-name
+(defn derive-seed-name
   "Extract a human-readable seed name from the start of a `:summary`
    string. Most seeds begin with their own name followed by a stative
    verb or 'trees' / 'is' / 'evaluates' / etc.:
@@ -10237,6 +10278,18 @@
     :timeout-fallback " [reranker timed out (retry included) and fell back to ColBERT — treat with caution]"
     nil))
 
+(defn- fetch-target-name
+  "The name a decision gave a target in the learning ontology, through the ontology
+   capability: a converted seed carries the name its authored summary gave it. Nil when the
+   target has no name, the capability is absent, or the read fails (best-effort, like every
+   other fetch here)."
+  [ctx granularity target-id]
+  (when-let [uuid-target (->uuid target-id)]
+    (try
+      (when-let [learning-target-name (integrations/capability :ontology :learning-target-name)]
+        (learning-target-name ctx granularity uuid-target))
+      (catch Exception _ nil))))
+
 (defn- format-structural-candidate
   "Render one structural candidate with its full seed body.
    `idx` is the 1-based position in the top-N list (used to label
@@ -10247,7 +10300,7 @@
         target-id (:target-id document-metadata)
         body (fetch-tree-body ctx target-id)
         rich (format-seed-body body traits-per-seed-cap suppress-claims?)
-        seed-name (derive-seed-name content)
+        seed-name (or (fetch-target-name ctx :tree-class target-id) (derive-seed-name content))
         rank-label (cond
                      (= 1 idx) "Top match"
                      :else (str "Alternative #" (dec idx)))
@@ -10492,7 +10545,7 @@
                 (map-indexed (fn [i c] (format-structural-candidate ctx suppress-claims? (inc i) c)))
                 (str/join "\n"))))))
 
-(defn- format-behavioral-entry [ctx suppress-claims? idx behavior]
+(defn- format-behavioral-entry [ctx suppress-claims? offer-mint? idx behavior]
   (let [{:keys [behavior-id confidence was-fresh-mint? reasoning
                 rerank-source]} behavior]
     (if was-fresh-mint?
@@ -10504,6 +10557,8 @@
            "   The existing behavioral categories in the corpus are: research, "
            "extraction, analysis, synthesis, ideation, design, critique, validation, "
            "code-building, transformation, classification, investigation.\n\n"
+           (if offer-mint?
+           (str
            "   Before designing your tree, in your :reasoning output, state EITHER:\n"
            "     (a) which existing category fits this task (e.g., \"this is a "
            "design task — produces a single committed plan from constraints\"), OR\n"
@@ -10546,6 +10601,9 @@
            "minting, a genuinely novel pattern is LOST when this task completes.\n\n"
            "   If (a) — the task fits an existing category by your judgement — no mint "
            "is needed; designing the tree using known patterns is the right call.\n")
+           (str "   In your :reasoning output, state which existing category fits this task, "
+                "or name the behavioral pattern your tree will exercise that none of them "
+                "captures. Then design your tree for the task.\n")))
       (let [body (fetch-behavioral-body ctx behavior-id)
             summary (:summary body)
             rich (format-seed-body body traits-per-seed-cap suppress-claims?)
@@ -10562,6 +10620,8 @@
              "   " (or (guidance-summary summary body suppress-claims?)
                        reasoning "(no guidance recorded)") "\n\n"
              (or rich "")
+             (if offer-mint?
+             (str
              "\n   Adopt / adapt / SPECIALIZE / mint-adjacent — use the evidence above, not the score alone:\n"
              "   - ADOPT this pattern as-is if it is an EXACT fit for your task.\n"
              "   - ADAPT it (keep the shape, override the specifics) if it mostly fits.\n"
@@ -10593,7 +10653,10 @@
              " reference is the true nearest parent).\n"
              "   :strengths/:weaknesses are VECTORS OF MAPS (principle-shaped: :trait + context-guard +"
              " concrete recommended action + :confidence + :evidence-count) — a vector of bare strings"
-             " fails schema validation; the rejection is returned in iteration history for correction.\n")))))
+             " fails schema validation; the rejection is returned in iteration history for correction.\n")
+             (str "\n   Adopt / adapt — use the evidence above, not the score alone:\n"
+                  "   - ADOPT this pattern as-is if it is an EXACT fit for your task.\n"
+                  "   - ADAPT it (keep the shape, override the specifics) if it mostly fits.\n")))))))
 
 (defn- behavioral-display-entries
   "The behavioral entries the render puts in front of the model. Companion to
@@ -10601,7 +10664,7 @@
   [{:keys [behaviors]}]
   (vec (take behavioral-cap (or behaviors []))))
 
-(defn format-behavioral-section [ctx suppress-claims? behavioral]
+(defn format-behavioral-section [ctx suppress-claims? offer-mint? behavioral]
   (let [{:keys [rerank-fallback?]} behavioral
         entries (behavioral-display-entries behavioral)]
     (when (seq entries)
@@ -10610,7 +10673,7 @@
            (when rerank-fallback?
              "Classifier reranker fell back on the behavioral axis; treat the suggestions below with caution.\n\n")
            (->> entries
-                (map-indexed (partial format-behavioral-entry ctx suppress-claims?))
+                (map-indexed (partial format-behavioral-entry ctx suppress-claims? offer-mint?))
                 (str/join "\n"))))))
 
 (defn current-node-type-guidance
@@ -10630,13 +10693,39 @@
            :body body}))
       (catch Throwable _ nil))))
 
+(def ^:private guidance-entry-keys
+  "The keys of a strength or weakness entry a researcher reads: the trait, its
+   context guard, its recommended action, and the evidence behind it. The dates,
+   the derived pattern bindings and the verdict tally are the description's
+   bookkeeping."
+  [:trait :good-when :avoid-when :recommended-pattern :recommended-alternative
+   :confidence :evidence-count])
+
+(defn node-type-knowledge
+  "The knowledge a node type's description holds, as an ordered EDN map: its
+   summary, capabilities, representative uses, strengths, weaknesses and guards.
+   A key with nothing in it is left out. The description's bookkeeping (a kept
+   authored summary, derived pattern keys, dates, version, graph keys) is never
+   part of it. Pure."
+  [body]
+  (let [entries (fn [coll] (mapv #(select-keys % guidance-entry-keys) coll))]
+    (->> [[:summary (:summary body)]
+          [:capabilities (:capabilities body)]
+          [:representative-uses (:representative-uses body)]
+          [:strengths (entries (:strengths body))]
+          [:weaknesses (entries (:weaknesses body))]
+          [:avoid-when (:avoid-when body)]]
+         (remove (fn [[_ v]] (or (nil? v) (and (coll? v) (empty? v)))))
+         (apply concat)
+         (apply array-map))))
+
 (defn format-node-type-guidance [guidance]
   (when guidance
     (str "### Current learned guidance for node type `"
          (:target-id guidance) "` (version " (:version guidance) ")\n"
          "This is the current persisted Living Description for the executor "
          "you are using. Apply it alongside the retrieved corpus examples.\n"
-         (pr-str (:body guidance)) "\n")))
+         (pr-str (node-type-knowledge (:body guidance))) "\n")))
 
 (defn sha256-hex
   "SHA-256 of a string, lowercase hex. Lets the record IDENTIFY the rendered
@@ -10710,7 +10799,8 @@
    the only thing that makes the contrast attributable to the claim.
 
    NOT suppressed, deliberately: a node-type Living Description
-   (format-node-type-guidance) is rendered whole and untouched. It is not a
+   (format-node-type-guidance) shows the type's knowledge, never its
+   bookkeeping, and shows it the same on both arms. It is not a
    corpus candidate's claim, and it is IDENTICAL on both arms, so it cannot
    confound the contrast.
 
@@ -10858,57 +10948,52 @@
 
    Without `:domain` the bullet is BYTE-IDENTICAL to the pre-RS-4 text —
    every other render (plain match, walk-down's own mint, top-level fresh
-   mint, uncertain) is unaffected."
-  [structural]
-  (if-let [domain (:domain structural)]
-    (str "  - SPECIALIZE — the runtime has already assigned this task to a "
-         "domain child of the top match (label: " (:domain-label domain)
-         "); design for that domain under the parent's shape, do NOT mint a "
-         "structural child yourself.\n")
-    (str "  - SPECIALIZE — mint a CHILD of the nearest reference (`mint-behavior!` with `:parent <that behavior-id>`) when the top hit is a BROAD shape rather than an exact fit; the child keeps the proven shape, pins your domain, and accrues evidence under the parent. This is the RECOMMENDED move when a match cleared threshold only on shape.\n")))
+   mint, uncertain) is unaffected.
 
-(defn- apply-ontology-context
-  "If node has :context parameter, inject ontology context into instruction.
+   While minting is not offered (the tenant's learning setting is off), the
+   domain bullet names the assignment without mentioning a mint, and without a
+   domain there is no SPECIALIZE bullet, since specializing is a mint."
+  ([structural] (format-specialize-bullet structural true))
+  ([structural offer-mint?]
+   (if-let [domain (:domain structural)]
+     (str "  - SPECIALIZE — the runtime has already assigned this task to a "
+          "domain child of the top match (label: " (:domain-label domain)
+          (if offer-mint?
+            "); design for that domain under the parent's shape, do NOT mint a structural child yourself.\n"
+            "); design for that domain under the parent's shape.\n"))
+     (when offer-mint?
+       (str "  - SPECIALIZE — mint a CHILD of the nearest reference (`mint-behavior!` with `:parent <that behavior-id>`) when the top hit is a BROAD shape rather than an exact fit; the child keeps the proven shape, pins your domain, and accrues evidence under the parent. This is the RECOMMENDED move when a match cleared threshold only on shape.\n")))))
 
-   The :context parameter can include:
-   - :problem-type - Problem URI for context lookup
-   - :include-patterns - Include success patterns
-   - :include-failures - Include failure patterns
-   - :tree-id - Enable self-learning mode
-   - :self-learning? - Enable self-learning context
+(defn mint-offered?
+  "Whether a researcher is offered minting: the `mint-behavior!` primitive, its contract and
+   the corpus block's invitations to mint. A mint adds a behaviour to the corpus for future
+   tasks, which is learning, so it is offered only while the tenant's learning setting is on.
+   With no event store there is no tenant setting, and it reads as off."
+  [ctx]
+  (boolean
+    (when (:event-store ctx)
+      (when-let [enabled? (integrations/capability :evaluation :learning-judges-enabled?)]
+        (enabled? ctx)))))
 
-   This requires the ontology component to be available in the context."
-  [node context]
-  (let [ctx-config (:context node)]
-    (if (and ctx-config (:instruction node))
-      (try
-        (let [ontology-ns (integrations/capability :ontology :build-ontology-context)
-              format-fn (integrations/capability :ontology :format-context-for-llm)]
-          (if (and ontology-ns format-fn)
-            (let [
-                  tree-id (or (:tree-id ctx-config)
-                              (when (:self-learning? ctx-config) (:sheet-id context)))
-                  ontology-ctx (ontology-ns context
-                                            (cond-> {:problem-type (:problem-type ctx-config)}
-                                              tree-id (assoc :tree-id tree-id)
-                                              (:self-learning? ctx-config) (assoc :self-learning? true)))
-                  formatted (format-fn ontology-ctx
-                                       {:include (cond-> #{}
-                                                   (:include-patterns ctx-config) (conj :patterns)
-                                                   (:include-failures ctx-config) (conj :failures))
-                                        :max-items 5})]
-              (if (and formatted (not (str/blank? formatted)))
-                (update node :instruction
-                        (fn [inst]
-                          (str "## Ontology Context\n\n"
-                               formatted
-                               "\n\n---\n\n"
-                               inst)))
-                node))
-            node))
-        (catch Exception _e
-          node))
-      node)))
+(defn format-move-menu
+  "The moves the corpus block offers a researcher. While minting is offered (the
+   tenant's learning setting is on) there are four: adopt, adapt, specialize and
+   mint. Otherwise the researcher adopts or adapts a reference or designs its own
+   tree, and a runtime domain assignment is still named."
+  [structural offer-mint?]
+  (if offer-mint?
+    (str "You always have FOUR moves, and the references below are EVIDENCE for choosing — not a mandate:\n"
+         "  - ADOPT — use a reference as-is when it is an EXACT fit.\n"
+         "  - ADAPT — keep a reference's pattern, override the specifics, when it mostly fits.\n"
+         (format-specialize-bullet structural true)
+         "  - MINT — mint a fresh behavior (`:parent nil`) when the task is genuinely novel and no reference is a true parent.\n"
+         "A match clearing threshold does NOT mean adopt/adapt is your only option — weigh each reference's strengths AND its `:avoid-when` against THIS task, then pick the right move. Your job is the RIGHT tree for THIS task; the corpus is evidence, not gospel.\n\n")
+    (str "The references below are EVIDENCE for choosing — not a mandate:\n"
+         "  - ADOPT — use a reference as-is when it is an EXACT fit.\n"
+         "  - ADAPT — keep a reference's pattern, override the specifics, when it mostly fits.\n"
+         (format-specialize-bullet structural false)
+         "  - DESIGN — design your own tree when no reference fits the task.\n"
+         "Weigh each reference's strengths AND its `:avoid-when` against THIS task, then pick the right move. Your job is the RIGHT tree for THIS task; the corpus is evidence, not gospel.\n\n")))
 
 (defn make-bb-write-event
   "Create a tick-scoped blackboard write event (isolated per execution).
@@ -13842,10 +13927,10 @@
    of the optional ontology component and prevents the prompt from drifting from
    the schema Grain actually validates."
   [command-registry]
-  (when (contains? command-registry :ontology/mint-behavioral-subtree)
+  (when (contains? command-registry :classification/mint-behavioral-subtree)
     (let [command-form (m/form
                          (m/deref
-                           (m/schema :ontology/mint-behavioral-subtree)))
+                           (m/schema :classification/mint-behavioral-subtree)))
           field-schemas (into {}
                               (keep (fn [entry]
                                       (when (vector? entry)
@@ -13858,7 +13943,7 @@
       (when (seq missing-fields)
         (throw (ex-info
                  "mint-behavior command schema must declare name, body, and parent-behavior fields"
-                 {:command :ontology/mint-behavioral-subtree
+                 {:command :classification/mint-behavioral-subtree
                   :missing-fields missing-fields
                   :schema-form command-form})))
       {:arguments (array-map
@@ -13884,6 +13969,12 @@
                               "(emit-tree! " (pr-str tree) ")\n"
                               "```")))
              "\n\n")))))
+
+(defn authored-instruction
+  "The node's instruction as authored, without the corpus block R-Inject
+   prepends. A node the block was not injected into carries only :instruction."
+  [node]
+  (or (:authored-instruction node) (:instruction node)))
 
 (defn build-rlm-code-generation-module
   "Build ORC LLM module for generating code in RLM mode.
@@ -14507,3 +14598,13 @@
   "List all registered ORC LLM providers."
   []
   (llm/list-providers))
+
+(defn inherit-origin
+  "A child run carries its parent's recorded origin under `k` when the command
+   gives none."
+  [options parent-start k]
+  (if (nil? (get options k))
+    (if-let [origin (get-in parent-start [:options k])]
+      (assoc options k origin)
+      options)
+    options))

@@ -14,7 +14,6 @@
    NO engine source change. This file is scratch/prototype."
   (:require [runner]
             [ai.obney.orc.ontology.interface :as ont]
-            [ai.obney.orc.colbert.interface :as colbert]
             [clojure.string :as str]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
@@ -81,13 +80,6 @@
       (let [ctx (runner/current-context)]
         ;; ---------------- RULE OUT THE HARNESS FIRST ----------------
         (println "\n--- HARNESS SANITY ---")
-        (let [idxs (filter #(= "ontology-descriptions" (:index-name %))
-                           (colbert/list-indexes ctx))]
-          (println "ontology-descriptions indexes built:" (count idxs))
-          (doseq [i idxs]
-            (println "  index:" (:index-name i)
-                     "doc-count:" (or (:document-count i) (:doc-count i) (:count i) "?"))))
-        (println "reindex-state:" (pr-str (ont/get-reindex-state ctx)))
         (println "\n--- SANITY PROBE: an obvious Code-building task should return non-empty :behaviors ---")
         (let [probe (classify-one ctx "Implement a function from a typed spec: write the executable Clojure code for it, with imports and a file path.")]
           (println "sanity probe behaviors:")
@@ -127,5 +119,4 @@
         (.printStackTrace t))
       (finally
         (try (runner/stop!) (catch Throwable _ nil))
-        (try (colbert/stop-bridge!) (catch Throwable _ nil))
         (shutdown-agents)))))

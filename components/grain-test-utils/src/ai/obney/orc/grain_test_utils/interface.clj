@@ -13,6 +13,13 @@
 ;; Test Context Factory
 ;; =============================================================================
 
+(def cache-map-size
+  "The size in bytes of the LMDB map a test cache reserves: 8 GiB.
+   Grain's default is 10 MB, a size for a short fixture; a test that writes more fails
+   with \"Environment mapsize reached\". The reservation is virtual address space: the
+   data file stays sparse and costs no disk until entries are written."
+  (* 8 1024 1024 1024))
+
 (defn- delete-dir-recursively
   [^String path]
   (let [f (File. path)]
@@ -30,7 +37,8 @@
          event-store (es/start {:conn {:type :in-memory}
                                 :event-pubsub nil
                                 :logger nil})
-         cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))
+         cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"
+                                                 :map-size cache-map-size}))
          test-tenant-id (random-uuid)
          ctx {:event-store event-store
               :cache cache

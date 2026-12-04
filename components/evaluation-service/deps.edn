@@ -14,4 +14,5 @@
                   :extra-deps {orc/integrations {:local/root "../integrations"}
                                orc/llm {:local/root "../llm"}
                                orc/orc-service {:local/root "../orc-service"}
-                               orc/ontology-service {:local/root "../ontology-service"}}}}}
+                               orc/ontology-service {:local/root "../ontology-service"}
+                               ai.obney/ontology {:git/url "https://github.com/ObneyAI/ontology.git" :git/sha "96a07f5d54f1488b57bebc84434ea14e7ec941d4"}}}}}

@@ -47,7 +47,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/rr30-judge-dims-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -75,10 +75,10 @@
   `(let [~sym (create-context)]
      (try ~@body (finally (stop-context ~sym)))))
 
-(defn- set-living-description-enabled! [ctx enabled?]
+(defn- set-learning-judges-enabled! [ctx enabled?]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/set-living-description-enabled
+           {:command/name :evaluation/set-learning-judges-enabled
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :enabled? enabled?}))
@@ -102,7 +102,7 @@
 
 (defn- run-default-judge!
   [ctx {:keys [judge-type judge-name fake-llm-outputs host-writes]}]
-  (set-living-description-enabled! ctx true)
+  (set-learning-judges-enabled! ctx true)
   (let [sheet-id (-> (cp/process-command
                        (assoc ctx :command
                               {:command/name :sheet/create-sheet
@@ -264,7 +264,7 @@
 (deftest rr30-heuristic-structural-dimensions-unchanged-guard
   (testing "heuristic-structural's emitted dimensions are byte-identical to its own pure evaluate-tree-structure output — untouched by the RR-30 LLM-judge projection"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [tree [:sequence [:llm {}] [:final {}]]
             expected (eval-logic/evaluate-tree-structure tree)
             sheet-id (-> (cp/process-command
@@ -361,7 +361,7 @@
 (deftest rr30-custom-judge-dimensions-unchanged-guard
   (testing "a custom judge's :dimensions pass through unmodified (including the pre-existing default-weight normalization) — untouched by the RR-30 LLM-judge projection"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [eval-sheet-id (build-rr30-custom-eval-workflow!
                             ctx (str "rr30-guard-custom-" (random-uuid)))
             host-sheet-id (-> (cp/process-command
@@ -423,7 +423,7 @@
 
 
 (deftest rr30-default-judge-dimension-names-are-known-to-the-ontology-classifier
-  (testing "each default LLM judge's projected dimension classifies to a failure URI when it scores low"
+  (testing "each default LLM judge's projected dimension resolves to a failure concept URI"
     (let [project-dimensions @#'eval-logic/judge-runtime-project-dimensions
           inner {:grounded-claims [] :ungrounded-claims ["x"]
                  :reasoning-strengths [] :reasoning-weaknesses ["x"]
@@ -431,14 +431,11 @@
                  :requirements-met [] :requirements-missed ["x"]}]
       (doseq [judge-type [:grounding :reasoning :completeness :instruction-following]]
         (let [dims (project-dimensions judge-type inner 0.25)
-              classification (ontology/classify-evaluation {:score 0.25 :dimensions dims})]
+              failure-uri (ontology/get-failure-concept-for-dimension (:name (first dims)))]
           (is (= 1 (count dims)) (str judge-type " projects exactly one dimension"))
-          (is (pos? (count (:failures classification)))
-              (str judge-type " at 0.25 must classify as a failure"))
-          (doseq [failure (:failures classification)]
-            (is (and (string? (:uri failure)) (str/starts-with? (:uri failure) "failure:"))
-                (str judge-type " dimension " (pr-str (:name (first dims)))
-                     " must map to a failure concept URI, got " (pr-str (:uri failure))))))))))
+          (is (and (string? failure-uri) (str/starts-with? failure-uri "failure:"))
+              (str judge-type " dimension " (pr-str (:name (first dims)))
+                   " must map to a failure concept URI, got " (pr-str failure-uri))))))))
 
 
 (deftest rr30-blank-model-feedback-is-never-recorded-as-a-score

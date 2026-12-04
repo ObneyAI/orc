@@ -30,7 +30,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         cache-dir (str "/tmp/rr23-" (random-uuid))]
     {:event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
-     :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+     :cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
      :tenant-id (random-uuid) :event-pubsub ps
      :command-registry (cp/global-command-registry)
      :query-registry (qp/global-query-registry)
@@ -59,7 +59,7 @@
    `:success`), one judge score, and a verdict occurrence. Returns [sheet tick node]."
   [ctx class n-bookends verdict score]
   (let [sheet (random-uuid) tick (random-uuid) node (random-uuid)]
-    (cmd! ctx :ontology/assign-task-class
+    (cmd! ctx :classification/assign-task-class
           {:source-sheet-id sheet :source-tick-id tick :source-node-id node :assigned-tree-id class
            :confidence 0.95 :top-candidates [] :reasoning "rr23" :was-fresh-mint? false})
     (dotimes [i n-bookends]
@@ -79,7 +79,7 @@
                                                 :types #{:sheet/node-execution-completed}
                                                 :tags #{[:tick tick]}})
                    (into []) last :event/id)]
-      (cmd! ctx :ontology/record-tree-class-occurrence
+      (cmd! ctx :harvest/record-tree-class-occurrence
             {:source-sheet-id sheet :source-tick-id tick :source-node-id node
              :source-completion-event-id cid :assigned-tree-id class :verdict verdict}))
     [sheet tick node]))
@@ -93,7 +93,7 @@
 
 (defn- ref-occurrence-scores [ctx class]
   (let [evs (all-events ctx)
-        occs (filter #(and (= :ontology/tree-class-occurrence-recorded (:event/type %)) (= class (:assigned-tree-id %))) evs)
+        occs (filter #(and (= :harvest/tree-class-occurrence-recorded (:event/type %)) (= class (:assigned-tree-id %))) evs)
         scores (filter #(= :judge/score-emitted (:event/type %)) evs)]
     (->> occs
          (map (juxt :source-sheet-id :source-tick-id))
@@ -104,7 +104,7 @@
 
 (defn- ref-winning-shape-coherence [ctx class]
   (let [evs (all-events ctx)
-        pairs (->> evs (filter #(and (= :ontology/tree-class-occurrence-recorded (:event/type %))
+        pairs (->> evs (filter #(and (= :harvest/tree-class-occurrence-recorded (:event/type %))
                                      (= class (:assigned-tree-id %)) (= :success (:verdict %))))
                    (map (juxt :source-sheet-id :source-tick-id)) set)
         bookends (filter #(= :sheet/rlm-tree-execution-completed (:event/type %)) evs)
@@ -141,7 +141,7 @@
       (populate! ctx class 5 5)
       (let [observations (#'processors/gather-recent-tree-class-events ctx class)
             evs (all-events ctx)
-            ref-classified (filter #(and (= :ontology/task-classified (:event/type %)) (= class (:assigned-tree-id %))) evs)]
+            ref-classified (filter #(and (= :classification/task-classified (:event/type %)) (= class (:assigned-tree-id %))) evs)]
         (is (= (count ref-classified) (count observations)) "one observation per classification of this class")
         (is (= (set (map :source-tick-id ref-classified)) (set (map :source-tick-id observations))))
         (is (every? #(some? (:execution %)) observations) "each observation is joined to its own campaign's completion")))))

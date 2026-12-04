@@ -14,16 +14,19 @@
              :tree-fingerprint (gap A).
    Cycle 4 — RED: the harvested body carries no :domain-label (gap B)."
   (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as ontology-lib]
+            [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.logic :as logic]
-            [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.core.commands]
             [clojure.test :refer [deftest testing is]]
             [clojure.string :as str]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.ontology.test-helpers :as th]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -40,9 +43,10 @@
    (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
          event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
          cache-dir (str "/tmp/rs5-test-" (random-uuid))
-         cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+         cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
          tenant-id (random-uuid)
-         base-ctx {:event-store event-store
+         base-ctx {:ontology/store-id (random-uuid)
+                   :event-store event-store
                    :cache cache
                    :tenant-id tenant-id
                    :event-pubsub ps
@@ -79,7 +83,7 @@
      (try ~@body (finally (stop-context ~sym)))))
 
 (defn- mint-command [parent-id child-id label]
-  {:command/name :ontology/mint-domain-child
+  {:command/name :classification/mint-domain-child
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :parent-tree-id parent-id
@@ -88,6 +92,13 @@
    :source-sheet-id (random-uuid)
    :source-tick-id (random-uuid)
    :source-node-id (random-uuid)})
+
+(defn- set-learning-on! [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true})))
 
 (defn- dispatch!
   "Dispatch through the real command processor, which APPENDS the result's
@@ -98,7 +109,7 @@
   (cp/process-command (assoc ctx :command command)))
 
 (defn- claim-command [ctx child-id content]
-  {:command/name :ontology/record-claim-deltas
+  {:command/name :living-description/record-claim-deltas
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :granularity :tree-class
@@ -146,18 +157,14 @@
            :dimensions []})))
 
 (defn- seed-parent-behavior! [ctx parent-id]
-  (cp/process-command
-   (assoc ctx :command
-          {:command/name :ontology/record-tree-description
-           :command/id (random-uuid)
-           :command/timestamp (time/now)
-           :target-id parent-id
-           :body {:capabilities ["abstract parent"]
-                  :strengths [] :weaknesses []
-                  :representative-uses [] :avoid-when []
-                  :summary "abstract behavioral parent"
-                  :version 1 :consolidated-from-event-count 1
-                  :scope :behavioral-subtree}})))
+  (ontology/record-seed! ctx :tree-fingerprint
+                         {:target-id parent-id
+                          :body {:capabilities ["abstract parent"]
+                                 :strengths [] :weaknesses []
+                                 :representative-uses [] :avoid-when []
+                                 :summary "abstract behavioral parent"
+                                 :version 1 :consolidated-from-event-count 1
+                                 :scope :behavioral-subtree}}))
 
 (defn- occurrence!
   "One real observation of a tree-class: classify + judge-score on the HOST
@@ -168,7 +175,7 @@
         node-id (random-uuid)]
     (cp/process-command
      (assoc ctx :command
-            (cond-> {:command/name :ontology/assign-task-class
+            (cond-> {:command/name :classification/assign-task-class
                      :command/id (random-uuid)
                      :command/timestamp (time/now)
                      :source-sheet-id sheet-id
@@ -199,7 +206,7 @@
 
 (defn- minted-harvest-events [ctx class-id]
   (->> (into [] (es/read (:event-store ctx)
-                         {:types #{:ontology/behavioral-subtree-minted}
+                         {:types #{:classification/behavioral-subtree-minted}
                           :tenant-id (:tenant-id ctx)}))
        (filter #(and (= :harvested (:provenance %))
                      (= class-id (:harvested-from-tree-class %))))))
@@ -220,27 +227,32 @@
 
 
 (deftest cycle1-domain-child-feeds-the-document-collection
-  (testing "the child's :tree-class birth-claim description is collected AND
-            built into the document-collection feed exactly like any other
-            :tree-class description"
+  (testing "the child's :tree-class birth-claim description is held by the learning
+            ontology's description index AND built into the document-collection feed
+            exactly like any other :tree-class description"
     (with-test-ctx [ctx]
       (let [parent-id (random-uuid)
             child-id (random-uuid)
             signature "marathon training plan: 16-week schedule for a first-time marathoner"]
         (dispatch! ctx (mint-command parent-id child-id "marathon-training-plan"))
         (dispatch! ctx (claim-command ctx child-id signature))
-        (let [descriptions (#'processors/collect-current-descriptions ctx)
-              entry (some #(when (and (= :tree-class (:granularity %))
-                                       (= child-id (:target-id %)))
-                             %)
-                          descriptions)]
-          (is (some? entry) "the child's :tree-class description is in the collected set")
+        (let [concept (logic/checked-graph-result
+                       (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id
+                                                        (logic/learning-target-uri :tree-class child-id)))
+              body (get-in concept [:attributes :living-description])
+              entry (when body
+                      {:granularity :tree-class
+                       :target-id child-id
+                       :body body
+                       :recorded-at (:recorded-at (last (ontology/get-description-history ctx :tree-class child-id)))})
+              descriptions (cond-> [] entry (conj entry))]
+          (is (some? entry) "the child's :tree-class description is in the learning ontology the index reads")
           (is (str/includes? (-> entry :body :summary) signature)
               "the injected CV-1 signature reaches the assembled :summary")
           (is (= 0 (-> entry :body :consolidated-from-event-count))
               "the birth claim's :evidence-event-count 0 carries through")
           (let [{:keys [collection document-ids document-metadatas]}
-                (#'logic/build-document-collection descriptions)
+                (logic/build-document-collection descriptions)
                 expected-doc-id (str :tree-class ":" (pr-str child-id))
                 idx (.indexOf ^java.util.List document-ids expected-doc-id)]
             (is (not= -1 idx)
@@ -343,22 +355,13 @@
             still carries :tree-fingerprint in the rerank! candidate — the
             fallback + its default axis are preserved"
     (with-test-ctx [ctx]
-      (let [parent-uri "tree-class:seed-parent"
-            child-fp "seed:tree:ChunkedExtraction"
+      (let [child-fp "seed:tree:ChunkedExtraction"
             body {:capabilities [] :strengths [] :weaknesses [] :avoid-when []
                   :representative-uses [] :summary "seed child" :version 1
                   :consolidated-from-event-count 0
                   :parent-tree-id "seed-parent"}
             captured (atom nil)]
-        (dispatch! ctx {:command/name :ontology/record-tree-description
-                        :command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :target-id child-fp
-                        :body body})
-        (let [ev (last (into [] (es/read (:event-store ctx)
-                                         {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/tree-description-updated}})))]
-          (processors/on-tree-description-updated-project-concept (assoc ctx :event ev)))
+        (ontology/record-seed! ctx :tree-fingerprint {:target-id child-fp :body body})
         (with-redefs [logic/reranker-rerank!
                       (fn [_ opts]
                         (reset! captured opts)
@@ -414,6 +417,7 @@
             good domain-child class from real events, end-to-end (no direct
             maybe-harvest! call), with the label carried through"
     (with-harvest-processor-ctx [ctx]
+      (set-learning-on! ctx)
       (let [parent-tree-id (random-uuid)
             child-id (random-uuid)
             parent-behavior-id (random-uuid)

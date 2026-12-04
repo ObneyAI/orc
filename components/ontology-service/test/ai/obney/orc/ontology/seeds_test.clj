@@ -11,10 +11,13 @@
    - The public fn exists and emits exactly the expected number of seeds
    - Every seed body is queryable via `get-description` post-load (round-trip)
    - Idempotency: re-running re-emits cleanly without crashing"
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
-            [ai.obney.orc.ontology.core.commands :as commands]
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as lib]
+            [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
+            [ai.obney.orc.ontology.core.queries]
+            [ai.obney.orc.ontology.core.commands]
 
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface.schemas]
@@ -31,7 +34,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/c-baseline-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     {:event-store event-store
      :cache cache
      :tenant-id (random-uuid)
@@ -91,28 +94,37 @@
                  expected-behavioral-children-count " behavioral-children). Got "
                  (count results)))))))
 
+(defn- seeded-knowledge
+  "What a seed states and a claim carries: its summary, its graph keys and the content of
+   every section, without the confidence, evidence count and dates an assembly derives."
+  [body]
+  (-> (select-keys body [:capabilities :representative-uses :avoid-when :summary :parent-tree-id
+                         :scope :composes-into :parent-behavior])
+      (assoc :strengths (mapv #(select-keys % [:trait :good-when :recommended-pattern]) (:strengths body))
+             :weaknesses (mapv #(select-keys % [:trait :avoid-when :recommended-alternative]) (:weaknesses body)))))
+
 (deftest seeded-bodies-round-trip-via-public-get-description
-  (testing "C-Baseline: after seed-baseline-corpus!, every seeded body is queryable verbatim through the public ontology/get-description API"
+  (testing "C-Baseline: after seed-baseline-corpus!, every seed's summary, graph keys and knowledge are queryable through the public ontology/get-description API"
     (with-test-ctx [ctx]
       (ontology/seed-baseline-corpus! ctx)
       (Thread/sleep 200)
       (let [{:keys [node-types tree-classes behavioral-subtrees]}
             (ontology/baseline-seeds)]
         (doseq [{:keys [target-id body]} node-types]
-          (is (= body (ontology/get-description ctx :node-type target-id))
+          (is (= (seeded-knowledge body) (seeded-knowledge (ontology/get-description ctx :node-type target-id)))
               (str "Node-type seed " (pr-str target-id)
-                   " should round-trip verbatim through :node-type scope")))
+                   " is recorded as authored claims, so it round-trips through :node-type scope as its summary and every capability, use, guard, strength and weakness (a claim's confidence and dates are derived, not the seed's)")))
         (doseq [{:keys [target-id body]} tree-classes]
-          (is (= body (ontology/get-description ctx :tree-fingerprint target-id))
+          (is (= (seeded-knowledge body) (seeded-knowledge (ontology/get-description ctx :tree-fingerprint target-id)))
               (str "Tree-class seed " (pr-str target-id)
-                   " should round-trip verbatim under :tree-fingerprint scope"))
-          (is (= body (ontology/get-description ctx :tree-class target-id))
+                   " is recorded as authored claims under :tree-fingerprint scope too, so it round-trips as its summary, its graph keys and its knowledge"))
+          (is (= (seeded-knowledge body) (seeded-knowledge (ontology/get-description ctx :tree-class target-id)))
               (str "Tree-class seed " (pr-str target-id)
-                   " should ALSO round-trip verbatim under :tree-class scope (dual-emit gives the R-Inject prepend assembler a non-nil body from bootstrap)")))
+                   " is recorded as authored claims, so it round-trips under :tree-class scope as its summary, its graph keys and every capability, use, guard, strength and weakness (a claim's confidence and dates are derived, not the seed's)")))
         (doseq [{:keys [target-id body]} behavioral-subtrees]
-          (is (= body (ontology/get-description ctx :tree-fingerprint target-id))
+          (is (= (seeded-knowledge body) (seeded-knowledge (ontology/get-description ctx :tree-fingerprint target-id)))
               (str "Behavioral-subtree seed " (pr-str target-id)
-                   " should round-trip verbatim — body :scope :behavioral-subtree routes it to the behavioral-subtree projector")))
+                   " round-trips as its summary, its scope and graph keys and its knowledge — its scope still makes it a behavior")))
         (doseq [{:keys [name parent-behavior body]} (:behavioral-subtree-children
                                                       (ontology/baseline-seeds))]
           (let [derived-id (derive-child-id name parent-behavior)
@@ -127,34 +139,23 @@
                 (str "Child " (pr-str name) " body :summary round-trips verbatim"))))))))
 
 (deftest seed-baseline-corpus-is-idempotent
-  (testing "C-Baseline: re-running seed-baseline-corpus! is safe — the latest body wins as :current and the history grows by one entry per target"
+  (testing "C-Baseline: re-running seed-baseline-corpus! is safe — a seed that holds claims records nothing, and a child behavior, born as claims by its mint, is not minted again"
     (with-test-ctx [ctx]
       (let [first-results (ontology/seed-baseline-corpus! ctx)
-            second-results (ontology/seed-baseline-corpus! ctx)]
-        (is (= (count first-results) (count second-results))
-            "Each run produces the same total dispatch count — no commands are dropped")
+            second-results (ontology/seed-baseline-corpus! ctx)
+            {:keys [tree-classes behavioral-subtree-children]} (ontology/baseline-seeds)]
+        (is (zero? (count second-results))
+            "A second run records nothing: every seed, a child included, holds claims")
+        (is (= (+ 10 23 23 12 (count behavioral-subtree-children)) (count first-results)))
         (Thread/sleep 200)
-        (let [{:keys [tree-classes]} (ontology/baseline-seeds)
-              {:keys [target-id body]} (first tree-classes)]
-          (is (= body (ontology/get-description ctx :tree-class target-id))
-              "After two seed runs the current body is still the seed body verbatim — re-emission doesn't corrupt content")
-          (let [history (ontology/get-description-history ctx :tree-class target-id)]
-            (is (= 2 (count history))
-                (str "Two seed-baseline-corpus! calls produce 2 history entries under :tree-class for "
-                     (pr-str target-id) ", got " (count history)))))))))
+        (let [{:keys [target-id body]} (first tree-classes)]
+          (is (= (seeded-knowledge body) (seeded-knowledge (ontology/get-description ctx :tree-class target-id)))
+              "After two seed runs the tree-class seed's knowledge is still the seed's — re-seeding doesn't corrupt content")
+          (is (= 1 (count (ontology/get-description-history ctx :tree-class target-id)))
+              (str "Two seed-baseline-corpus! calls record the claims of " (pr-str target-id) " once"))
+          (is (= 1 (count (ontology/get-description-history ctx :tree-fingerprint target-id)))
+              "The copy under :tree-fingerprint holds claims too, and records them once"))))))
 
-
-(defn- drive-behavioral-projector!
-  "Synchronously drive the R05a behavioral-subtree concept projector over every
-   :ontology/tree-description-updated event in the store (mirrors the bench
-   runner's drive-projectors!), so the skos:broader edges are deterministically
-   present without depending on async pubsub timing in the test."
-  [ctx]
-  (let [r05a #'processors/on-behavioral-subtree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
-      (r05a (assoc ctx :event e)))))
 
 (deftest e3-children-have-stable-derived-ids-not-random
   (testing "E3: each authored child mints at the DERIVED stable id nameUUIDFromBytes(mint:name:parent) — re-running seed-baseline-corpus! lands the SAME id (accrues, never scatters); a random-uuid would produce a new id each run"
@@ -171,28 +172,30 @@
                 history (ontology/get-description-history ctx :tree-fingerprint derived-id)]
             (is (some? landed)
                 (str "Child " (pr-str name) " present at its derived stable id " derived-id))
-            (is (= 2 (count history))
-                (str "Child " (pr-str name) " accrues at ONE stable id across two runs "
-                     "(2 history entries at " derived-id "), not scattered to random ids; got "
-                     (count history)))))))))
+            (is (= 1 (count history))
+                (str "Child " (pr-str name) " lands at ONE stable id across two runs "
+                     "(1 history entry at " derived-id ": the second run records nothing), not "
+                     "scattered to random ids; got " (count history)))))))))
 
 (deftest e3-children-link-to-parent-via-skos-broader
-  (testing "E3: each child is wired to its abstract parent behavior with a skos:broader edge in the concepts graph"
+  (testing "E3: each child is wired to its abstract parent behavior with a skos:broader link in the learning ontology"
     (with-test-ctx [ctx]
       (ontology/seed-baseline-corpus! ctx)
       (Thread/sleep 200)
-      (drive-behavioral-projector! ctx)
       (doseq [{:keys [name parent-behavior]} (:behavioral-subtree-children
                                               (ontology/baseline-seeds))]
         (let [derived-id (derive-child-id name parent-behavior)
-              child-uri (str "behavioral-subtree:" derived-id)
-              parent-uri (str "behavioral-subtree:" parent-behavior)
-              concept (ontology/get-concept-by-uri ctx child-uri)]
+              child-uri (logic/learning-target-uri :tree-fingerprint derived-id)
+              parent-uri (logic/learning-target-uri :tree-fingerprint parent-behavior)
+              concept (lib/get-concept-by-uri ctx learning/learning-ontology-id child-uri)
+              broader (into #{} (comp (filter #(and (= child-uri (:source-uri %)) (= "skos:broader" (:predicate %))))
+                                      (map :target-uri))
+                            (lib/get-relationships ctx learning/learning-ontology-id))]
           (is (some? concept)
-              (str "Child concept exists at " child-uri))
-          (is (contains? (:broader concept) parent-uri)
+              (str "Child target exists at " child-uri))
+          (is (contains? broader parent-uri)
               (str "Child " (pr-str name) " has skos:broader -> " parent-uri
-                   "; actual :broader = " (pr-str (:broader concept)))))))))
+                   "; actual broader = " (pr-str broader))))))))
 
 (deftest e3-children-only-specialize-the-overmatching-parents
   (testing "E3 granularity discipline (RG-2): children specialize ONLY the over-matching parents (Code-building, Transformation, Investigation) — no per-micro-task children, and no child for add-function/refactor/add-endpoint (they share Code-building's shape)"

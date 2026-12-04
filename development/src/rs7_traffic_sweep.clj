@@ -30,7 +30,7 @@
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.orc-service.interface :as orc]
             [ai.obney.orc.ontology.interface :as ontology]
-            [ai.obney.orc.ontology.core.todo-processors :as ont-tp]
+            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.orc.ontology.test-support.c2d-ood-stress-test :as ood]
             [rs6-specialisation-sweep :as rs6]
             [rs6-usefulness-bench :as rs6-useful]
@@ -41,6 +41,7 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.queries :as ontology-queries])
   (:import [java.nio.file Files StandardCopyOption]))
 
@@ -164,10 +165,16 @@
     {:usage usage :rerank-calls (:rerank-calls m) :timed-out? (:timed-out? m)}))
 
 
-(defn- concept-provenance-kind [ctx assigned-tree-id]
+(defn- concept-provenance-kind
+  "`:agent-authored` when the tree class is a domain family the system minted: a target of
+   the learning ontology whose kind is DomainFamily. Nil for every other tree class."
+  [ctx assigned-tree-id]
   (when assigned-tree-id
-    (get-in (ontology/get-concept-by-uri ctx (str "tree-class:" assigned-tree-id))
-            [:provenance :kind])))
+    (when (= learning/learning-domain-family-class
+             (:entity-type (ontology-lib/get-concept-by-uri
+                            ctx learning/learning-ontology-id
+                            (ontology-logic/learning-target-uri :tree-class assigned-tree-id))))
+      :agent-authored)))
 
 (defn reached-via
   [ctx {:keys [assigned-via assigned-tree-id]}]
@@ -188,10 +195,11 @@
 (def default-snapshot-every 25)
 
 (defn tree-classes
-  "Every `:tree-class` concept as `{:uri :label :broader :provenance}`,
+  "Every tree-class target of the learning ontology as `{:uri :label :broader :provenance}`,
    sorted by :uri — the content of `tree-before.edn` / `tree-after.edn`."
   [ctx]
-  (->> (ontology/get-concepts ctx {:scope :tree-class})
+  (->> (ontology-lib/get-concepts ctx {:ontology-id learning/learning-ontology-id})
+       (filter #(str/starts-with? (str (:uri %)) (ontology-logic/learning-target-uri :tree-class "")))
        (map #(select-keys % [:uri :label :broader :provenance]))
        (sort-by :uri)
        vec))
@@ -226,30 +234,17 @@
    vector of DELTA events — i.e. only what happened after the baseline
    boundary, as captured by `run-pass!`'s periodic snapshot) into it:
    re-append every event (ids/timestamps re-assigned by the store, exactly
-   like any other event construction), `drive-projectors!` (now public) to
-   force the concept-graph + behavioral-subtree projections over the
-   replayed events synchronously (no async pubsub race), then
-   `force-rebuild!` the ColBERT index so retrieval reflects the restored
-   state. Returns the restored ctx."
+   like any other event construction). The learning ontology is written by the
+   recorded events' own commands, so no projection step follows. A search catches
+   its description index up first, so retrieval reflects the restored
+   state with no rebuild. Returns the restored ctx."
   [snapshot]
   (runner/start!)
   (let [ctx (runner/current-context)
         appendable (mapv #(dissoc % :event/id :event/timestamp) snapshot)]
     (when (seq appendable)
       (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx) :events appendable}))
-    (runner/drive-projectors! ctx)
-    (ont-tp/force-rebuild! ctx)
     ctx))
-
-(defn- maybe-reindex! [ctx reindex-policy completed-count]
-  (when (and (map? reindex-policy)
-             (pos-int? (:every-k reindex-policy))
-             (pos? completed-count)
-             (zero? (mod completed-count (:every-k reindex-policy))))
-    (ont-tp/force-rebuild! ctx)))
-
-(defn- active-index-id [ctx]
-  (runner/active-index-id ctx))
 
 (defn resume-decision
   "PURE: given a slug's PRIOR persisted record (or nil, when none exists)
@@ -347,9 +342,6 @@
      :manifest-path   - REQUIRED, `manifest.edn` path
      :results-dir     - REQUIRED
      :pass            - REQUIRED, 1 or 2
-     :reindex-policy  - :none | {:every-k K} | :processor (default :none).
-                        :processor assumes the caller already started it via
-                        `runner/start-reindex-processor!` before calling.
      :retry-errors?   - re-run slugs whose persisted record has :status
                         :error (default false — resume just skips them)
      :corpus-filter   - predicate over the manifest entry (fixture subsets)
@@ -372,9 +364,9 @@
    (atomic), `events-snapshot-<n>.edn` every `:snapshot-every` tasks (+ one
    at n=0, before any task runs — `restore!` on THAT one reproduces
    `tree-before.edn`), `tree-before.edn` / `tree-after.edn`, and `run.edn`."
-  [ctx {:keys [corpus-path manifest-path results-dir pass reindex-policy retry-errors?
+  [ctx {:keys [corpus-path manifest-path results-dir pass retry-errors?
                corpus-filter task-timeout-ms snapshot-every store]
-        :or {reindex-policy :none retry-errors? false
+        :or {retry-errors? false
              task-timeout-ms default-task-timeout-ms snapshot-every default-snapshot-every}}]
   (when (= 2 pass)
     (let [prior (maybe-read-run-edn results-dir)
@@ -394,10 +386,8 @@
         boundary (store-boundary ctx)
         tee (install-tee!)
         pdir (pass-dir results-dir pass)
-        minted-index-at (atom {})
         run-edn-base {:corpus-sha256 (:corpus-sha256 manifest)
                       :task-order task-order
-                      :reindex-policy reindex-policy
                       :parallelism 1
                       :thresholds {:rerank-timeout-ms ontology-logic/default-rerank-timeout-ms}
                       :started-at started-at
@@ -421,28 +411,17 @@
                           skip? (resume-decision prior retry-errors?)]]
                 (if skip?
                   prior
-                  (let [index-before (active-index-id ctx)
-                        record (-> (run-one-task! ctx pass entry task-timeout-ms)
+                  (let [record (-> (run-one-task! ctx pass entry task-timeout-ms)
                                    (merge (tee-summary (:captured tee) slug))
                                    (assoc :corpus-group (get-in entry [:ground-truth :group])
                                           :corpus-in-domain? (get-in entry [:ground-truth :in-domain?])
                                           :expected-seed-id (get-in entry [:ground-truth :expected-seed-id])
-                                          :confounder-of (get-in entry [:ground-truth :confounder-of])
-                                          :index-id-at-classify index-before))
+                                          :confounder-of (get-in entry [:ground-truth :confounder-of])))
                         via (when (= :ok (:status record)) (reached-via ctx record))
-                        aid (:assigned-tree-id record)
-                        newborn-in-index? (when (and via (contains? #{:mint :index-match :graph-land :walk-down} via))
-                                            (if (contains? #{:mint :mint-domain-child :mint-sibling-domain-child}
-                                                            (:assigned-via record))
-                                              (do (swap! minted-index-at assoc aid index-before) false)
-                                              (when (contains? @minted-index-at aid)
-                                                (not= index-before (get @minted-index-at aid)))))
                         record (cond-> record
-                                 via (assoc :reached-via via)
-                                 (some? newborn-in-index?) (assoc :newborn-in-index? newborn-in-index?))]
+                                 via (assoc :reached-via via))]
                     (atomic-spit! (record-file results-dir pass slug) (with-out-str (pp/pprint record)))
                     (let [completed (inc i)]
-                      (maybe-reindex! ctx reindex-policy completed)
                       (when (or (zero? (mod completed snapshot-every)) (= completed (count corpus)))
                         (atomic-spit! (io/file pdir (str "events-snapshot-" completed ".edn"))
                                       (with-out-str (pp/pprint (events-since ctx boundary))))))
@@ -519,7 +498,6 @@
         deferred (remove #(some? (:assigned-via %)) records)
         behavioral-entries (mapcat #(get-in % [:classified-event :behavioral-subtrees]) records)
         reached-via-freq (frequencies (keep :reached-via records))
-        newborn-candidates (filter #(contains? #{:index-match :graph-land :walk-down} (:reached-via %)) records)
         usage-totals (keep (comp :total-tokens :usage) records)
         latencies (keep :elapsed-ms records)
         manifest-slugs (set (keep #(when (not= :rejected (:review-status %)) (:slug %))
@@ -559,10 +537,6 @@
                                                      (count behavioral-entries)))
                                           0.0)
              :reached-via-frequencies reached-via-freq
-             :newborn-in-index-rate (if (seq newborn-candidates)
-                                      (double (/ (count (filter :newborn-in-index? newborn-candidates))
-                                                 (count newborn-candidates)))
-                                      0.0)
              :tokens {:total (reduce + 0 usage-totals)
                       :mean (if (seq usage-totals) (double (/ (reduce + usage-totals) (count usage-totals))) 0.0)}
              :latency {:mean-ms (if (seq latencies) (double (/ (reduce + latencies) (count latencies))) 0.0)
@@ -631,7 +605,7 @@
 
 (defn traffic-md
   [{:keys [total groups in-domain-mint-count confounder-mint-count deferral-count
-           behavioral-fresh-mint-rate reached-via-frequencies newborn-in-index-rate
+           behavioral-fresh-mint-rate reached-via-frequencies
            tokens latency identity-stability majority-child-landing-rate]}]
   (str "# RS-7 traffic sweep — TRAFFIC.md\n\n"
        "## Aggregate\n\n"
@@ -642,7 +616,6 @@
        (format "| deferrals | %s |\n" deferral-count)
        (format "| behavioral fresh-mint rate | %.2f |\n" (double (or behavioral-fresh-mint-rate 0.0)))
        (format "| reached-via | %s |\n" reached-via-frequencies)
-       (format "| newborn-in-index rate | %.2f |\n" (double (or newborn-in-index-rate 0.0)))
        (format "| mean tokens | %.0f |\n" (double (get tokens :mean 0.0)))
        (format "| mean latency ms | %.0f |\n" (double (get latency :mean-ms 0.0)))
        (when identity-stability (format "| pass1->pass2 identity stability | %.2f |\n" (double identity-stability)))
@@ -702,16 +675,12 @@
                     events (when sheet-id
                              (->> (es/read (:event-store ctx)
                                           {:tenant-id (:tenant-id ctx)
-                                           :types #{:ontology/task-classified
-                                                    :ontology/task-classification-deferred
-                                                    :ontology/domain-child-minted
-                                                    :ontology/tree-class-occurrence-recorded
-                                                    :ontology/claim-deltas-recorded}})
+                                           :types (orc/name-types :classification/task-classified :classification/task-classification-deferred :classification/domain-child-minted :harvest/tree-class-occurrence-recorded :living-description/claim-deltas-recorded)})
                                   (into [])
                                   (filterv #(or (= sheet-id (:source-sheet-id %))
                                                (contains? (:event/tags %) [:sheet sheet-id])))))
-                    by-type (group-by :event/type events)
-                    classified (first (:ontology/task-classified by-type))
+                    by-type (group-by (comp orc/canonical-name :event/type) events)
+                    classified (first (:classification/task-classified by-type))
                     child-id (:assigned-tree-id classified)
                     obs {:group (get-in entry [:ground-truth :group]) :slug slug :variant (get-in entry [:ground-truth :variant])
                          :status (:status record) :usage (:usage record)
@@ -719,13 +688,13 @@
                                                    [:outcome :assigned-via :assigned-tree-id :parent-tree-id
                                                     :domain-label :domain-verdict :was-fresh-mint?])
                          :deferred (mapv #(select-keys % [:fallback-source :reasoning])
-                                         (:ontology/task-classification-deferred by-type))
+                                         (:classification/task-classification-deferred by-type))
                          :minted (mapv #(select-keys % [:parent-tree-id :child-tree-id :domain-label])
-                                       (:ontology/domain-child-minted by-type))
+                                       (:classification/domain-child-minted by-type))
                          :occurrences (mapv #(select-keys % [:assigned-tree-id :verdict])
-                                            (:ontology/tree-class-occurrence-recorded by-type))
+                                            (:harvest/tree-class-occurrence-recorded by-type))
                          :claims (mapv #(select-keys % [:granularity :target-identifier :evidence-event-count])
-                                       (:ontology/claim-deltas-recorded by-type))
+                                       (:living-description/claim-deltas-recorded by-type))
                          :render {:arm (-> record :r-inject-trace :arm)
                                   :candidates (-> record :r-inject-trace :candidates)
                                   :prepend-chars (-> record :r-inject-trace :prepend-chars)

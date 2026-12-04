@@ -9,12 +9,12 @@
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.evaluation.core.commands]
             [ai.obney.orc.evaluation.core.judge-runtime]
-            [ai.obney.orc.evaluation.interface]
+            [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.gepa.interface :as gepa]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.todo-processors]
-            [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.interface]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.test-helpers :as h]
@@ -85,13 +85,13 @@
   (into [] (es/read (:event-store ctx) {:types types :tenant-id (:tenant-id ctx)})))
 
 (defn- assessments [ctx] (events-of ctx #{:evaluation/assessment-requested}))
-(defn- relevant [ctx] (events-of ctx #{:ontology/relevant-learning-event-recorded}))
+(defn- relevant [ctx] (events-of ctx #{:living-description/relevant-learning-event-recorded}))
 (defn- quiesce! [] (Thread/sleep 2500))
 
 (defn- set-learning! [ctx]
   (h/run-and-apply! ctx {:command/id (random-uuid) :command/timestamp (time/now)
-                         :command/name :ontology/set-living-description-enabled :enabled? true})
-  (is (h/settle-until! #(true? (ontology/get-living-description-enabled? ctx)))))
+                         :command/name :evaluation/set-learning-judges-enabled :enabled? true})
+  (is (h/settle-until! #(true? (evaluation/get-learning-judges-enabled? ctx)))))
 
 (defn- optimize! [ctx sheet-id]
   (gepa/optimize! ctx {:sheet-id sheet-id

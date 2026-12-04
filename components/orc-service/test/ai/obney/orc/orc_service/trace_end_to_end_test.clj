@@ -258,8 +258,8 @@
   {:observed (str (get-in inputs [:audit/current :marker]) ":"
                   (get-in inputs [:audit/current :count]))})
 
-(deftest namespaced-producer-consumer-inputs-are-inspectable
-  ;; Allium: WorkflowExecution.ExactNodeExecutionInspection; DET-E2E-327.
+(deftest ^{:allium/obligation "WorkflowExecution.ExactNodeExecutionInspection" :det-e2e "DET-E2E-327"}
+  namespaced-producer-consumer-inputs-are-inspectable
   (h/with-async-test-context [ctx]
     (let [sheet-id (sheet! ctx "namespaced-read-inspection"
                            [[:seed :int]
@@ -306,8 +306,8 @@
 (defn consume-mixed-seeds [{:keys [inputs]}]
   {:observed (str (:seed inputs) ":" (get inputs :audit/seed))})
 
-(deftest mixed-namespaced-seed-inputs-are-inspectable
-  ;; Allium: WorkflowExecution.ExactNodeExecutionInspection; DET-E2E-328.
+(deftest ^{:allium/obligation "WorkflowExecution.ExactNodeExecutionInspection" :det-e2e "DET-E2E-328"}
+  mixed-namespaced-seed-inputs-are-inspectable
   (h/with-async-test-context [ctx]
     (let [sheet-id (sheet! ctx "mixed-namespaced-seed-inspection"
                            [[:seed :int] [:audit/seed :string] [:observed :string]])
@@ -338,8 +338,8 @@
     (throw (ex-info "map-each children did not overlap" {})))
   {:audit/item (* 2 (:audit/item inputs))})
 
-(deftest concurrent-namespaced-item-inputs-retain-engine-context
-  ;; Allium: WorkflowExecution.ExactNodeExecutionInspection; DET-E2E-329.
+(deftest ^{:allium/obligation "WorkflowExecution.ExactNodeExecutionInspection" :det-e2e "DET-E2E-329"}
+  concurrent-namespaced-item-inputs-retain-engine-context
   (let [barrier (java.util.concurrent.CountDownLatch. 2)]
     (h/with-async-test-context [ctx {:context {:inspection/barrier barrier}}]
       (let [sheet-id (sheet! ctx "namespaced-map-each-inspection"

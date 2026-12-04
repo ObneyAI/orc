@@ -209,7 +209,9 @@ contract LeafExecutor {
         -- declarations are never exposed.
 
     @invariant ResearcherSeesMintBehaviorContract
-        -- Whenever mint-behavior! is available in the researcher sandbox, the
+        -- mint-behavior! is available in the researcher sandbox only while the
+        -- tenant's learning setting is on (LearningOffReadsTheCorpusWithoutImprovingIt
+        -- in ontology.allium). Whenever it is available, the
         -- Phase-1 model receives the authoritative behavioral-description body
         -- schema and the call's name, body, and optional-parent shape before it
         -- generates code. The contract is present even when corpus
@@ -266,6 +268,14 @@ contract LeafExecutor {
         -- authored contract. New computed keys retain explicit specific schemas;
         -- conflicting declarations for one new key also fail, never silently
         -- selecting whichever declaration happens to occur last.
+
+    @invariant LearnedGuidanceShowsKnowledge
+        -- The learned guidance a researcher sees for its node type shows that
+        -- type's knowledge as its description holds it: its summary,
+        -- capabilities, representative uses, strengths, weaknesses and guards.
+        -- It never shows the description's internal bookkeeping, such as a
+        -- kept authored summary beside the summary, carried graph keys, or
+        -- values derived for other readers.
 
     @invariant ResearcherGuidanceMatchesCallableContracts
         -- The researcher is told which displayed values are previews and that
@@ -1232,9 +1242,11 @@ contract CheckpointedResearcherExecution {
         -- at most one domain-axis deferral, which is not an outcome but the
         -- same occurrence's domain axis and may only ride an assignment under
         -- the same campaign epoch. The set commits in one order — mint, capture,
-        -- injection, assignment, then the domain-axis deferral — the same order
-        -- the non-checkpointed wedge dispatches them, so an effect that
-        -- references another never lands before it. A timeout anywhere in
+        -- injection, assignment, then the domain-axis deferral — so an effect
+        -- that references another never lands before it. The non-checkpointed
+        -- wedge dispatches the same order, except that a plain (non-domain)
+        -- fresh mint's capture follows the assignment and the domain-axis
+        -- deferral. A timeout anywhere in
         -- preparation leaves no partial set behind.
 
     @invariant CheckpointSafeToolsShareIdempotencyKeys

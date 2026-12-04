@@ -14,8 +14,8 @@
 
    Cycles proven (assert by READING the read-model / re-classifying BACK, never
    a bare return value):
-     1. CONVERGENCE — two same-signature wedge calls (capture + reindex settle
-        between) → 2nd MATCHES the 1st's runtime class (was-fresh-mint? false)
+     1. CONVERGENCE — two same-signature wedge calls (capture; a search
+        catches the description index up) → 2nd MATCHES the 1st's runtime class (was-fresh-mint? false)
         and the occurrence total ACCRUES (climbs 1 → 2) while the total is still
         BELOW the retrieval gate (proves the decouple).
      2. NO OVER-MERGE — a genuinely DISTINCT signature is NOT swallowed into the
@@ -31,14 +31,13 @@
 
    Run SOLO:
      clojure -M:dev -m convergence-capture-verify"
-  (:require [runner]
+  (:require [ai.obney.orc.orc-service.interface :as orc]
+            [runner]
             [model-registry :as mr]
             [ai.obney.orc.ontology.interface :as ont]
             [ai.obney.orc.ontology.core.read-models :as rm]
-            [ai.obney.orc.ontology.core.todo-processors :as ont-tp]
             [ai.obney.orc.orc-service.core.todo-processors :as svc-tp]
             [ai.obney.grain.event-store-v3.interface :as es]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
             [ai.obney.orc.ontology.core.queries :as ontology-queries]))
 
@@ -52,10 +51,6 @@
     (println "Emitting synthetic padding (80 entries for FAISS clustering floor)…")
     (#'runner/emit-synthetic-padding! ctx 80)
     (Thread/sleep 1500)
-    (println "Building ColBERT index (padding-only baseline)…")
-    (ont-tp/force-rebuild! ctx)
-    (Thread/sleep 1500)
-    (println "Index state:" (pr-str (ont/get-reindex-state ctx)))
     ctx))
 
 (def ood-candidates
@@ -93,33 +88,19 @@
   [ctx node]
   (let [ctx+ (assoc ctx :sheet-id (random-uuid) :tick-id (random-uuid))
         out (svc-tp/maybe-auto-classify-and-set-context node ctx+)]
-    (get-in out [:context :r05-classifier :structural])))
-
-(defn settle
-  "Force a ColBERT rebuild so a just-recorded description is searchable, then
-   wait for the index count to stabilize (rules out back-to-back-reindex timing
-   as a fake symptom)."
-  [ctx]
-  (ont-tp/force-rebuild! ctx)
-  (Thread/sleep 2000)
-  (letfn [(n [] (count (into [] (colbert/list-indexes ctx))))]
-    (loop [p -1 s 0 i 0]
-      (let [c (n)]
-        (cond (and (= c p) (>= s 2)) c
-              (>= i 12) c
-              :else (do (Thread/sleep 1500) (recur c (if (= c p) (inc s) 0) (inc i))))))))
+    (get-in out [:orc.runtime/classification :r05-classifier :structural])))
 
 (defn total [ctx id] (rm/get-consolidation-total ctx :tree-class id))
 
 (defn tree-class-desc-count
-  "Count :ontology/tree-description-updated events on the :tree-class axis for a
+  "Count :living-description/tree-description-updated events on the :tree-class axis for a
    specific target-id. CC-6: this must now be ZERO for a runtime class — the
    projection's assembly is the only writer of a tree-class body — so it is kept
    as the WHOLE-BODY-WRITER DETECTOR rather than as the thrash signal."
   [ctx id]
   (->> (es/read (:event-store ctx)
                 {:tenant-id (:tenant-id ctx)
-                 :types #{:ontology/tree-description-updated}})
+                 :types (orc/name-types :living-description/tree-description-updated)})
        (into [])
        (filter (fn [e] (and (= :tree-class (:target-type e))
                             (= id (:target-id e)))))
@@ -171,17 +152,13 @@
           (println "  capture claims(A) =" (capture-claim-count ctx a) " (expect 1)")
           (assert (= 1 (capture-claim-count ctx a)) "exactly one capture claim on fresh-mint")
 
-          ;; --- settle the reindex so A is retrievable on the next turn ---
-          (println "\nsettling reindex (force-rebuild + stabilize)…")
-          (settle ctx)
           (let [hits (ont/search-descriptions ctx {:query (sig-of subject)
                                                    :granularity :tree-class
                                                    :k 5})]
             (println (format "  RETRIEVAL CHECK: %d tree-class hits; A present?=%s"
                              (count hits)
                              (boolean (some #(= (str a) (str (-> % :document-metadata :target-id))) hits))))
-            (println "    top hit content:" (pr-str (some-> (first hits) :content (subs 0 (min 120 (count (:content (first hits))))))))
-            (println "    reindex state:" (pr-str (ont/get-reindex-state ctx))))
+            (println "    top hit content:" (pr-str (some-> (first hits) :content (subs 0 (min 120 (count (:content (first hits)))))))))
 
           (let [descs-before (capture-claim-count ctx a)
                 s2 (run-wedge ctx subject)
@@ -219,5 +196,4 @@
         (throw t))
       (finally
         (#'runner/stop-context ctx)
-        (try (colbert/stop-bridge!) (catch Throwable _ nil))
         (shutdown-agents)))))

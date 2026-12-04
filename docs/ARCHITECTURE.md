@@ -471,14 +471,14 @@ Judges are defined at the workflow level (paralleling `sheet/blackboard`) and st
                 ┌────────────┴────────────┐
                 ▼                         ▼
 ┌──────────────────────┐  ┌──────────────────────────────────┐
-│  Retrospective       │  │  Inline (per-event runtime)       │
-│  Queries over        │  │  Added 2026-06 via Gap-1.         │
-│  assessments         │  │  When Living Description flag is  │
-│  (get-assessments,   │  │  on, :evaluation/on-node-         │
-│  performance         │  │  execution-completed processor    │
-│  queries) on         │  │  fires attached judges (default + │
-│  historical runs.    │  │  custom :type) in parallel via    │
-│                      │  │  futures.                         │
+│  Retrospective       │  │  Inline (per-event runtime)      │
+│  Queries over        │  │  When the learning-judges        │
+│  assessments         │  │  switch is on, the               │
+│  (get-assessments,   │  │  `:evaluation/on-node-           │
+│  performance         │  │  execution-completed`            │
+│  queries) on         │  │  processor fires attached        │
+│  historical runs.    │  │  judges (default + custom        │
+│                      │  │  `:type`) in parallel.           │
 └──────────────────────┘  └──────────────────────────────────┘
 ```
 
@@ -560,8 +560,7 @@ Judges are defined at the workflow level (paralleling `sheet/blackboard`) and st
 | `orc-service` | `ai.obney.orc.orc-service.interface` | LLM layer, mulog, sci | `:sheet/*`, `:rlm/*` |
 | `evaluation` | `ai.obney.orc.evaluation.interface` | orc-service, LLM layer, cheshire | `:judge/score-emitted`, `:judge/composite-score-computed` |
 | `gepa` | `ai.obney.orc.gepa.interface` | evaluation, orc-service, mulog | `:gepa/optimization-*`, `:gepa/round-*`, `:gepa/candidate-*` |
-| `ontology` | `ai.obney.orc.ontology.interface` | ai.djl/api, ai.djl.huggingface/tokenizers, ai.djl.pytorch/pytorch-engine, data.csv, data.json, sqlite-jdbc | Tenant-scoped custom graph lifecycle, `:ontology/*`, source evolution through `:evolutionary/*` |
-| `colbert` | `ai.obney.orc.colbert.interface` | mulog, data.json, DJL OnnxRuntime (in-JVM) | `:colbert/*` |
+| `ontology` | `ai.obney.orc.ontology.interface` | the `ai.obney/ontology` library and its `embed-djl` companion, data.json, sqlite-jdbc | The learning ontology: `:living-description/*`, `:classification/*`, `:harvest/*`. The library owns `:ontology/*`. |
 | `mcp-client` | `ai.obney.orc.mcp-client.interface` | clj-http, cheshire | none |
 | `langfuse` | `ai.obney.orc.langfuse.interface` | (none) | none |
 

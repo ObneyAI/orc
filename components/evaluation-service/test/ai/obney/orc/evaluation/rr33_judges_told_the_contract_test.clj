@@ -28,7 +28,9 @@
             [ai.obney.grain.time.interface :as time]))
 
 
-(defn- set-living-description-enabled! [ctx]
+(defn- set-learning-judges-enabled!
+  "Sets the switch through the LEGACY command name, which external senders still use."
+  [ctx]
   (h/run-and-apply! ctx {:command/name :ontology/set-living-description-enabled
                          :command/id (random-uuid)
                          :command/timestamp (time/now)
@@ -53,7 +55,7 @@
    optional :node-instruction. Returns the `inputs` map (the typed VALUES)
    handed to the stubbed `llm/predict`, or nil if the judge never called it."
   [ctx {:keys [judge-config fake-llm-outputs host-writes node-instruction]}]
-  (set-living-description-enabled! ctx)
+  (set-learning-judges-enabled! ctx)
   (let [judge-type (:type judge-config)
         sheet-id (-> (h/run-and-apply!
                        ctx {:command/name :sheet/create-sheet

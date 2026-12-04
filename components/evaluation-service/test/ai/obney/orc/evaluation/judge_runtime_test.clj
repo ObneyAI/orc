@@ -4,7 +4,7 @@
   (:require [ai.obney.orc.evaluation.core.queries :as eval-queries]
             [ai.obney.orc.evaluation.core.logic :as eval-logic]
             [ai.obney.orc.evaluation.core.todo-processors :as eval-processors]
-            [clojure.test :refer [deftest testing is]]
+            [clojure.test :refer [deftest testing is use-fixtures]]
             [clojure.string :as str]
             [malli.core :as m]
             [ai.obney.orc.evaluation.interface :as evaluation]
@@ -33,11 +33,24 @@
             [ai.obney.grain.time.interface :as time]
             [litellm.router :as litellm-router]))
 
-(litellm-router/register! :openrouter
-                          {:provider :openrouter
-                           :model "test-noop"
-                           :config {:api-base "http://localhost:0"
-                                    :api-key "test"}})
+(defn- with-unreachable-openrouter
+  "Registers an unreachable :openrouter for this namespace's tests, so a model
+   call fails at once instead of reaching the network, and restores the
+   previous registration after them, so no other namespace inherits it."
+  [f]
+  (let [previous (litellm-router/get-config :openrouter)]
+    (litellm-router/register! :openrouter
+                              {:provider :openrouter
+                               :model "test-noop"
+                               :config {:api-base "http://localhost:0"
+                                        :api-key "test"}})
+    (try (f)
+         (finally
+           (if previous
+             (litellm-router/register! :openrouter previous)
+             (litellm-router/unregister! :openrouter))))))
+
+(use-fixtures :once with-unreachable-openrouter)
 
 
 (defn custom-judge-by-output-length
@@ -88,7 +101,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/judge-runtime-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -177,10 +190,10 @@
           evts
           (do (Thread/sleep 50) (recur)))))))
 
-(defn- set-living-description-enabled! [ctx enabled?]
+(defn- set-learning-judges-enabled! [ctx enabled?]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/set-living-description-enabled
+           {:command/name :evaluation/set-learning-judges-enabled
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :enabled? enabled?}))
@@ -281,7 +294,7 @@
       (let [sheet-id (random-uuid)
             tick-id (random-uuid)
             node-id (random-uuid)]
-        (is (false? (ontology/get-living-description-enabled? ctx))
+        (is (false? (evaluation/get-learning-judges-enabled? ctx))
             "Pre-condition: opt-in flag is off")
         (emit-node-execution-completed! ctx sheet-id tick-id node-id)
         (Thread/sleep 400)
@@ -292,8 +305,8 @@
 (deftest processor-no-events-when-no-judges-attached
   (testing "With opt-in flag ON but the node has no :judges attached, processor emits zero events"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
-      (is (true? (ontology/get-living-description-enabled? ctx))
+      (set-learning-judges-enabled! ctx true)
+      (is (true? (evaluation/get-learning-judges-enabled? ctx))
           "Pre-condition: opt-in flag is on")
       (let [sheet-id (random-uuid)
             tick-id (random-uuid)
@@ -383,7 +396,7 @@
 (deftest one-grounding-judge-dispatches-and-emits-event
   (testing "Opt-in ON + node with [:grounding] attached + mock LLM mode → exactly one :judge/score-emitted event lands"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (with-redefs [llm/predict fake-judge-model]
         (let [{:keys [sheet-id node-id]} (setup-sheet-with-judges!
                                             ctx "my-grounding"
@@ -408,7 +421,7 @@
 (deftest four-llm-judges-dispatch-in-parallel
   (testing "All 4 LLM judge types attached → 4 :judge/score-emitted events with correct judge-names"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (with-redefs [llm/predict fake-judge-model]
         (let [{:keys [sheet-id node-id]}
               (setup-sheet-with-multiple-judges!
@@ -434,7 +447,7 @@
 (deftest one-judge-throws-others-still-fire
   (testing "Two judges attached, one throws → exactly one event lands (the surviving judge)"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (with-redefs [
                     llm/predict (fn [provider module inputs options]
                                   (if (grounding-call? module)
@@ -458,7 +471,7 @@
 (deftest heuristic-structural-judge-recognized-and-emits
   (testing ":heuristic-structural judge type is recognized and emits when a tree is present in :writes"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [{:keys [sheet-id node-id]}
             (setup-sheet-with-judges! ctx "structure" {:type :heuristic-structural})
             tick-id (random-uuid)
@@ -477,7 +490,7 @@
 (deftest custom-judge-type-gracefully-no-ops
   (testing ":custom judge type: no event emitted, no crash, sibling judges still fire"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (with-redefs [llm/predict fake-judge-model]
         (let [{:keys [sheet-id node-id]}
               (setup-sheet-with-multiple-judges!
@@ -497,7 +510,7 @@
 (deftest get-judge-scores-returns-emitted-events
   (testing "After 2 judges fire on a node, get-judge-scores returns both"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (with-redefs [llm/predict fake-judge-model]
         (let [{:keys [sheet-id node-id]}
               (setup-sheet-with-multiple-judges!
@@ -544,7 +557,7 @@
 (deftest get-effective-judges-defaults-on-repl-researcher
   (testing "When opt-in is ON and a repl-researcher node has no explicit :judges, the resolver returns the 5 default judges"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [sheet-id (create-bare-sheet! ctx)
             node-id (create-repl-researcher-node! ctx sheet-id)
             get-eff evaluation/get-effective-judges-for-node
@@ -558,7 +571,7 @@
 (deftest get-effective-judges-non-repl-researcher-no-defaults
   (testing ":leaf node (not :repl-researcher) gets no default judges"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [sheet-id (create-bare-sheet! ctx)
             node-result (cp/process-command
                           (assoc ctx :command
@@ -576,7 +589,7 @@
 (deftest get-effective-judges-opt-in-off-no-defaults
   (testing "Opt-in flag OFF → no defaults applied even for repl-researcher"
     (with-test-ctx [ctx]
-      (is (false? (ontology/get-living-description-enabled? ctx)))
+      (is (false? (evaluation/get-learning-judges-enabled? ctx)))
       (let [sheet-id (create-bare-sheet! ctx)
             node-id (create-repl-researcher-node! ctx sheet-id)
             get-eff evaluation/get-effective-judges-for-node]
@@ -586,7 +599,7 @@
 (deftest get-effective-judges-explicit-empty-disables-defaults
   (testing "Consumer set-node-judges with [] explicitly → zero judges (consumer override wins over defaults)"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [sheet-id (create-bare-sheet! ctx)
             node-id (create-repl-researcher-node! ctx sheet-id)
             _ (cp/process-command
@@ -606,7 +619,7 @@
 (deftest gap5-defaults-fire-for-repl-researcher
   (testing "repl-researcher node + opt-in ON + no explicit judges → all 5 defaults fire"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (with-redefs [llm/predict fake-judge-model]
         (let [sheet-id (create-bare-sheet! ctx)
               node-id (create-repl-researcher-node! ctx sheet-id)
@@ -624,7 +637,7 @@
 (deftest gap5-consumer-empty-override-fires-nothing
   (testing "repl-researcher + opt-in ON + consumer set-node-judges [] → zero events"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [sheet-id (create-bare-sheet! ctx)
             node-id (create-repl-researcher-node! ctx sheet-id)
             tick-id (random-uuid)
@@ -649,7 +662,7 @@
 (deftest gap5-non-repl-researcher-leaf-no-defaults
   (testing ":leaf node (not :repl-researcher) + opt-in ON + no explicit judges → zero events"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (with-redefs [llm/predict fake-judge-model]
         (let [sheet-id (create-bare-sheet! ctx)
               node-result (cp/process-command
@@ -697,7 +710,7 @@
 (deftest heuristic-structural-uses-real-evaluator-not-stub
   (testing "When the host node has :generated-tree-raw in outputs, the heuristic-structural judge scores the actual tree shape (not the Gap-1 sentinel)"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [{:keys [sheet-id node-id]}
             (setup-sheet-with-judges! ctx "structure" {:type :heuristic-structural})
             tick-id (random-uuid)
@@ -726,7 +739,7 @@
 (deftest heuristic-structural-no-tree-no-event
   (testing "When the node-execution-completed event has no :generated-tree-raw in :writes, the heuristic judge gracefully no-ops"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [{:keys [sheet-id node-id]}
             (setup-sheet-with-judges! ctx "structure" {:type :heuristic-structural})
             tick-id (random-uuid)]
@@ -742,7 +755,7 @@
 (deftest integration-tracer-mixed-judges-end-to-end
   (testing "Mixed judges (2 LLM + heuristic-structural) attached → all emit + queryable"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (with-redefs [llm/predict fake-judge-model]
         (let [{:keys [sheet-id node-id]}
               (setup-sheet-with-multiple-judges!
@@ -776,7 +789,7 @@
 (deftest processor-no-events-when-effective-judges-all-return-nil
   (testing "When effective judges are non-empty but every judge returns nil (e.g., heuristic-structural with no tree in :writes), the processor returns nil — no judge events, no crash"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [
             {:keys [sheet-id node-id]}
             (setup-sheet-with-judges! ctx "structure" {:type :heuristic-structural})
@@ -790,7 +803,7 @@
 (deftest gap7-resolver-filters-by-applies-to-completion-kinds
   (testing "Gap-7 RED#1: a judge whose :applies-to-completion-kinds excludes the event's :completion-kind is filtered out of the effective list when the resolver is called with the kind"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [{:keys [sheet-id node-id]}
             (setup-sheet-with-judges! ctx "structure"
                                        {:type :heuristic-structural
@@ -815,7 +828,7 @@
 (deftest cj5b-kind-filtered-judge-excludes-nil-completion-kind
   (testing "a judge with :applies-to-completion-kinds is excluded when the event's completion-kind is nil (the :blocked completion), but a no-filter judge still applies"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [{:keys [sheet-id node-id]}
             (setup-sheet-with-judges! ctx "coding-outcome"
                                        {:type :custom
@@ -847,7 +860,7 @@
 (deftest gap7-node-execution-completed-schema-accepts-completion-kind
   (testing "Gap-7 RED#3: the :sheet/complete-node-execution command + :sheet/node-execution-completed event accept an optional :completion-kind field of value :tree-iteration or :terminal"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [{:keys [sheet-id node-id]}
             (setup-sheet-with-judges! ctx "structure" {:type :heuristic-structural})
             tick-id (random-uuid)
@@ -884,7 +897,7 @@
 (deftest gap7-processor-routes-judge-by-event-completion-kind
   (testing "Gap-7 RED#4: when a node's attached judge declares :applies-to-completion-kinds #{:tree-iteration} and the event arrives with :completion-kind :terminal, the processor does NOT fire the judge. Inverse: when the event's :completion-kind is :tree-iteration, the judge fires."
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [{:keys [sheet-id node-id]}
             (setup-sheet-with-judges! ctx "structure"
                                        {:type :heuristic-structural
@@ -929,7 +942,7 @@
 (deftest gap7-default-judges-have-no-completion-kind-filter
   (testing "Gap-7 (post-revert 2026-06-05): default-judges have NO :applies-to-completion-kinds, so all 5 judges resolve regardless of the event's :completion-kind. The infrastructure (4-arg resolver arity, schema field, command-handler derivation) stays in place for Gap-7b. See default-judges docstring for the full retrospective. If a future change adds :applies-to-completion-kinds back to these defaults without Gap-7b shipping first, that's a silent regression."
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [sheet-id (create-bare-sheet! ctx)
             node-id (create-repl-researcher-node! ctx sheet-id)
             resolver @#'eval-queries/get-effective-judges-for-node
@@ -1148,7 +1161,7 @@
 (deftest gap7b-rlm-tree-generated-triggers-heuristic-structural
   (testing "Gap-7b RED#1: a :rlm/tree-generated event with valid :raw-dsl triggers the new processor; heuristic-structural fires; exactly 1 :judge/score-emitted event lands tagged with the correct tick-id + node-id (looked up from the started event)"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [sheet-id (create-bare-sheet! ctx)
             node-id (create-repl-researcher-node! ctx sheet-id)
             tick-id (random-uuid)
@@ -1190,7 +1203,7 @@
 (deftest gap7b-rlm-tree-generated-with-no-tree-no-ops
   (testing "Gap-7b RED#2: when :rlm/tree-generated arrives with :raw-dsl nil, processor returns no events and doesn't crash"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [sheet-id (create-bare-sheet! ctx)
             node-id (create-repl-researcher-node! ctx sheet-id)
             tick-id (random-uuid)]
@@ -1212,7 +1225,7 @@
 (deftest gap7b-rlm-tree-generated-gated-on-opt-in
   (testing "Gap-7b RED#3: when Living Description opt-in is OFF, the rlm/tree-generated processor produces no judge events even for valid events"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx false)
+      (set-learning-judges-enabled! ctx false)
       (let [sheet-id (create-bare-sheet! ctx)
             node-id (create-repl-researcher-node! ctx sheet-id)
             tick-id (random-uuid)
@@ -1231,10 +1244,69 @@
                 (str "Opt-in OFF must produce ZERO new judge events. "
                      "Before: " before ", After: " after))))))))
 
+(defn- tree-scores-for-tick [ctx tick-id]
+  (filterv #(= tick-id (:tick-id %))
+           (into [] (es/read (:event-store ctx)
+                             {:types #{:judge/score-emitted}
+                              :tenant-id (:tenant-id ctx)}))))
+
+(deftest item3-attached-tree-judge-grades-the-tree-with-learning-off
+  (testing "learning off and a tree-shape judge attached: the generated tree is graded and its score stored"
+    (with-test-ctx [ctx]
+      (set-learning-judges-enabled! ctx false)
+      (let [sheet-id (create-bare-sheet! ctx)
+            node-id (create-repl-researcher-node! ctx sheet-id)
+            tick-id (random-uuid)
+            _ (cp/process-command
+                (assoc ctx :command
+                       {:command/name :sheet/declare-judge
+                        :command/id (random-uuid)
+                        :command/timestamp (time/now)
+                        :sheet-id sheet-id
+                        :judge-name "shape"
+                        :judge-config {:type :heuristic-structural}}))
+            _ (cp/process-command
+                (assoc ctx :command
+                       {:command/name :sheet/set-node-judges
+                        :command/id (random-uuid)
+                        :command/timestamp (time/now)
+                        :sheet-id sheet-id
+                        :node-id node-id
+                        :judges ["shape"]}))
+            _ (Thread/sleep 100)]
+        (is (false? (evaluation/get-learning-judges-enabled? ctx)))
+        (emit-node-execution-started! ctx sheet-id tick-id node-id {:doc "x"})
+        (Thread/sleep 100)
+        (emit-rlm-tree-generated! ctx sheet-id tick-id
+                                  [:sequence
+                                   [:chunk-document {:from :doc :into :chunks}]
+                                   [:final {:keys [:chunks]}]])
+        (let [events (wait-for-score-events ctx 1 tick-id)]
+          (is (= ["shape"] (mapv :judge-name events))
+              (str "the attached judge graded the tree. Got " (pr-str events)))
+          (is (every? #(number? (:score %)) events)))))))
+
+(deftest item3-learning-on-nothing-attached-default-judges-grade-the-tree
+  (testing "learning on and nothing attached: the default judges grade the tree"
+    (with-test-ctx [ctx]
+      (set-learning-judges-enabled! ctx true)
+      (let [sheet-id (create-bare-sheet! ctx)
+            node-id (create-repl-researcher-node! ctx sheet-id)
+            tick-id (random-uuid)]
+        (emit-node-execution-started! ctx sheet-id tick-id node-id {:doc "x"})
+        (Thread/sleep 100)
+        (emit-rlm-tree-generated! ctx sheet-id tick-id
+                                  [:sequence
+                                   [:chunk-document {:from :doc :into :chunks}]
+                                   [:final {:keys [:chunks]}]])
+        (let [events (wait-for-score-events ctx 1 tick-id)]
+          (is (= ["heuristic-structural"] (mapv :judge-name events))
+              (str "the default tree-shape judge graded the tree. Got " (pr-str events))))))))
+
 (deftest s13w-tree-shape-path-honours-judge-purposes
   (testing "a tree-shape judge whose purposes exclude :learning emits no legacy :judge/score-emitted; learning and default-purposes judges on the same tree emit exactly one each (EvaluationFeedsLearningOnlyByPurpose)"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [sheet-id (create-bare-sheet! ctx)
             node-id (create-repl-researcher-node! ctx sheet-id)
             tick-id (random-uuid)
@@ -1279,7 +1351,7 @@
   (testing "a heuristic-structural judge grading the tree on :rlm/tree-generated AND the node's completion for the same tick writes ONE legacy :judge/score-emitted for (sheet, node, tick, judge), whichever path lands first"
     (doseq [order [:tree-first :completion-first]]
       (with-test-ctx [ctx]
-        (set-living-description-enabled! ctx true)
+        (set-learning-judges-enabled! ctx true)
         (let [sheet-id (create-bare-sheet! ctx)
               node-id (create-repl-researcher-node! ctx sheet-id)
               tick-id (random-uuid)
@@ -1342,7 +1414,7 @@
 (deftest gap4-custom-judge-sub-executes-eval-sheet
   (testing "Gap-4 RED#1: a :custom judge with :sheet-id pointing at a consumer-built eval workflow sub-executes that workflow when the host node completes; :judge/score-emitted lands with the score the eval sheet produced"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [eval-sheet-id (build-eval-workflow!
                             ctx
                             (str "gap4-length-judge-" (random-uuid))
@@ -1466,7 +1538,7 @@
 (deftest gap4-custom-llm-judge-emits-structured-score
   (testing "Gap-4 RED#1.5: a custom judge with an :llm node grades the host's output, harvests :score + :feedback + :dimensions from the LLM's structured response, and emits a properly-shaped :judge/score-emitted event"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [eval-sheet-id (build-llm-eval-workflow!
                             ctx
                             (str "gap4-llm-judge-" (random-uuid)))
@@ -1577,7 +1649,7 @@
 (deftest gap4-custom-judge-missing-score-no-ops
   (testing "Gap-4 RED#2: eval sheet that doesn't write :score produces no :judge/score-emitted event (graceful contract violation)"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [eval-sheet-id (build-broken-eval-workflow!
                             ctx (str "gap4-broken-" (random-uuid)))
             host-sheet-id (let [r (cp/process-command
@@ -1656,7 +1728,7 @@
 (deftest gap4-multiple-custom-judges-fire-independently
   (testing "Gap-4 RED#3: two :custom judges with distinct eval sheets attached to the same node both fire and emit their own :judge/score-emitted events tagged with their respective judge-name"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [length-sheet-id (build-eval-workflow!
                               ctx
                               (str "gap4-length-" (random-uuid))
@@ -1745,7 +1817,7 @@
 (deftest gap4-invalid-sheet-id-graceful-with-siblings
   (testing "Gap-4 RED#4: a custom judge with :sheet-id pointing at a nonexistent sheet skips gracefully; another custom judge with a valid sheet-id on the same node still fires"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [valid-sheet-id (build-eval-workflow!
                              ctx
                              (str "gap4-valid-" (random-uuid))
@@ -1828,7 +1900,7 @@
 (deftest gap4-judge-runs-are-marked-as-assessment-work
   (testing "Gap-4 RED#5 (S8): invoke-custom-judge runs the judge workflow marked with an assessment origin, with no in-memory depth guard"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [invoke-custom-judge @#'eval-processors/invoke-custom-judge
             eval-sheet-id (build-eval-workflow!
                             ctx
@@ -1853,7 +1925,7 @@
 (deftest gap4-custom-judge-scores-flow-into-read-model
   (testing "Gap-4 RED#6: after a custom judge fires, its score appears in get-judge-scores for the (sheet, node, tick) tuple alongside any other judges"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [length-sheet-id (build-eval-workflow!
                               ctx
                               (str "gap4-flow-length-" (random-uuid))
@@ -2009,7 +2081,7 @@
 (deftest gap8-processor-emits-composite-event
   (testing "Gap-8 RED#5: when 2 judges fire on a tick, the processor emits exactly 1 :judge/composite-score-computed event tagged with the same (sheet, node, tick) and a composite score derived from the judges' scores"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (with-redefs [llm/predict fake-judge-model]
         (let [{:keys [sheet-id node-id]}
               (setup-sheet-with-multiple-judges!

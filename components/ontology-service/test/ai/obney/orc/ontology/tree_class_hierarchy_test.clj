@@ -4,17 +4,18 @@
 
    Covers:
    - Optional :parent-tree-id on the description-body schema
-   - Reactive processor that projects tree-class parents into the
-     :ontology/concepts graph as SKOS broader/narrower relationships
+   - Tree-class parents stated in the learning ontology
    - Hand-authored parent links on the 5 benchmark seeds
    - End-to-end seed-all → concept graph state
 
    Walk-down classifier behavior + consolidator parent-inference live
    in C-2d-2; live verify in C-2d-3."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
-            [ai.obney.orc.ontology.core.commands :as commands]
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as lib]
+            [clojure.string :as str]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -38,7 +39,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/c2d1-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -62,37 +63,6 @@
 (defmacro with-test-ctx [[sym] & body]
   `(let [~sym (create-context)]
      (try ~@body (finally (stop-context ~sym)))))
-
-(defn- emit-tree-description-updated!
-  "Helper: dispatch :ontology/record-tree-description so the event lands
-   in the store. Returns the event after it lands."
-  [ctx target-id parent-tree-id]
-  (cp/process-command
-    (assoc ctx :command
-           {:command/name :ontology/record-tree-description
-            :command/id (random-uuid)
-            :command/timestamp (time/now)
-            :target-id target-id
-            :body (cond-> {:capabilities ["x"]
-                           :strengths []
-                           :weaknesses []
-                           :representative-uses ["x"]
-                           :avoid-when ["x"]
-                           :summary "x"
-                           :version 1
-                           :consolidated-from-event-count 1}
-                    parent-tree-id (assoc :parent-tree-id parent-tree-id))})))
-
-(defn- run-tree-class-processor!
-  "Drive the wedge by reading all :ontology/tree-description-updated
-   events in the store and invoking the processor handler on each."
-  [ctx]
-  (let [handler #'processors/on-tree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
-      (handler (assoc ctx :event e)))))
-
 
 (deftest description-body-schema-accepts-parent-tree-id
   (testing "description-body validates WITHOUT :parent-tree-id (legacy shape)"
@@ -203,117 +173,35 @@
           "Still 10 node-type seeds (unaffected by R02)"))))
 
 
-(deftest processor-projects-parent-tree-id-into-concept-graph
-  (testing "After :ontology/tree-description-updated with :parent-tree-id lands, the processor ensures concepts exist + emits skos:broader relationship"
-    (with-test-ctx [ctx]
-      (let [target-id (random-uuid)
-            parent-id (random-uuid)]
-        (emit-tree-description-updated! ctx target-id parent-id)
-        (Thread/sleep 100)
-        (run-tree-class-processor! ctx)
-        (Thread/sleep 100)
-        (let [concepts (rmp/project ctx :ontology/concepts)
-              target-uri (str "tree-class:" target-id)
-              parent-uri (str "tree-class:" parent-id)
-              target-concept (get concepts target-uri)
-              parent-concept (get concepts parent-uri)]
-          (is (some? target-concept)
-              "Target concept exists at tree-class:<target-id>")
-          (is (= :tree-class (:scope target-concept))
-              "Target concept has :scope :tree-class")
-          (is (some? parent-concept)
-              "Parent concept exists at tree-class:<parent-id>")
-          (is (= :tree-class (:scope parent-concept))
-              "Parent concept has :scope :tree-class")
-          (is (contains? (:broader target-concept) parent-uri)
-              "Target's :broader set contains the parent URI (skos:broader)")
-          (is (contains? (:narrower parent-concept) target-uri)
-              "Parent's :narrower set contains the target URI (reverse projection)"))))))
-
-
-(deftest processor-no-op-without-parent-tree-id
-  (testing "When :ontology/tree-description-updated has NO :parent-tree-id (top-level abstract pattern), the processor doesn't create concepts or relationships"
-    (with-test-ctx [ctx]
-      (let [target-id (random-uuid)]
-        (emit-tree-description-updated! ctx target-id nil)
-        (Thread/sleep 100)
-        (run-tree-class-processor! ctx)
-        (Thread/sleep 100)
-        (let [events (into [] (es/read (:event-store ctx)
-                                        {:tenant-id (:tenant-id ctx)}))
-              concept-events (filter #(= :ontology/concept-created (:event/type %)) events)
-              rel-events (filter #(= :ontology/relationship-created (:event/type %)) events)]
-          (is (empty? concept-events)
-              "No concept-created events emitted")
-          (is (empty? rel-events)
-              "No relationship-created events emitted"))))))
-
-
-(deftest processor-is-idempotent
-  (testing "Running the processor twice on the same event doesn't duplicate the relationship"
-    (with-test-ctx [ctx]
-      (let [target-id (random-uuid)
-            parent-id (random-uuid)]
-        (emit-tree-description-updated! ctx target-id parent-id)
-        (Thread/sleep 100)
-        (run-tree-class-processor! ctx)
-        (Thread/sleep 100)
-        (let [events-after-first (into [] (es/read (:event-store ctx)
-                                                    {:tenant-id (:tenant-id ctx)}))
-              rel-count-1 (count (filter #(= :ontology/relationship-created (:event/type %))
-                                          events-after-first))
-              concept-count-1 (count (filter #(= :ontology/concept-created (:event/type %))
-                                              events-after-first))]
-          (run-tree-class-processor! ctx)
-          (Thread/sleep 100)
-          (let [events-after-second (into [] (es/read (:event-store ctx)
-                                                      {:tenant-id (:tenant-id ctx)}))
-                rel-count-2 (count (filter #(= :ontology/relationship-created (:event/type %))
-                                            events-after-second))
-                concept-count-2 (count (filter #(= :ontology/concept-created (:event/type %))
-                                                events-after-second))]
-            (is (= rel-count-1 rel-count-2)
-                "No additional relationship-created events on the second pass")
-            (is (= concept-count-1 concept-count-2)
-                "No additional concept-created events on the second pass")))))))
-
-
 (deftest end-to-end-seeding-builds-expected-tree-class-graph
-  (testing "After running seed-all! + the processor, the concept graph has the expected hierarchy"
+  (testing "After running seed-all!, the learning ontology has the expected tree-class hierarchy: a seeded tree is a tree-fingerprint target whose :parent-tree-id is the single tree class it is an instance of (learning:instanceOf)"
     (require 'ai.obney.orc.ontology.test-support.seed-descriptions)
     (let [seed-fn (ns-resolve (find-ns 'ai.obney.orc.ontology.test-support.seed-descriptions) 'seed-all!)
           chunked-extraction-fp (deref (ns-resolve (find-ns 'ai.obney.orc.ontology.test-support.seed-descriptions) 'chunked-extraction-fp))
-          parallel-independent-fp (deref (ns-resolve (find-ns 'ai.obney.orc.ontology.test-support.seed-descriptions) 'parallel-independent-fp))
           chunked-extraction-task-id (deref (ns-resolve (find-ns 'ai.obney.orc.ontology.test-support.seed-descriptions) 'chunked-extraction-task-class-id))]
       (with-test-ctx [ctx]
         (seed-fn ctx)
         (Thread/sleep 500)
-        (run-tree-class-processor! ctx)
-        (Thread/sleep 200)
-        (let [concepts (rmp/project ctx :ontology/concepts)
-              tree-class-concepts (filter #(= :tree-class (:scope %)) (vals concepts))
-              concepts-with-broader (filter #(seq (:broader %)) tree-class-concepts)
-              top-level (filter #(empty? (:broader %)) tree-class-concepts)
-              uri-fn (fn [id] (str "tree-class:" id))]
+        (let [learning-id learning/learning-ontology-id
+              seed-ids (set (map :target-id @(ns-resolve (find-ns 'ai.obney.orc.ontology.test-support.seed-descriptions)
+                                                         'all-tree-fingerprint-seeds)))
+              seeds (filterv #(and (str/starts-with? (str (:uri %)) "learning-target:tree-fingerprint:")
+                                           (contains? seed-ids (logic/learning-target-uri->target-id (:uri %))))
+                             (lib/get-concepts ctx {:ontology-id learning-id}))
+              parent-edges (into #{} (comp (filter #(= learning/instance-of-property (:predicate %)))
+                                           (map (juxt :source-uri :target-uri)))
+                                 (lib/get-relationships ctx learning-id))
+              with-parent (into #{} (map first) parent-edges)
+              seed-uri #(logic/learning-target-uri :tree-fingerprint %)
+              class-uri #(logic/learning-target-uri :tree-class %)]
 
-          (is (= 23 (count tree-class-concepts))
-              "23 :tree-class concepts post-R02 (7 baseline + 11 R02 children + 5 R02-elevated top-level)")
-          (is (= 16 (count concepts-with-broader))
-              "16 concepts have non-empty :broader (5 baseline + 11 R02 children)")
-          (is (= 7 (count top-level))
-              "7 pure-top-level concepts (2 baseline + 5 R02-elevated: SP/VL/FR/MR/RTS)")
+          (is (= 23 (count seeds))
+              "23 tree-fingerprint seeds (12 C-2d-1 baseline + 11 R02 children) are learning targets")
+          (is (= 16 (count (filter #(contains? with-parent (:uri %)) seeds)))
+              "16 seeds are an instance of a parent tree class (5 baseline + 11 R02 children)")
+          (is (= 7 (count (remove #(contains? with-parent (:uri %)) seeds)))
+              "7 pure-top-level seeds (2 baseline + 5 R02-elevated: SP/VL/FR/MR/RTS)")
 
           (testing "Specific links materialize as expected"
-            (let [ce-fp-concept (get concepts (uri-fn chunked-extraction-fp))
-                  pi-fp-concept (get concepts (uri-fn parallel-independent-fp))
-                  ce-task-concept (get concepts (uri-fn chunked-extraction-task-id))]
-              (is (some? ce-fp-concept)
-                  "chunked-extraction-fp materialized as a concept")
-              (is (some? pi-fp-concept)
-                  "parallel-independent-fp materialized as a concept")
-              (is (some? ce-task-concept)
-                  "chunked-extraction-task-class-id materialized as a concept")
-              (is (contains? (:narrower ce-fp-concept) (uri-fn chunked-extraction-task-id))
-                  "chunked-extraction-fp has chunked-extraction-task-id as a narrower")
-              (is (contains? (:broader ce-task-concept) (uri-fn chunked-extraction-fp))
-                  "chunked-extraction-task-id has chunked-extraction-fp as broader (intermediate node)"))))))))
+            (is (contains? parent-edges [(seed-uri chunked-extraction-task-id) (class-uri chunked-extraction-fp)])
+                "chunked-extraction-task-id is an instance of the chunked-extraction-fp tree class")))))))

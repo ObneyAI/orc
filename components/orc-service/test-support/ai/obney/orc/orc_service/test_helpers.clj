@@ -243,7 +243,7 @@
         event-store (es/start {:conn {:type :in-memory}
                                :event-pubsub nil
                                :logger nil})
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     {:event-store event-store
      :cache cache
      :tenant-id #uuid "00000000-0000-0000-0000-000000000000"
@@ -423,6 +423,30 @@
             (throw (ex-info "Background work did not stop before context teardown"
                             {:timeout-ms background-drain-timeout-ms}))))))))
 
+(defonce ^{:doc "The function that gives an async test context the keys a host gives the
+   ontology library to search descriptions, or nil. orc-service does not depend on the
+   ontology, so the namespace that does (`ontology-indexes-support`, in the tests)
+   registers it on load."}
+  ontology-indexes-provider
+  (atom nil))
+
+(defn ontology-indexes-default?
+  "Whether an async test context defines the learning ontology's description indexes when its
+   options do not say. They are defined for the real-LLM runs (`gate` is the value of the
+   live-test gate environment variable, `ORC_OPENROUTER_E2E_TESTS`), whose searches read them;
+   every other test keeps the context without them, as a description search of such a context
+   finds nothing and encoding costs time."
+  [gate]
+  (= "true" (some-> gate str/trim str/lower-case)))
+
+(defn- ontology-indexes-context
+  "The index keys of the registered provider; it is an error to ask for them with none."
+  []
+  (if-let [provider @ontology-indexes-provider]
+    (provider)
+    (throw (ex-info "no ontology index provider is registered: require ai.obney.orc.orc-service.ontology-indexes-support"
+                    {}))))
+
 (defn create-async-test-context
   "Create a test context with real pubsub and todo processors.
    Events are published and trigger todo processor handlers asynchronously.
@@ -437,9 +461,14 @@
                      captures the context by value.
      :event-store-conn - Grain event-store connection map. Defaults to an
                          in-memory store; recovery tests use this seam to
-                         close and reopen a persistent SQLite store."
+                         close and reopen a persistent SQLite store.
+     :ontology-indexes? - define the learning ontology's description and family
+                          indexes (`ontology-indexes-context`), so a description
+                          search finds what the context records. Defaults to
+                          `ontology-indexes-default?` of the live-test gate."
   ([] (create-async-test-context {}))
-  ([{:keys [count-cache? context event-store-conn processor-namespaces]}]
+  ([{:keys [count-cache? context event-store-conn processor-namespaces ontology-indexes?]
+     :or {ontology-indexes? (ontology-indexes-default? (System/getenv "ORC_OPENROUTER_E2E_TESTS"))}}]
   (rmp/l1-clear!)
   (let [dir (str "/tmp/sheet-async-test-" (random-uuid))
         background-supervisor (atom {:accepting? true :work #{}})
@@ -448,7 +477,7 @@
         event-store (es/start {:conn (or event-store-conn {:type :in-memory})
                                :event-pubsub ps
                                :logger nil})
-        cache (cond-> (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))
+        cache (cond-> (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
                 count-cache? counting-kv)
         base-ctx (merge {:event-store event-store
                          :cache cache
@@ -464,6 +493,7 @@
                          (tracked-background-submitter background-supervisor)
                          ::cache-dir dir
                          ::processor-namespaces processor-namespaces}
+                        (when ontology-indexes? (ontology-indexes-context))
                         context)
         processors (start-test-processors base-ctx)]
     (assoc base-ctx
@@ -484,7 +514,9 @@
   (when-let [cache (:cache ctx)]
     (kv/stop cache))
   (when-let [dir (::cache-dir ctx)]
-    (delete-dir-recursively dir)))
+    (delete-dir-recursively dir))
+  (when-let [root (::index-root ctx)]
+    (delete-dir-recursively (str root))))
 
 (defmacro with-async-test-context
   "Execute body with an async test context (pubsub + todo processors).
@@ -853,11 +885,6 @@
   "Create a set-node-judges command."
   [sheet-id node-id judges]
   (logic/make-set-node-judges-command sheet-id node-id judges))
-
-(defn make-set-node-context-command
-  "Create a set-node-context command for self-learning injection."
-  [sheet-id node-id context]
-  (logic/make-set-node-context-command sheet-id node-id context))
 
 ;; =============================================================================
 ;; Factory Functions - Blackboard Commands

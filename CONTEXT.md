@@ -35,7 +35,7 @@ _Avoid_: schema dump, input spec, signature text
 ### Retrieval
 
 **Signal**:
-One independent ranked list of candidates feeding hybrid search. The three signals are graph, embedding, and ColBERT.
+One independent ranked list of candidates feeding hybrid search. The signals are graph, lexical, embedding and ColBERT. A search may use any one alone or any combination.
 _Avoid_: source, backend, retriever
 
 **Hybrid search**:
@@ -62,9 +62,9 @@ _Avoid_: the model (ambiguous with workflow LLMs)
 The on-disk representation of a ColBERT index. Derived data — always rebuildable from the events that describe its corpus; never the source of truth.
 _Avoid_: index files, the .ragatouille directory
 
-**Graceful degradation**:
-Hybrid search's contract that an absent or failing ColBERT signal silently narrows the search to the remaining signals, never erroring.
-_Avoid_: fallback mode
+**Partial search**:
+A search whose caller chose to accept the remaining signals' results when a signal fails during the search. Each signal's status is reported with the results. Without that choice, a failed signal fails the search, and no signal is ever dropped silently.
+_Avoid_: graceful degradation, fallback mode, silent narrowing
 
 ### Model alternatives
 
@@ -189,13 +189,53 @@ _Avoid_: seed priority, fitness override
 A domain family that has been minted but has not yet recurred enough to be surfaced by the retrieval gate. It can be landed on and merged into from the moment it is born; it is shown to the model as a pattern only once it has evidence.
 _Avoid_: provisional class, draft child
 
+**Learning ontology**:
+The one ontology per tenant that holds ORC's learned knowledge: every description target, its description claims, and the relationships between them.
+_Avoid_: tree-class ontology, behavioral subtree ontology (two separate graphs, now merged), learning graphs
+
+**Description target**:
+What a Living Description is about: a tree class, a behavioral subtree, a node type, a tree, or a node instance.
+_Avoid_: granularity (that is the kind of target, not the target)
+
+**Description claim**:
+One capability, strength, weakness, guard or representative use of a description target. It carries the support it has earned and the evidence for and against it.
+_Avoid_: claim (ambiguous with effect claim), feature, trait, insight
+
+**Living Description**:
+The current account of a description target, assembled from its description claims. It is derived; nobody edits it directly.
+_Avoid_: description body, profile, summary (the summary is one part of it)
+
+**Learning setting**:
+The tenant's switch for the loops that learn from runs: while it is off, nothing counts toward a Living Description, no consolidation starts on its own and no default researcher judge applies. An on-demand request still consolidates.
+_Avoid_: Living Description flag (it governs more than descriptions)
+
+**Node summary**:
+The Living Description of one judged node in its workflow, consolidated from its learning judges' scores and feedback and from its recorded runs.
+_Avoid_: node-type description (only the researcher keeps a description per node type)
+
+**Tree tracking**:
+The per-workflow switch that keeps a workflow's tree summary up to date on its own; an on-demand request can still consolidate an untracked workflow.
+_Avoid_: tree judging (judging the root is a separate choice)
+
+**Tree summary**:
+The Living Description of a whole tracked workflow, rolled up from its node summaries, every node's run facts, a few complete runs and the feedback of any judge on its root.
+_Avoid_: tree profile (retired; it held strengths and weaknesses a consumer recorded)
+
+**Evidence fact share**:
+The most of a reflection's evidence budget, after its fixed instructions and summaries, that run facts take when facts and chosen runs together do not fit; the chosen runs are guaranteed the rest, and space either side leaves unused goes to the other.
+_Avoid_: fact budget (the evidence budget is one budget, shared)
+
+**Optimization origin**:
+The durable mark that an execution exists to run part of an optimization. It is inherited by the executions it delegates to; work under it is never assessed automatically and never feeds Living Descriptions.
+_Avoid_: GEPA mode
+
 **Domain coverage**:
 The reranker's discrete verdict on whether a candidate's declared domain — its representative uses and guards — covers the task's domain: covered, partial, uncovered, or unknown. A verdict with its reasons, never a number; distinct from fitness, which is shape-and-intent fit.
 _Avoid_: domain score, domain similarity, coverage confidence
 
-**Claim**:
+**Effect claim**:
 A campaign's durable assertion of ownership over one effect before that effect happens, carrying the epoch that made it. The same record that makes an effect's outcome knowable afterwards.
-_Avoid_: lock, lease (a lease is granted by the platform; a claim is asserted by the campaign)
+_Avoid_: claim (ambiguous with description claim), lock, lease (a lease is granted by the platform; an effect claim is asserted by the campaign)
 
 **Epoch**:
 The monotonically increasing generation of ownership over a frontier. A write carrying a superseded epoch is rejected.

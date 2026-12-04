@@ -1804,7 +1804,8 @@
    - :usage-tracker - Optional atom for aggregating sub-LLM token usage
    - :recursive? - When true, enables R-2 drill-down primitives (tree-detail, etc.)
    - :event-store - Required when :recursive? true. Used by drill-down primitives.
-   - :tenant-id - Optional; passed through to the event-store read"
+   - :tenant-id - Optional; passed through to the event-store read
+   - :mint-offered? - When true, binds mint-behavior! (see `logic/mint-offered?`)"
   [{:keys [provider blackboard declared-writes optional-writes parent-trace-id
            call-tool-fn mcp-tools sandbox-vars usage-tracker
            recursive? event-store tenant-id cache
@@ -1815,7 +1816,7 @@
            effect-attempt-ordinal claim-researcher-effect!
            complete-researcher-effect!
            completed-researcher-effects
-           encode-researcher-effect-value] :as context}]
+           encode-researcher-effect-value mint-offered?] :as context}]
   (let [
         final-output (atom nil)
 
@@ -2043,8 +2044,9 @@
              (some? sheet-id)
              (some? tick-id))
         mint-behavior-available?
-        (or (nil? command-registry)
-            (contains? command-registry :ontology/mint-behavioral-subtree))
+        (and mint-offered?
+             (or (nil? command-registry)
+                 (contains? command-registry :classification/mint-behavioral-subtree)))
         mint-behavior!-fn
         (fn [name body & kw-args]
           (when-not command-context-ready?
@@ -2109,9 +2111,10 @@
                                         :command-registry command-registry
                                         :sheet-id sheet-id
                                         :tick-id tick-id}
-                                 tenant-id (assoc :tenant-id tenant-id))
+                                 tenant-id (assoc :tenant-id tenant-id)
+                                 cache (assoc :cache cache))
                                :command
-                               (cond-> {:command/name :ontology/mint-behavioral-subtree
+                               (cond-> {:command/name :classification/mint-behavioral-subtree
                                         :command/id (random-uuid)
                                         :command/timestamp (time/now)
                                         :name name
@@ -2140,12 +2143,16 @@
                 minted-event
                 (when-not completed-effect
                   (or (->> (:command-result/events cmd-result)
-                           (filter #(= :ontology/behavioral-subtree-minted
+                           (filter #(logic/same-name? :classification/behavioral-subtree-minted
                                        (:event/type %)))
                            first)
                       recovered-minted-event))
+                existing-target-id
+                (when-not completed-effect
+                  (get-in cmd-result [:command-result/data :target-id]))
                 _ (when (and (nil? completed-effect)
-                             (nil? minted-event))
+                             (nil? minted-event)
+                             (nil? existing-target-id))
                     (throw (ex-info
                              (str "mint-behavior! command rejected: "
                                   (or (:cognitect.anomalies/message cmd-result)
@@ -2155,9 +2162,10 @@
                              {:cmd-result cmd-result
                               :mint-name name
                               :mint-body body})))
-                target-id (if completed-effect
-                            (:result completed-effect)
-                            (:target-id minted-event))
+                target-id (cond
+                            completed-effect (:result completed-effect)
+                            minted-event (:target-id minted-event)
+                            :else existing-target-id)
                 completion-result
                 (when (and logical-action-identity (nil? completed-effect))
                   (complete-researcher-effect!
@@ -3681,8 +3689,10 @@
                                                          (or (:iteration-ms timeout-config)
                                                              campaign-timeout-ms))]))
                 _ (reset! current-iteration-deadline-ms iteration-deadline-ms)
+                offer-mint? (logic/mint-offered? context)
                 mint-behavior-contract
-                (logic/registered-mint-behavior-contract (:command-registry context))
+                (when offer-mint?
+                  (logic/registered-mint-behavior-contract (:command-registry context)))
                 module (logic/build-rlm-code-generation-module node inputs-preview history
                                                           blackboard @sandbox-vars @var-creation-times
                                                           mcp-tools
@@ -3692,7 +3702,7 @@
                 latest-tree-summary (peek (:tree-results @sandbox-vars))
                 setup-feedback (when latest-tree-summary
                                  (logic/render-tree-outcome latest-tree-summary))
-                inputs (cond-> {:task (:instruction node)
+                inputs (cond-> {:task (logic/authored-instruction node)
                                 :inputs-info (str "Original blackboard input previews (not current local bindings): " (pr-str inputs-preview))
                                 :history (str (or (logic/build-iteration-history history) "None")
                                               (when setup-feedback
@@ -4019,6 +4029,7 @@
                              :event-store (:event-store context)
                              :tenant-id (:tenant-id context)
                              :command-registry (:command-registry context)
+                             :mint-offered? offer-mint?
                              :cache (:cache context)
                              :sheet-id (:sheet-id context)
                              :tick-id (:tick-id context)
@@ -4517,6 +4528,7 @@
                        attempt-start-ms)
                       recursive-mode?
                       (let [child-tick-id (:trace-id phase2-result)
+                            _ (logic/await-phase2-enrichment! context node child-tick-id)
                             tenant-id (:tenant-id context)
                             event-store (:event-store context)
                             tick-events (when (and event-store child-tick-id)
@@ -4763,17 +4775,20 @@
                                       acc))
                                   {}
                                   (:reads node))
-                processed-instruction (reduce (fn [instr [k v]]
-                                                (str/replace instr
-                                                             (str "{" k "}")
-                                                             (if (string? v) v (pr-str v))))
-                                              (:instruction node)
-                                              bb-values)
+                substitute-reads (fn [instruction]
+                                   (reduce (fn [instr [k v]]
+                                             (str/replace instr
+                                                          (str "{" k "}")
+                                                          (if (string? v) v (pr-str v))))
+                                           instruction
+                                           bb-values))
+                processed-instruction (substitute-reads (:instruction node))
                 module (logic/build-code-generation-module
                          (assoc node :instruction processed-instruction)
                          bb-metadata history mcp-tools)
                 all-tools mcp-tools
-                inputs {:task (logic/serialize-for-llm processed-instruction)
+                inputs {:task (logic/serialize-for-llm
+                                (substitute-reads (logic/authored-instruction node)))
                         :context bb-metadata
                         :history (or (logic/build-iteration-history history) "None")
                         :tools (str/join ", " all-tools)}
@@ -5116,16 +5131,16 @@
 (defn- researcher-classification-committed?
   [context tick-id node-id ownership-epoch]
   (some (fn [event]
-          (and (contains? #{:ontology/task-classified
-                            :ontology/task-classification-deferred}
+          (and (contains? (logic/name-types :classification/task-classified
+                                       :classification/task-classification-deferred)
                           (:event/type event))
                (= node-id (:source-node-id event))
                (= ownership-epoch (:researcher-ownership-epoch event))))
         (into []
               (es/read (:event-store context)
                        {:tenant-id (:tenant-id context)
-                        :types #{:ontology/task-classified
-                                 :ontology/task-classification-deferred}
+                        :types (logic/name-types :classification/task-classified
+                                            :classification/task-classification-deferred)
                         :tags #{[:tick tick-id]}}))))
 
 (defn- durable-classification-context
@@ -5142,15 +5157,16 @@
         (into []
               (es/read (:event-store context)
                        {:tenant-id (:tenant-id context)
-                        :types #{:ontology/task-classified
-                                 :ontology/task-classification-deferred}
+                        :types (logic/name-types :classification/task-classified
+                                            :classification/task-classification-deferred)
                         :tags #{[:tick tick-id]}}))))
 
 (defn- capture-classification-signature!
   "CV-1's convergence capture, as a claim operation (CC-6).
 
-   One `:add` delta of kind `:representative-use` carrying the task signature —
-   what this class was minted FOR, which is exactly what a representative use
+   One `:add` delta of kind `:representative-use` carrying the task AS
+   INSTRUCTED (the instruction text only, never the classifier's signature
+   scaffolding lines) — what this class was minted FOR, which is exactly what a representative use
    is, and the kind whose contents CC-3's `assemble-summary` renders into
    `:summary`, the field ColBERT indexes. So the corpus gains the signature by
    the same route as every other insight rather than by a competing write.
@@ -5170,16 +5186,17 @@
    wrapping the replacement would introduce a path where convergence silently
    stops working while every classification still looks fine — the failure
    shape hardest to notice and the one this whole arc is about."
-  [context class-id signature]
+  [context class-id instruction]
+  (when-let [instruction (logic/blank->nil instruction)]
   (let [claim-set-version (integrations/capability :ontology :get-claim-set-version)
-        command {:command/name :ontology/record-claim-deltas
+        command {:command/name :living-description/record-claim-deltas
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :granularity :tree-class
                  :target-identifier class-id
                  :deltas [{:operation :add
                            :kind :representative-use
-                           :content signature
+                           :content instruction
                            :context-guard nil
                            :recommendation nil
                            :episodes []
@@ -5190,77 +5207,83 @@
                  (claim-set-version context :tree-class class-id)}]
     (logic/run-or-defer-classification-effect!
      context :convergence-capture command
-     #(cp/process-command (assoc context :command command)))))
+     #(cp/process-command (assoc context :command command))))))
 
 (defn- birth-description-claims!
   "CV-A item 5 (`DomainFamilyDescribesItselfFromBirth`): on a family birth
    (the mint carries a `:merge-verdict`), record the birth claims in ONE
    dispatch through the claim path (CC-6), never a body write:
-     :capability          — the purpose (subject matter / material / output
-                            kind), drawn from the verdict's domain-reasoning.
-     :representative-use  — the birth signature.
+     :capability          — the reranker's `domain-description` of the task's
+                            family (subject matter, material, output kind),
+                            recorded as written. Absent or blank: NO
+                            capability claim, and the omission is logged; the
+                            coverage reasoning is never a substitute (it
+                            speaks about a candidate, not about this family).
+     :representative-use  — the task as instructed (the instruction text only).
    Inspection correction: no :guard claim. A guard assembles into the body's
    :avoid-when, which the domain penalty scores tasks against; a birth-shape
    note there is not an avoid-when condition. The birth shape lives in the
    concept's own description instead."
-  [context class-id domain-reasoning signature]
-  (let [claim-set-version (integrations/capability :ontology :get-claim-set-version)
-        capability-content
-        (str "Domain family born for a task whose subject matter, material "
-             "and output kind are: "
-             (or domain-reasoning "(no domain reasoning recorded at birth)"))
-        command {:command/name :ontology/record-claim-deltas
-                 :command/id (random-uuid)
-                 :command/timestamp (time/now)
-                 :granularity :tree-class
-                 :target-identifier class-id
-                 :deltas [{:operation :add
-                           :kind :capability
-                           :content capability-content
-                           :context-guard nil
-                           :recommendation nil
-                           :episodes []
-                           :from-legacy-corpus false
-                           :evidence-basis :classification-signature}
-                          {:operation :add
-                           :kind :representative-use
-                           :content signature
-                           :context-guard nil
-                           :recommendation nil
-                           :episodes []
-                           :from-legacy-corpus false
-                           :evidence-basis :classification-signature}]
-                 :evidence-event-count 0
-                 :claim-set-version
-                 (claim-set-version context :tree-class class-id)}]
-    (logic/run-or-defer-classification-effect!
-     context :convergence-capture command
-     #(cp/process-command (assoc context :command command)))))
+  [context class-id domain-description instruction]
+  (let [capability-content (logic/blank->nil domain-description)
+        use-content (logic/blank->nil instruction)
+        claim-set-version (integrations/capability :ontology :get-claim-set-version)
+        delta (fn [kind content]
+                {:operation :add
+                 :kind kind
+                 :content content
+                 :context-guard nil
+                 :recommendation nil
+                 :episodes []
+                 :from-legacy-corpus false
+                 :evidence-basis :classification-signature})
+        deltas (cond-> []
+                 capability-content (conj (delta :capability capability-content))
+                 use-content (conj (delta :representative-use use-content)))]
+    (when-not capability-content
+      (u/log ::birth-without-domain-description :class-id class-id))
+    (when (seq deltas)
+      (let [command {:command/name :living-description/record-claim-deltas
+                     :command/id (random-uuid)
+                     :command/timestamp (time/now)
+                     :granularity :tree-class
+                     :target-identifier class-id
+                     :deltas deltas
+                     :evidence-event-count 0
+                     :claim-set-version
+                     (claim-set-version context :tree-class class-id)}]
+        (logic/run-or-defer-classification-effect!
+         context :convergence-capture command
+         #(cp/process-command (assoc context :command command)))))))
 
 (defn maybe-auto-classify-and-set-context
   "C-2c-2: when the node is an :rlm repl-researcher with
-   :auto-classify? true and no :context already set, run the classifier
-   and inject the resulting :tree-id into the node's :context.
+   :auto-classify? true, run the classifier and store the result on the
+   node under the internal runtime key :orc.runtime/classification.
 
    Behavior:
-     - :context already set on node      → no-op, return node
      - :auto-classify? false or absent   → no-op, return node
      - else                              → call classify-task, dispatch
-                                            :ontology/assign-task-class
-                                            command, set :context
+                                            :classification/assign-task-class
+                                            command, set
+                                            :orc.runtime/classification
+
+   Before it reads anything, the tenant is cut over (the ontology's `:cut-over!`
+   capability), so the classifier reads the history an earlier ORC recorded even
+   when its outcome writes nothing. A cutover anomaly throws, as a classifier
+   exception does: the node is not classified.
 
    Context map must carry :sheet-id and :tick-id so the emitted event
    carries the provenance triple needed for downstream auditing.
 
-   Returns the (possibly :context-modified) node map. Side effect: when
-   the classifier runs, an :ontology/task-classified event lands in the
+   Returns the (possibly classified) node map. Side effect: when
+   the classifier runs, an :classification/task-classified event lands in the
    store via the dispatched command."
   [node context]
   (let [rlm-config (:rlm node)
         rlm-map? (map? rlm-config)
-        auto? (and rlm-map? (true? (:auto-classify? rlm-config)))
-        already-set? (some? (:context node))]
-    (if (or already-set? (not auto?))
+        auto? (and rlm-map? (true? (:auto-classify? rlm-config)))]
+    (if-not auto?
       node
       (let [threshold (or (:auto-classify-threshold rlm-config) 0.7)
             behavioral-threshold (or (:auto-classify-behavioral-threshold rlm-config)
@@ -5269,6 +5292,7 @@
             classify-behaviors (integrations/capability :ontology :classify-behaviors)
             build-sig (integrations/capability :ontology :build-task-signature)
             signature (build-sig node)
+            instruction (logic/blank->nil (:instruction node))
             classification-active? (or (:classification-active? context)
                                        (constantly true))
             ensure-classification-active!
@@ -5280,6 +5304,15 @@
                            :sheet-id (:sheet-id context)
                            :tick-id (:tick-id context)
                            :node-id (:id node)}))))
+            cut-over! (integrations/capability :ontology :cut-over!)
+            cut (cut-over! context)
+            _ (when (:cognitect.anomalies/category cut)
+                (throw
+                 (ex-info "Classification could not cut the tenant over before reading"
+                          {:cutover-anomaly cut
+                           :sheet-id (:sheet-id context)
+                           :tick-id (:tick-id context)
+                           :node-id (:id node)})))
             parent-summary (logic/maybe-lookup-parent-summary context (:sheet-id context))
             result (classify-task context
                      (cond-> {:task-signature signature
@@ -5299,14 +5332,17 @@
           (let [fallback-sources @(integrations/capability :ontology :rerank-fallback-sources)
                 fallback-of (fn [entries]
                               (some (comp fallback-sources :rerank-source) entries))
-                fallback-source (or (when (= :uncertain (:outcome result))
+                retrieval-failure (or (:retrieval-failure result)
+                                      (:retrieval-failure behavioral-result))
+                fallback-source (or (when retrieval-failure :retrieval-failure)
+                                    (when (= :uncertain (:outcome result))
                                       (fallback-of (:ranked-candidates result)))
                                     (when (= :uncertain (:outcome behavioral-result))
                                       (fallback-of (:behaviors behavioral-result)))
                                     :colbert-fallback)
                 deferral-command
                 (cond->
-                 {:command/name :ontology/record-task-classification-deferral
+                 {:command/name :classification/record-task-classification-deferral
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :source-sheet-id (:sheet-id context)
@@ -5314,9 +5350,17 @@
                   :source-node-id (:id node)
                   :fallback-source fallback-source
                   :ranked-candidates (vec (:ranked-candidates result))
-                  :reasoning (if (= :uncertain (:outcome result))
+                  :reasoning (cond
+                               retrieval-failure
+                               (format "Classification deferred: description search failed (signal %s): %s"
+                                       (name (:signal retrieval-failure))
+                                       (:message retrieval-failure))
+
+                               (= :uncertain (:outcome result))
                                (or (:reasoning result)
                                    "Structural classification deferred: reranker fell back (uncertain).")
+
+                               :else
                                "Behavioral classification deferred: reranker fell back (uncertain); structural assignment withheld.")}
                   (some? (:researcher-ownership-epoch context))
                   (assoc :researcher-ownership-epoch
@@ -5332,7 +5376,7 @@
                              (:outcome behavioral-result)
                              fallback-source)))
           (let [assignment-command
-                (cond-> {:command/name :ontology/assign-task-class
+                (cond-> {:command/name :classification/assign-task-class
                          :command/id (random-uuid)
                          :command/timestamp (time/now)
                          :source-sheet-id (:sheet-id context)
@@ -5369,13 +5413,15 @@
                   (some? (:domain-selection result))
                   (assoc :domain-selection (:domain-selection result))
                   (some? (:merge-verdict result))
-                  (assoc :merge-verdict (:merge-verdict result)))
+                  (assoc :merge-verdict (:merge-verdict result))
+                  (some? (:walk-down-stopped result))
+                  (assoc :walk-down-stopped (:walk-down-stopped result)))
                 domain-mint? (contains? #{:mint-domain-child :mint-sibling-domain-child}
                                         (:assigned-via result))
                 birth-family-mint? (and domain-mint? (some? (:merge-verdict result)))]
             (ensure-classification-active!)
             (when domain-mint?
-              (let [mint-command (cond-> {:command/name :ontology/mint-domain-child
+              (let [mint-command (cond-> {:command/name :classification/mint-domain-child
                                           :command/id (random-uuid)
                                           :command/timestamp (time/now)
                                           :parent-tree-id (:parent-tree-id result)
@@ -5389,8 +5435,8 @@
                                            (logic/domain-family-birth-description
                                             (:domain-label result)
                                             (:summary (logic/fetch-tree-body context (:parent-tree-id result)))
-                                            (get-in result [:domain-verdict :domain-reasoning])
-                                            signature)))]
+                                            (get-in result [:domain-verdict :domain-description])
+                                            instruction)))]
                 (logic/run-or-defer-classification-effect!
                  context :domain-child-mint mint-command
                  #(cp/process-command (assoc context :command mint-command)))
@@ -5404,12 +5450,12 @@
               (if (:merge-verdict result)
                 (do
                   (birth-description-claims! context (:assigned-tree-id result)
-                                             (get-in result [:domain-verdict :domain-reasoning])
-                                             signature)
+                                             (get-in result [:domain-verdict :domain-description])
+                                             instruction)
                   (println (format "[DEBUG RLM] node '%s' CV-A BIRTH-DESCRIPTION recorded (capability+representative-use) for :tree-class %s"
                                    (or (:name node) (str (:id node)))
                                    (:assigned-tree-id result))))
-                (capture-classification-signature! context (:assigned-tree-id result) signature))
+                (capture-classification-signature! context (:assigned-tree-id result) instruction))
               (ensure-classification-active!)
               (println (format "[DEBUG RLM] node '%s' CONVERGENCE-CAPTURE recorded signature claim for :tree-class %s"
                                (or (:name node) (str (:id node)))
@@ -5426,7 +5472,7 @@
             (when-let [deferral (:domain-deferral result)]
               (ensure-classification-active!)
               (let [domain-deferral-command
-                    (cond-> {:command/name :ontology/record-task-classification-deferral
+                    (cond-> {:command/name :classification/record-task-classification-deferral
                              :command/id (random-uuid)
                              :command/timestamp (time/now)
                              :source-sheet-id (:sheet-id context)
@@ -5449,12 +5495,12 @@
                                  (:reason deferral)))))
             (when (and (not domain-mint?) (:was-fresh-mint? result))
               (ensure-classification-active!)
-              (capture-classification-signature! context (:assigned-tree-id result) signature)
+              (capture-classification-signature! context (:assigned-tree-id result) instruction)
               (ensure-classification-active!)
               (println (format "[DEBUG RLM] node '%s' CONVERGENCE-CAPTURE recorded signature claim for :tree-class %s"
                                (or (:name node) (str (:id node)))
                                (:assigned-tree-id result))))))
-        (assoc node :context
+        (assoc node :orc.runtime/classification
                {:tree-id (:assigned-tree-id result)
                 :r05-classifier
                 {:structural
@@ -5540,10 +5586,11 @@
 
 (defn apply-r05-classifier-context
   "R-Inject: prepend R05's classifier output to the node's :instruction
-   when the wedge has stashed a :r05-classifier payload on :context.
+   when the wedge has stashed a :r05-classifier payload under the internal
+   runtime key :orc.runtime/classification.
 
-   When :r05-classifier is absent (node not auto-classified or :context
-   set manually), returns the node unchanged. Otherwise prepends a
+   When :r05-classifier is absent (node not auto-classified), returns the
+   node unchanged. Otherwise prepends a
    principle-shaped block — structural pattern + behavioral top-3 with
    reasoning + seed :summary guidance — so the model designing the tree
    in Phase 1 sees the corpus's actual examples.
@@ -5555,7 +5602,7 @@
    Pure transformation; the only effect is reading description bodies
    for behavioral seeds via ontology/get-description (3 reads max)."
   [node ctx]
-  (let [payload (get-in node [:context :r05-classifier])]
+  (let [payload (get-in node [:orc.runtime/classification :r05-classifier])]
     (if-not payload
       node
       (let [structural (:structural payload)
@@ -5564,6 +5611,7 @@
             claim-holdout (logic/claim-holdout-config ctx)
             arm (logic/assign-arm ctx holdout claim-holdout (:id node))
             suppress-claims? (= :claim-holdout arm)
+            offer-mint? (logic/mint-offered? ctx)
             rendering? (not= :holdout arm)
             node-type-guidance (when rendering?
                                  (logic/current-node-type-guidance ctx node))
@@ -5577,20 +5625,17 @@
                        "  - Proven STRENGTHS — traits observed to work, each with a worked-example DSL snippet you can adapt\n"
                        "  - Observed WEAKNESSES — failure modes others hit, with the recommended fix\n"
                        "  - Representative uses where this pattern has shipped\n\n"
-                       "You always have FOUR moves, and the references below are EVIDENCE for choosing — not a mandate:\n"
-                       "  - ADOPT — use a reference as-is when it is an EXACT fit.\n"
-                       "  - ADAPT — keep a reference's pattern, override the specifics, when it mostly fits.\n"
-                       (logic/format-specialize-bullet structural)
-                       "  - MINT — mint a fresh behavior (`:parent nil`) when the task is genuinely novel and no reference is a true parent.\n"
-                       "A match clearing threshold does NOT mean adopt/adapt is your only option — weigh each reference's strengths AND its `:avoid-when` against THIS task, then pick the right move. Your job is the RIGHT tree for THIS task; the corpus is evidence, not gospel.\n\n"
+                       (logic/format-move-menu structural offer-mint?)
                        (logic/format-structural-section ctx suppress-claims? structural)
                        "\n"
-                       (logic/format-behavioral-section ctx suppress-claims? behavioral)
+                       (logic/format-behavioral-section ctx suppress-claims? offer-mint? behavioral)
                        "\n"
                        (logic/format-node-type-guidance node-type-guidance)
                        "\n---\n"))
             result (if block
-                     (update node :instruction (fn [inst] (str block inst)))
+                     (-> node
+                         (assoc :authored-instruction (:instruction node))
+                         (update :instruction (fn [inst] (str block inst))))
                      node)
             candidates (logic/injected-candidates ctx suppress-claims? payload)]
         (record-injection! ctx
@@ -6206,8 +6251,7 @@
                   auto-classification-required?
                   (and (map? (:rlm base-node))
                        (true? (get-in base-node [:rlm :auto-classify?]))
-                       (nil? carried-classification-context)
-                       (nil? (:context base-node)))
+                       (nil? carried-classification-context))
                   classification-timeout-ms
                   (when (and checkpointed? auto-classification-required?)
                     (long
@@ -6260,7 +6304,7 @@
                       carried-classification-context
                       {:value
                        (-> base-node
-                           (assoc :context carried-classification-context)
+                           (assoc :orc.runtime/classification carried-classification-context)
                            (apply-r05-classifier-context wedge-ctx))}
 
                       (and checkpointed? auto-classification-required?)
@@ -6301,7 +6345,7 @@
                                              (cond-> command
                                                (= :classification-outcome kind)
                                                (assoc :classification-context
-                                                      (:context prepared-node))))))
+                                                      (:orc.runtime/classification prepared-node))))))
                                 commit-result
                                 (cp/process-command
                                  (assoc context :command
@@ -6452,7 +6496,7 @@
                                                              (map? (:rlm base-node))
                                                              (true? (get-in base-node
                                                                             [:rlm :auto-classify?])))
-                                                    (:context node))
+                                                    (:orc.runtime/classification node))
                                                   :researcher-effect-claims
                                                   durable-effect-claims
                                                   :claim-researcher-effect!
@@ -7740,10 +7784,12 @@
                   (->event
                    {:type :sheet/node-execution-started
                     :tags (node-execution-tags context sheet-id tick-id child-id)
-                    :body {:sheet-id sheet-id :tick-id tick-id :node-id child-id
-                           :inputs {item-key next-item
-                                    ::map-each-index (:next-index act)
-                                    ::map-each-parent map-each-parent-id}}})]})
+                    :body (commands/stamp
+                           context child
+                           {:sheet-id sheet-id :tick-id tick-id :node-id child-id
+                            :inputs {item-key next-item
+                                     ::map-each-index (:next-index act)
+                                     ::map-each-parent map-each-parent-id}})})]})
 
               {:result/events
                [(->event

@@ -1,0 +1,69 @@
+{:golden :harvest/ancestor-walk,
+ :seam ai.obney.orc.ontology.core.queries/nearest-abstract-behavior,
+ :why
+ "The ancestor walk: from the class's classified behaviour, skos:broader UP to the top abstract behaviour (230 -> 220 -> 210). A class never behaviourally classified has no anchor (nil: harvest is skipped, never an orphan); a class classified on a root behaviour anchors on it.",
+ :inputs
+ {:vocabulary
+  ["recipe"
+   "scale"
+   "batch"
+   "bake"
+   "cookie"
+   "bread"
+   "marathon"
+   "running"
+   "mileage"
+   "week"
+   "race"
+   "chess"
+   "opening"
+   "study"
+   "document"
+   "extract"
+   "date"
+   "summary"
+   "meal"
+   "keto"
+   "plan"
+   "carb"
+   "shopping"
+   "training"],
+  :seed
+  [{:op :record-behavioral-seed,
+    :behavior-id #uuid "00000000-0000-4000-8000-000000000210",
+    :composes-into [],
+    :summary "Abstract root behaviour."}
+   {:op :record-behavioral-seed,
+    :behavior-id #uuid "00000000-0000-4000-8000-000000000220",
+    :parent-behavior #uuid "00000000-0000-4000-8000-000000000210",
+    :composes-into [],
+    :summary "Middle behaviour."}
+   {:op :record-behavioral-seed,
+    :behavior-id #uuid "00000000-0000-4000-8000-000000000230",
+    :parent-behavior #uuid "00000000-0000-4000-8000-000000000220",
+    :composes-into [],
+    :summary "Leaf behaviour."}
+   {:op :assign-task-class,
+    :n 1,
+    :assigned-tree-id #uuid "00000000-0000-4000-8000-000000000100",
+    :behavioral-subtrees
+    [{:behavior-id #uuid "00000000-0000-4000-8000-000000000230",
+      :confidence 0.9,
+      :reasoning "leaf fit"}]}
+   {:op :assign-task-class,
+    :n 2,
+    :assigned-tree-id #uuid "00000000-0000-4000-8000-000000000102",
+    :behavioral-subtrees
+    [{:behavior-id #uuid "00000000-0000-4000-8000-000000000210",
+      :confidence 0.9,
+      :reasoning "root fit"}]}],
+  :class-ids
+  [#uuid "00000000-0000-4000-8000-000000000100"
+   #uuid "00000000-0000-4000-8000-000000000101"
+   #uuid "00000000-0000-4000-8000-000000000102"]},
+ :output
+ {:result
+  {#uuid "00000000-0000-4000-8000-000000000100" "00000000-0000-4000-8000-000000000210",
+   #uuid "00000000-0000-4000-8000-000000000101" nil,
+   #uuid "00000000-0000-4000-8000-000000000102" #uuid "00000000-0000-4000-8000-000000000210"},
+  :calls {:colbert [], :reranker [], :merge-judge []}}}

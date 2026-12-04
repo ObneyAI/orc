@@ -23,11 +23,6 @@
    :completion-tokens-details {:reasoning-tokens 3} :is-byok false
    :provider-extension {:reported nil}})
 
-(def body
-  {:capabilities ["Preserve verified evidence"] :strengths [] :weaknesses []
-   :representative-uses ["Evidence review"] :avoid-when []
-   :summary "Preserve verified evidence" :version 1 :consolidated-from-event-count 1})
-
 (defn command! [ctx command]
   (cp/process-command
    (assoc ctx :command-registry (cp/global-command-registry)
@@ -36,23 +31,6 @@
 
 (defn events [ctx type]
   (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx) :types #{type}})))
-
-(deftest descriptions-preserve-provider-usage-and-reject-invalid-token-counts
-  (doseq [[command-name event-type granularity target]
-          [[:ontology/record-node-type-description :ontology/node-type-description-updated :node-type :llm]
-           [:ontology/record-node-instance-description :ontology/node-instance-description-updated :node-instance [(random-uuid) (random-uuid)]]
-           [:ontology/record-tree-description :ontology/tree-description-updated :tree-fingerprint "usage-contract-tree"]]]
-    (testing (str command-name)
-      (h/with-test-context [ctx]
-        (let [provenance {:trace-id (random-uuid) :model "fixture-model" :usage rich-usage}
-              command {:command/name command-name :target-id target :body body :model-provenance provenance}
-              result (command! ctx command)]
-          (is (= 1 (count (:command-result/events result))) (pr-str result))
-          (is (= provenance (:model-provenance (first (events ctx event-type)))))
-          (is (= body (ontology/get-description ctx granularity target)))
-          (let [invalid (command! ctx (assoc-in command [:model-provenance :usage :prompt-tokens] "eleven"))]
-            (is (not (seq (:command-result/events invalid))) (pr-str invalid))
-            (is (= 1 (count (events ctx event-type))))))))))
 
 (deftest claim-deltas-preserve-provider-usage-and-reject-invalid-token-counts
   (h/with-test-context [ctx]
@@ -63,7 +41,7 @@
                                :judge-name "verified-work" :judge-config {} :score 0.8
                                :feedback "The execution preserved the verified evidence and its supporting source."
                                :dimensions []})
-          command {:command/name :ontology/record-claim-deltas
+          command {:command/name :living-description/record-claim-deltas
                    :granularity :tree-class :target-identifier target :claim-set-version 0
                    :model-provenance provenance
                    :deltas [{:operation :add :kind :strength :content "Preserve verified evidence"
@@ -71,20 +49,18 @@
           result (command! ctx command)]
       (is (seq (:command-result/events judge)) (pr-str judge))
       (is (seq (:command-result/events result)) (pr-str result))
-      (is (= provenance (:model-provenance (first (events ctx :ontology/claim-deltas-recorded)))))
+      (is (= provenance (:model-provenance (first (events ctx :living-description/claim-deltas-recorded)))))
       (is (= ["Preserve verified evidence"] (mapv :content (ontology/get-claims ctx :tree-class target))))
       (let [invalid (command! ctx (-> command
                                      (assoc :claim-set-version 1)
                                      (assoc-in [:model-provenance :usage :completion-tokens] 1.5)))]
         (is (not (seq (:command-result/events invalid))) (pr-str invalid))
-        (is (= 1 (count (events ctx :ontology/claim-deltas-recorded))))))))
+        (is (= 1 (count (events ctx :living-description/claim-deltas-recorded))))))))
 
 (deftest successful-reflection-with-cost-produces-a-projected-successor
-  (let [fields [:capabilities :strengths :weaknesses :representative-uses :avoid-when :summary]
-        response (str/join "\n" (map #(str "[[ ## " (name %) " ## ]]\n"
-                                                       (if (string? (get body %))
-                                                         (get body %)
-                                                         (json/generate-string (get body %)))) fields))]
+  (let [response (str "[[ ## operations ## ]]\n"
+                      (json/generate-string [{:operation "add" :kind "capability"
+                                              :content "Preserve verified evidence"}]))]
     (router/register! :provenance-usage-fixture
                       {:provider :openrouter :model "fixture-model" :output-mode :marker :config {}})
     (with-redefs [router/completion
@@ -94,16 +70,25 @@
       (workflow-h/with-async-test-context
         [ctx {:context {:llm-provider :provenance-usage-fixture
                         :ontology-consolidator-model "fixture-model"}}]
-        (let [seed (command! ctx {:command/name :ontology/record-node-type-description
-                                 :target-id :llm :body body})]
-          (is (seq (:command-result/events seed)) (pr-str seed)))
-        (processors/consolidate! ctx :node-type :llm)
-        (let [history (ontology/get-description-history ctx :node-type :llm)
-              successor (last (events ctx :ontology/node-type-description-updated))
-              completion (first (events ctx :sheet/node-execution-completed))]
+        (let [sheet-id (random-uuid) tick-id (random-uuid)
+              observed (command! ctx {:command/name :sheet/complete-node-execution
+                                      :sheet-id sheet-id :tick-id tick-id :node-id (random-uuid)
+                                      :node-type :code :status :success :writes {} :duration-ms 100})
+              judged (command! ctx {:command/name :evaluation/record-judge-score
+                                    :sheet-id sheet-id :node-id (random-uuid) :tick-id tick-id
+                                    :judge-name "verified-work" :judge-config {} :score 0.8
+                                    :feedback "The execution preserved the verified evidence and its supporting source."
+                                    :dimensions []})]
+          (is (seq (:command-result/events observed)) (pr-str observed))
+          (is (seq (:command-result/events judged)) (pr-str judged)))
+        (processors/consolidate! ctx :node-type :code)
+        (let [history (ontology/get-description-history ctx :node-type :code)
+              successor (last (events ctx :living-description/claim-deltas-recorded))
+              completion (last (events ctx :sheet/node-execution-completed))]
           (is (= :success (:status completion)) (pr-str completion))
-          (is (= 2 (count history)))
-          (is (= 2 (:version (ontology/get-description ctx :node-type :llm))))
+          (is (= 1 (count history)))
+          (is (= 1 (:version (ontology/get-description ctx :node-type :code))))
+          (is (= ["Preserve verified evidence"] (mapv :content (ontology/get-claims ctx :node-type :code))))
           (is (= (:usage completion) (get-in successor [:model-provenance :usage])))
           (is (= (select-keys rich-usage [:prompt-tokens :completion-tokens :total-tokens :cost])
                  (:usage completion)))
@@ -112,14 +97,4 @@
                          [:outcome :provider-observations :usage])))
           (is (= "fixture-model" (get-in successor [:model-provenance :model])))
           (is (= (:tick-id completion) (get-in successor [:model-provenance :trace-id])))
-          (is (empty? (events ctx :ontology/description-consolidation-failed))))))))
-
-(deftest absent-and-explicit-null-cost-remain-distinguishable
-  (doseq [usage [{:total-tokens 2} {:total-tokens 2 :cost nil :cost-details nil}]]
-    (h/with-test-context [ctx]
-      (let [provenance {:trace-id (random-uuid) :model "fixture-model" :usage usage}
-            result (command! ctx {:command/name :ontology/record-node-type-description
-                                  :target-id :llm :body body :model-provenance provenance})]
-        (is (seq (:command-result/events result)) (pr-str result))
-        (is (= usage (get-in (first (events ctx :ontology/node-type-description-updated))
-                            [:model-provenance :usage])))))))
+          (is (empty? (events ctx :living-description/consolidation-failed))))))))

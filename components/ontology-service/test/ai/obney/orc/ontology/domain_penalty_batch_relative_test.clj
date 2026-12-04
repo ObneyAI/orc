@@ -14,8 +14,8 @@
    contrast survives the floor.
 
    Deterministic — stubbed rerank-fn via the injected 4-arity seams, no DJL,
-   no bridge. The REAL-model evidence table lives in the colbert component's
-   batch_relative_evidence_test (needs the local encoder fixture)."
+   no bridge. The real-encoder separability evidence lives in
+   domain_penalty_real_encoder_test."
   (:require [ai.obney.orc.ontology.core.logic :as logic]
             [clojure.test :refer [deftest testing is]]))
 

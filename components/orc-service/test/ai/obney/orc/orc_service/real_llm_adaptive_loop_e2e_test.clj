@@ -7,8 +7,8 @@
             [clojure.test :refer [deftest is testing]]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.colbert.interface]
             [ai.obney.orc.evaluation.core.commands]
+            [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.orc.evaluation.core.judge-runtime]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.ontology.core.todo-processors]
@@ -26,6 +26,12 @@
    (assoc ctx :command (merge {:command/id (random-uuid)
                                :command/timestamp (time/now)}
                               command))))
+
+(defn- events-named
+  "Durable events whose type is the current name or any legacy alias of `event-type`."
+  [ctx event-type]
+  (let [types (sheet/name-types event-type)]
+    (filterv #(contains? types (:event/type %)) (live/events ctx))))
 
 (defn- trace-events [ctx trace-id event-type]
   (filterv #(and (= event-type (:event/type %))
@@ -101,8 +107,8 @@
                         :model live/openrouter-model
                         :ontology-consolidator-model live/openrouter-model
                         :injection-capture-rendered-block? true}}]
-        (command! ctx {:command/name :ontology/record-node-type-description
-                       :target-id :repl-researcher :body baseline-body})
+        (ontology/record-seed! ctx :node-type
+                               {:target-id :repl-researcher :body baseline-body})
         (command! ctx {:command/name :ontology/set-consolidation-threshold
                        :target-type :node-type :threshold 100})
         (command! ctx {:command/name :ontology/set-living-description-enabled
@@ -126,7 +132,7 @@
                                     (live/events ctx))]
           (is (= :success (:status first-result)) (pr-str first-result))
           (is (seq (live/assert-live-provenance! ctx first-trace)))
-          (is (ontology/get-living-description-enabled? ctx)
+          (is (evaluation/get-learning-judges-enabled? ctx)
               "the evaluator runtime gate is durably enabled")
           (is host-completion "the host completion event is durable")
           (is (some #(= first-trace (:execution-id %))
@@ -160,9 +166,11 @@
                 successor (last history)
                 successor-body (:body successor)
                 successor-event (last (filter #(and
-                                                (= :ontology/node-type-description-updated
-                                                   (:event/type %))
-                                                (= :repl-researcher (:target-id %)))
+                                                (contains? (sheet/name-types :living-description/claim-deltas-recorded)
+                                                           (:event/type %))
+                                                (= :node-type (:granularity %))
+                                                (= :repl-researcher (:target-identifier %))
+                                                (:request-id %))
                                               (live/events ctx)))
                 second-result (sheet/execute ctx sheet-id
                                              {:question "Explain evidence retention again."}
@@ -186,8 +194,10 @@
                 "projected learning is backed by the first durable evaluation")
             (is (str/includes? (:rendered-block injected) (:summary successor-body))
                 "the matching execution receives the exact current body")
+            (is (some? successor-event)
+                "a node type learns through a consolidation's claim decision")
             (is (str/includes? (:rendered-block injected)
-                               (str (:target-id successor-event)))
+                               (str (:target-identifier successor-event)))
                 "the injected payload retains the guidance identity")
             (is (or (nil? control-injected)
                     (and (not (str/includes? (:rendered-block control-injected)
@@ -216,6 +226,8 @@
         [ctx {:context {:llm-provider :openrouter
                         :model live/openrouter-strong-model
                         :injection-capture-rendered-block? true}}]
+        (command! ctx {:command/name :evaluation/set-learning-judges-enabled
+                       :enabled? true})
         (let [signature (str mint-sentinel " independently verified claims")
               before (ontology/classify-behaviors
                       ctx {:task-signature signature :threshold 0.75 :top-n 5
@@ -234,10 +246,10 @@
                     ctx trace-id live/openrouter-strong-model)))
           (is (h/settle-until!
                #(some (fn [e] (= mint-name (:name e)))
-                      (live/events ctx :ontology/behavioral-subtree-minted))
+                      (events-named ctx :classification/behavioral-subtree-minted))
                :timeout-ms 30000))
           (let [audits (filterv #(= mint-name (:name %))
-                                (live/events ctx :ontology/behavioral-subtree-minted))
+                                (events-named ctx :classification/behavioral-subtree-minted))
                 audit (first audits)
                 behavior-id (:target-id audit)]
             (is (seq audits) "the real model must invoke the mint affordance")
@@ -249,17 +261,17 @@
                 "every mint invocation retains its originating workflow")
             (is (not-any? #(= behavior-id (:behavior-id %)) (:behaviors before))
                 "pre-mint classification cannot retrieve the future identity")
-            (is (h/settle-until!
-                 #(and (:index-built? (ontology/get-reindex-state ctx))
-                       (zero? (:events-since-last-rebuild
-                               (ontology/get-reindex-state ctx))))
-                 :timeout-ms 180000)
-                "mint-triggered index rebuild must activate")
-            (let [index-events (live/events ctx :colbert/index-created)
-                  indexed? (some (fn [event]
-                                   (some #(= behavior-id (:target-id %))
-                                         (:document-metadatas event)))
-                                 index-events)
+            (let [search! #(ontology/search-descriptions
+                            ctx {:query signature
+                                 :granularity :behavioral-subtree
+                                 :k 10
+                                 :model live/openrouter-strong-model})
+                  indexed? (h/settle-until!
+                            #(some (fn [c] (= (str behavior-id)
+                                              (str (-> c :document-metadata :target-id))))
+                                   (search!))
+                            :timeout-ms 60000)
+                  retrieved (search!)
                   classified (ontology/classify-behaviors
                               ctx {:task-signature signature :threshold 0.6 :top-n 5
                                    :model live/openrouter-strong-model})
@@ -279,9 +291,22 @@
                                              (:trace-id later-result))
                   description (ontology/get-description
                                ctx :tree-fingerprint behavior-id)]
-              (is indexed? "the active index source corpus names the minted identity")
-              (is match (pr-str classified))
-              (is (>= (:confidence match) 0.6))
+              (is indexed? "the minted behavior must become retrievable within 60s")
+              (is (and (some? behavior-id)
+                       (= (str behavior-id)
+                          (str (-> retrieved first :document-metadata :target-id))))
+                  (str "retrieval must rank the minted behavior first among behavioral candidates; got "
+                       (pr-str (mapv #(-> % :document-metadata :target-id str) retrieved))))
+              (is (false? (:rerank-fallback? classified))
+                  (str "the reranker fell back, so this run cannot prove a reranker-backed match "
+                       "(classification is :uncertain under a fallback by design): "
+                       (pr-str classified)))
+              (when (false? (:rerank-fallback? classified))
+                (is match (pr-str classified))
+                (is (= :matched (:outcome classified)) (pr-str classified))
+                (is (>= (:confidence match) 0.6))
+                (is (= :reranker (:rerank-source match))
+                    (str "the match must come from the reranker: " (pr-str match))))
               (is (= mint-sentinel (first (str/split (:summary description) #" "))))
               (is (= :success (:status later-result)) (pr-str later-result))
               (is (str/includes? (:rendered-block injected) mint-sentinel))

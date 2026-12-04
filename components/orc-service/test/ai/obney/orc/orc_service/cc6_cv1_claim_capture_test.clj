@@ -26,7 +26,6 @@
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.core.commands]
-            [ai.obney.orc.ontology.core.read-models :as ontology-rm]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-v3.interface.schemas]
@@ -40,7 +39,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cc6-cv1-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     {:event-store event-store
      :cache cache
      :tenant-id (random-uuid)
@@ -77,7 +76,7 @@
   [ctx class-id]
   (->> (es/read (:event-store ctx)
                 {:tenant-id (:tenant-id ctx)
-                 :types #{:ontology/tree-description-updated}})
+                 :types #{:living-description/tree-description-updated}})
        (into [])
        (filterv #(and (= :tree-class (:target-type %))
                       (= class-id (:target-id %))))))
@@ -98,12 +97,14 @@
 
 (deftest fresh-mint-capture-lands-as-a-claim-not-a-body
   (testing "the wedge's convergence capture records a :representative-use claim
-            carrying the task signature; NO whole-body tree-class write happens;
+            carrying the task as instructed (the instruction text, without the
+            signature's scaffolding lines); NO whole-body tree-class write happens;
             and the assembled description still carries the signature so the
             next identical signature can retrieve it"
     (with-test-ctx [ctx]
       (let [class-id (random-uuid)
             n (node)
+            instruction (:instruction n)
             signature (ontology-logic/build-task-signature n)]
         (with-redefs [ontology/classify-task (fn [_ _] (fresh-mint-result class-id))
                       ontology/classify-behaviors (fn [_ _] no-behaviors)]
@@ -112,8 +113,10 @@
               c (first cs)]
           (is (= 1 (count cs))
               "exactly one claim was captured for the freshly-minted class")
-          (is (= signature (:content c))
-              "and its content is the task signature the classifier keyed on")
+          (is (= instruction (:content c))
+              "and its content is the instruction the classifier keyed on")
+          (is (not= signature (:content c))
+              "not the signature, whose READS:/WRITES: lines are scaffolding")
           (is (= :representative-use (:kind c))
               "captured as a representative use — what this class was minted FOR")
           (is (false? (:legacy-provenance c))
@@ -124,24 +127,10 @@
         (let [body (ontology/get-description ctx :tree-class class-id)]
           (is (some? body)
               "the class still has a description (assembled from its claim)")
-          (is (clojure.string/includes? (:summary body) signature)
-              "and the signature is in :summary — the field ColBERT indexes, so
+          (is (clojure.string/includes? (:summary body) instruction)
+              "and the instruction is in :summary — the field ColBERT indexes, so
                convergence still works"))))))
 
-
-(deftest a-claim-write-drives-the-reindex-trigger
-  (testing "a claim-delta write moves the reindex counter, so an assembled body
-            reaches the ColBERT corpus exactly as a recorded body did"
-    (with-test-ctx [ctx]
-      (let [class-id (random-uuid)
-            rm #'ontology-rm/get-reindex-state]
-        (is (zero? (:events-since-last-rebuild (rm ctx)))
-            "control: the counter starts at zero")
-        (with-redefs [ontology/classify-task (fn [_ _] (fresh-mint-result class-id))
-                      ontology/classify-behaviors (fn [_ _] no-behaviors)]
-          (tp/maybe-auto-classify-and-set-context (node) ctx))
-        (is (pos? (:events-since-last-rebuild (rm ctx)))
-            "the capture registered as index-relevant work")))))
 
 (deftest a-match-captures-nothing
   (testing "THRASH CONTROL — a MATCH (:was-fresh-mint? false) records no claim

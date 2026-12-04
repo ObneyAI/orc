@@ -10,17 +10,17 @@
    3. Dispatch :sheet/complete-node-execution with a realistic tree —
       Gap-1 processor fires all 5 judges, producing real
       :judge/score-emitted events.
-   4. Synthesize a :ontology/assign-task-class command for the same
+   4. Synthesize a :classification/assign-task-class command for the same
       (sheet, tick) so the events join under a known tree-class-id.
-   5. Dispatch :ontology/request-consolidation on the tree-class.
+   5. Dispatch :living-description/request-consolidation on the tree-class.
    6. Wait for the consolidator's LLM to run + emit
-      :ontology/tree-description-updated.
+      :living-description/tree-description-updated.
    7. Verify the updated description body is well-shaped AND that the
       consolidator's LLM input carried the judge signal — by capturing
       the input pre-LLM via an instrumented wrapper.
 
    Success criteria:
-   - The :ontology/tree-description-updated event lands with a non-empty
+   - The :living-description/tree-description-updated event lands with a non-empty
      :strengths/:weaknesses body (LLM produced principle-shaped output).
    - The captured LLM input included :judge-scores per observation AND
      :judge-averages in aggregate-metrics.
@@ -57,7 +57,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/gap3-live-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "g3"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "g3" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -115,7 +115,7 @@
         (println "  → setting consolidation threshold to 1 for :tree-class")
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/set-consolidation-threshold
+                 {:command/name :living-description/set-consolidation-threshold
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :target-type :tree-class
@@ -191,7 +191,7 @@
           (let [start (System/currentTimeMillis)]
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/assign-task-class
+                     {:command/name :classification/assign-task-class
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :source-sheet-id sheet-id
@@ -204,7 +204,7 @@
                       :was-fresh-mint? false}))
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/request-consolidation
+                     {:command/name :living-description/request-consolidation
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :target-type :tree-class
@@ -212,7 +212,7 @@
                       :on-demand? true}))
             (loop [waited 0]
               (let [updates (into [] (es/read (:event-store ctx)
-                                               {:types #{:ontology/tree-description-updated}
+                                               {:types (orc/name-types :living-description/tree-description-updated)
                                                 :tenant-id (:tenant-id ctx)}))
                     relevant (filter #(and (= :tree-class (:target-type %))
                                             (= tree-class-id (:target-id %)))

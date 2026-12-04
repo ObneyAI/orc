@@ -12,7 +12,7 @@
 
    THE TERMINAL, IDENTIFIED (forensic, not guessed). Measured over the
    durable Postgres store (tenant a89f9f58…, 43
-   :ontology/description-consolidation-failed events, 12 with no :error):
+   :living-description/consolidation-failed events, 12 with no :error):
 
      * every one of the 12 error-less events is the LAST event before a gap
        that ends in :ontology/living-description-enabled-set — the harness's
@@ -74,7 +74,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/sio4-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store :cache cache :tenant-id (random-uuid)
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
@@ -100,7 +100,7 @@
 
 (defn- failure-events [ctx]
   (into [] (es/read (:event-store ctx)
-                    {:types #{:ontology/description-consolidation-failed}
+                    {:types #{:living-description/consolidation-failed}
                      :tenant-id (:tenant-id ctx)})))
 
 (def ^:private store-derived-terminals

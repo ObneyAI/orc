@@ -15,6 +15,7 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.interface.schemas]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.time.interface :as time]
             [cognitect.anomalies :as anom]
@@ -2580,9 +2581,21 @@
                             (h/read-all-events ctx))))
                 "releasing the old parent cannot create a second child")))))))
 
+(defn- learning-on!
+  "A researcher is offered minting only while the tenant's learning setting is on, so a
+   test of the mint turns it on with the real command."
+  [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true}))
+  ctx)
+
 (deftest checkpointed-behavior-mint-is-claimed-before-ontology-command
   (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
-    (let [mint-body {:capabilities ["retain evidence"]
+    (let [_ (learning-on! ctx)
+          mint-body {:capabilities ["retain evidence"]
                      :strengths []
                      :weaknesses []
                      :representative-uses ["durable research"]
@@ -2622,7 +2635,7 @@
                                          (= :behavior-mint (:kind %))
                                          (= tick-id (:tick-id %)))
                                    events))
-              mint-events (filterv #(and (= :ontology/behavioral-subtree-minted
+              mint-events (filterv #(and (= :classification/behavioral-subtree-minted
                                               (:event/type %))
                                            (= "rr7-durable-mint" (:name %)))
                                     events)
@@ -2670,7 +2683,7 @@
                        :consolidated-from-event-count 0}
             mint-command
             (fn [attempt-id]
-              (command :ontology/mint-behavioral-subtree
+              (command :classification/mint-behavioral-subtree
                        {:name "rr7-idempotent-mint"
                         :body mint-body
                         :provenance :agent-minted
@@ -2694,18 +2707,22 @@
                                    (= logical-id
                                       (:logical-action-identity %)))
                              events)
-              mints (filter #(and (= :ontology/behavioral-subtree-minted
+              mints (filter #(and (= :classification/behavioral-subtree-minted
                                       (:event/type %))
                                   (= logical-id
                                      (:logical-action-identity %)))
                             events)
               target-id (:target-id (first mints))
               descriptions
-              (filter #(and (= :ontology/tree-description-updated
+              (filter #(and (= :living-description/claim-deltas-recorded
                                 (:event/type %))
-                            (= target-id (:target-id %)))
+                            (= target-id (:target-identifier %)))
                       events)]
-          (is (= ::anom/conflict (::anom/category retry)) (pr-str retry))
+          (is (nil? (::anom/category retry)) (pr-str retry))
+          (is (empty? (:command-result/events retry))
+              "the retry of a behavior that exists records nothing")
+          (is (= target-id (get-in retry [:command-result/data :target-id]))
+              "…and still names the one target")
           (is (= [attempt-1 attempt-2]
                  (mapv :attempt-identity claims))
               "both physical attempts remain in the durable claim history")
@@ -2717,7 +2734,8 @@
 (deftest det-e2e-272-behavior-mint-owner-recovers-an-indeterminate-retry
   (testing "the recovered mint attempt returns the one target its owner already created"
     (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
-      (let [provider-calls (atom 0)
+      (let [_ (learning-on! ctx)
+            provider-calls (atom 0)
             old-mint-attempt-id (atom nil)
             old-mint-result-observed (promise)
             release-old-completion (promise)
@@ -2807,15 +2825,15 @@
                 tick-id (:trace-id result)
                 events-before-release (h/read-all-events ctx)
                 mints
-                (filterv #(and (= :ontology/behavioral-subtree-minted
+                (filterv #(and (= :classification/behavioral-subtree-minted
                                    (:event/type %))
                                (= "rr10-recovered-mint" (:name %)))
                          events-before-release)
                 target-id (:target-id (first mints))
                 descriptions
-                (filterv #(and (= :ontology/tree-description-updated
+                (filterv #(and (= :living-description/claim-deltas-recorded
                                    (:event/type %))
-                               (= target-id (:target-id %)))
+                               (= target-id (:target-identifier %)))
                          events-before-release)
                 mint-claims
                 (filterv #(= :behavior-mint (:kind %))

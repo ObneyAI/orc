@@ -1,45 +1,22 @@
 -- allium: 3
 -- ontology.allium
 --
--- ORC's event-sourced semantic memory: static and learned concepts, Living
--- Descriptions, hybrid retrieval, and batch or incremental ontology building.
+-- ORC owns learning and classification. Graph entities, lifecycle, schema,
+-- traversal, search and indexes belong to the standalone ontology library.
+-- ORC stores its learning knowledge in one learning ontology per tenant
+-- through the library's public interface (ADR 0009); its own event names are
+-- grouped by mechanism, and the library owns the ontology namespace (ADR 0010).
+
+use "../target/ontology-spec/ontology.allium" as graph
 
 external entity OntologyConsumer {}
 external entity EvaluationTrace { tree_id: String }
-
-value ConceptDefinition {
-    uri: String
-    label: String
-    description: String
-    scope: ConceptScope
-    broader_uris: List<String>
-    indicators: List<String>
-    provenance: ConceptProvenance
-}
-
-value ConceptProvenance {
-    kind: ConceptOriginKind
-    source_reference: String?
-    created_by: String?
-    trace_identifier: String?
-}
-
-value ConceptChanges {
-    label: String?
-    description: String?
-    broader_uris: List<String>?
-    indicators: List<String>?
-}
-
-value RelationshipMetadata {
-    source_reference: String?
-    trace_identifier: String?
-}
 
 value ModelProvenance {
     trace_identifier: String
     provider: String?
     model: String?
+    requested_model: String?
     resolved_models: List<String>?
     usage: Any?
     call_evidence: Any?
@@ -105,35 +82,6 @@ value SearchResult {
     domain_reasoning: String?
 }
 
-value BuildConfiguration {
-    base_uri: String
-    similarity_threshold: Decimal
-    emit_same_as: Boolean
-    include_metadata: Boolean
-}
-
-value SourceSpecification {
-    source_uri: String?
-    source_type: SourceType
-    content: String?
-    namespace: String?
-    metadata: Any
-}
-
-value ResolutionSummary {
-    exact_matches: Integer
-    semantic_matches: Integer
-    unmatched: Integer
-}
-
-contract TextEmbedding {
-    embed: (text: String) -> List<Decimal>
-    embed_batch: (texts: List<String>) -> List<List<Decimal>>
-
-    @invariant ComparableDimensions
-        -- Embeddings compared in one search use the same configured model.
-}
-
 contract SemanticReranking {
     rerank: (intent: String, candidates: List<SearchResult>) -> List<SearchResult>
 
@@ -153,7 +101,7 @@ contract SemanticReranking {
 -- rejected outright (1,571,414 tokens vs a 1,048,576 limit), 0/3 after four
 -- retries each, leaving NO event — indistinguishable from health.
 contract ClaimConsolidation {
-    consolidate: (target_type: String, target_identifier: String) -> Boolean
+    consolidate: (target_type: String, target_identifier: Any) -> Boolean
 
     @invariant FailureIsVisible
         -- A reflection call that fails — provider rejection, timeout,
@@ -186,7 +134,18 @@ contract ClaimConsolidation {
         -- The hourly consolidation budget counts failed attempts alongside
         -- successes; a target whose every attempt dies must not retry
         -- unthrottled, and the budget read cannot report a dying target as
-        -- idle.
+        -- idle. Only attempts at requested consolidations count: a claim
+        -- decision counts when it answers a consolidation request, and a
+        -- mechanical claim write (an emitted pattern's outcome, a
+        -- classification signature, a campaign verdict) spends nothing.
+
+    @invariant SkippedRequestKeepsItsCount
+        -- A request clears its target's count of relevant events. When the
+        -- budget gate skips it, or it is skipped because learning is off or the
+        -- tenant's history is not cut over, the count it cleared is given
+        -- back, so the target asks again on its next relevant event rather than
+        -- after a whole new threshold. A consolidation that runs leaves the
+        -- count cleared.
 
     @invariant BoundedReflectionEvidence
         -- The reflection's evidence window is selected newest-first within a
@@ -217,6 +176,9 @@ contract ClaimConsolidation {
         -- and for every node that failed, the rest of the run kept as facts;
         -- then whole chosen runs are left out, lowest priority first. A value
         -- is never cut short, and every narrowing and exclusion is recorded.
+        -- A chosen run whose recorded values cannot be sent to the model as
+        -- they are is left out whole and recorded, by the same rule the model
+        -- call applies.
 
     @invariant WhatCountsTowardConsolidation
         -- Nothing counts toward consolidation unless the tenant's learning
@@ -230,7 +192,8 @@ contract ClaimConsolidation {
         -- it, and a consolidation's own reflection never count. An on-demand
         -- request is an explicit ask: it consolidates any node, with or
         -- without judges, whether or not the learning setting is on, and is
-        -- not held back by the threshold.
+        -- not held back by the threshold. Tree-class occurrences count toward
+        -- harvest whatever the learning setting.
 
     @invariant TreeSummariesAreSwitchedOnPerWorkflow
         -- A workflow is consolidated into a tree summary automatically only
@@ -279,9 +242,12 @@ contract ClaimConsolidation {
         -- A consolidation request terminates in exactly one durable outcome
         -- event -- deltas recorded, ClaimSetUnchanged's exclusion shape, a
         -- failure record, or a SKIP answer carrying its reason
-        -- (budget_exhausted | no_operations_proposed | learning_off, the last
-        -- for an automatic request handled while the learning setting is
-        -- off). A request with NO
+        -- (budget_exhausted | no_operations_proposed | history_not_cut_over:
+        -- the tenant's earlier history could not be replayed before the
+        -- consolidation read, so it did not run | learning_off: an automatic
+        -- request handled while the learning setting is off). A setting refused
+        -- before any call and the learning-off skip are decided before the
+        -- history is replayed. A request with NO
         -- outcome is a defect, not an ambiguity: the 2026-08-18 request that
         -- vanished under a mid-flight JVM death was indistinguishable from
         -- health, which is the exact blindness FailureIsVisible forbids.
@@ -369,7 +335,27 @@ contract TaskClassification {
         -- assignment on both. On the domain axis (fallback source
         -- domain_coverage) a deferral means the verdict could not be resolved
         -- — the structural assignment STANDS and the deferral rides beside it
-        -- for the same occurrence. "Uncertain" and "nothing happened" are
+        -- for the same occurrence. When description search itself fails,
+        -- because its retrieval signal fails, the classification defers on the
+        -- fitness axes with the retrieval-failure fallback source: nothing is
+        -- assigned or minted, and the deferral names the failed signal and its
+        -- cause. When the reranker answers but its ranking names none of the
+        -- candidates it was offered, or names one twice, or names one it was not
+        -- offered, the reranker has failed: the classification defers on the
+        -- fitness axes with the fallback source of a reranker that could not
+        -- rank, recording what the ranking named, and nothing is assigned or
+        -- minted. The
+        -- reranker names a candidate by its position among those it was
+        -- offered, from a closed set its reply contract declares; a candidate
+        -- the ranking leaves out ranks after the ranked ones and is recorded
+        -- as unranked. During walk-down, a matched class is already assigned:
+        -- when the reranker fails while choosing among its children (it times
+        -- out, returns nothing, or its ranking is unusable), the descent stops
+        -- at the deepest class already matched, the classification records
+        -- that walk-down stopped there and the failure, and nothing is minted.
+        -- Only children judged and found below the threshold mint a new leaf.
+        -- A context with no description index is not a failure; the
+        -- classification takes its cold path. "Uncertain" and "nothing happened" are
         -- different facts; the deferral rate is a measured number PER AXIS,
         -- partitioned by fallback source, never an inference from missing
         -- events and never a count that mixes the axes.
@@ -419,9 +405,14 @@ contract TaskClassification {
         -- A domain child's identity is derived from the shape it was born under
         -- and the canonical domain label, once, at its first mint — so every
         -- identity minted before this arc stays valid — and a later occurrence of
-        -- the same domain FINDS it by that canonical label across all of the
-        -- tenant's domain families through the concept graph, whatever shape
-        -- retrieval scored top-1 this time (convergence grill C0/C1; ADR 0007).
+        -- the same domain FINDS it by that canonical label among the tenant's
+        -- listed domain families (family_label_list_bound of them, the same
+        -- list as the reranker's labels: the families nearest the task by
+        -- meaning when the host defines the family index, the most recently
+        -- minted otherwise) through the concept graph, whatever shape retrieval
+        -- scored top-1 this time (convergence grill C0/C1; ADR 0007). A family
+        -- outside that list is found only through the merge judge's
+        -- nearest-families search.
         -- The family's parent edge is its birth shape, which the render shows as
         -- the shape the task matched. The label is canonical because it is
         -- CHOSEN: the reranker is shown the tenant's existing family labels (a
@@ -430,19 +421,28 @@ contract TaskClassification {
 
     @invariant DomainFamilyDescribesItselfFromBirth
         -- A family is born with a rich, self-contained self-description through
-        -- the claim path: its purpose (subject matter, material, output kind —
-        -- drawn from the verdict's reasoning and the task), the shape it was born
-        -- under and that shape's role, the signature that minted it, and the
-        -- slots that fill as evidence lands (worked pattern, successes,
-        -- failures, related families); its concept is embedded at birth so the
-        -- hybrid search over the tree-class ontology (graph proximity and
-        -- embedding similarity, rank-fused) finds it by meaning. Retrieval and
-        -- the merge judge compare substance, never labels alone (grill C2).
+        -- the claim path: its purpose (subject matter, material, output kind),
+        -- which is the reranker's description of the task's domain, the shape it
+        -- was born under and that shape's role, and the task that minted it, as
+        -- that task is instructed. The verdict's reasoning, which explains why a
+        -- candidate did or did not cover the task, is never taken for the
+        -- purpose. When the reranker gives no description of the task's
+        -- domain, the family is born without a stated purpose and without a
+        -- capability claim, and the omission is logged. What it learns later arrives as the claims consolidation
+        -- records about it.
+        -- Its full description, the birth description and what it has learned
+        -- since, is indexed for meaning passage by passage, so the search
+        -- over families (graph proximity in the learning ontology and
+        -- late-interaction similarity, rank-fused) finds it by meaning, also
+        -- through situations it has met since its birth. Retrieval and the merge
+        -- judge compare substance, never labels alone (grill C2).
 
     @invariant DomainFamilyMergeIsJudged
         -- A classification that would mint a domain family first retrieves the
-        -- nearest existing families BY RANK (merge_candidate_count of them, no
-        -- similarity cutoff; an empty neighbourhood is "new" without a call) and
+        -- nearest existing families BY RANK (at most merge_candidate_count of
+        -- them, taken from the nearest entries of its bounded neighbourhood of
+        -- classes, no similarity cutoff; an empty neighbourhood is "new" without
+        -- a call) and
         -- asks one discrete question with their full descriptions in view: same
         -- family as one of these (named), a new family, or unknown — reason
         -- before verdict. Same lands on that family, new mints, unknown defers on
@@ -476,6 +476,14 @@ contract TaskClassification {
         -- revised C5': in the RS-7 post-fix arm families filled whole rankings
         -- and in-domain tasks never saw their seeds.
 
+    @invariant BundleLandsOnTheFusedWinner
+        -- A non-match bundles onto the shape class ranked first when each
+        -- candidate's reranker fit and its description match are rank-fused,
+        -- by the ontology library's fusion, and only when that class's fit is
+        -- in the bundle band. A tie on the fused rank goes to the better fit,
+        -- whatever the candidates' identities or the order retrieval returned
+        -- them in.
+
     @invariant DomainChildrenAreAlwaysConsidered
         -- A matched shape class is never treated as a leaf on the domain axis
         -- merely because retrieval was confident: after EVERY tree-class match,
@@ -501,37 +509,14 @@ contract TaskClassification {
         -- occurrences is surfaced as before (grill C6).
 }
 
-contract OntologyExtraction {
-    extract: (source: SourceSpecification, context: Any) -> Any
-
-    @invariant SourceAwareExtraction
-        -- CSV, JSON, SQL, RDF, and text retain provenance and use their extractor.
-
-    @invariant CsvDefinitionEnrichmentUsesCurrentEntity
-        -- Every detected CSV entity is enriched using its own identity, source
-        -- columns, observed sample values, related entities and current domain.
-        -- Definition generation follows context preparation for that same entity.
-        -- Collected definitions retain the contributing entity identity and the
-        -- actual generated definition, scope note and external alignments.
-        -- One entity's context or generated values must not substitute for another;
-        -- failed or incomplete enrichment cannot publish a complete aggregate.
-
-    @invariant DeterministicRdfImport
-        -- N-Triples RDF import is deterministic: URI resources receive stable
-        -- ontology-scoped identities and graph predicates join the same concept graph.
-
-    @invariant LearnedArtifactModelProvenance
-        -- Model-derived descriptions and source extractions retain the resolved
-        -- model, trace identity, and usage that produced them.
-}
-
 contract CustomOntologyMutation {
-    create_concept: (ontology: Ontology, definition: ConceptDefinition) -> Concept
-    update_concept: (ontology: Ontology, concept: Concept, changes: ConceptChanges) -> Concept
-    create_relationship: (source: Concept, target: Concept, predicate: String, metadata: RelationshipMetadata) -> ConceptRelationship
+    create_concept: (ontology: graph/Ontology, definition: graph/ConceptDefinition) -> graph/Concept
+    agent_vocabulary: (scope: ConceptScope, origin: ConceptOriginKind) -> Any
+    update_concept: (ontology: graph/Ontology, concept: graph/Concept, changes: graph/ConceptChanges) -> graph/Concept
+    create_relationship: (source: graph/Concept, target: graph/Concept, predicate: String, metadata: graph/RelationshipMetadata) -> graph/ConceptRelationship
     -- Declared because BehavioralMintIdentityIsStable below constrains it: the
     -- contract could not previously name the operation its own invariant governs.
-    mint_behavioral_subtree: (parent: Concept, name: String, body: DescriptionBody) -> Concept
+    mint_behavioral_subtree: (parent: graph/Concept, name: String, body: DescriptionBody) -> graph/Concept
 
     @invariant TenantScopedMutation
         -- Every mutation resolves ontology and concept identity within the
@@ -547,6 +532,8 @@ contract CustomOntologyMutation {
         -- a shape whose campaign reached a durable success verdict is
         -- preferred over one that was merely emitted and observed to run,
         -- however many times the latter was emitted.
+        -- The assembled strengths list those with more campaign-verdict
+        -- corroborations first, and by earned support among equals.
 
     @invariant OfferedPatternsAreUsable
         -- A pattern offered to a model as proven can actually be used: the code
@@ -557,24 +544,289 @@ contract CustomOntologyMutation {
 
     @invariant BehavioralMintIdentityIsStable
         -- Repeated behavioral mints with the same name and parent resolve to
-        -- one stable concept identity. Every invocation remains represented by
-        -- its own provenance audit; idempotency does not erase retry evidence.
+        -- one stable concept identity. A repeat records nothing and returns
+        -- that identity.
+
+    @invariant MintSourcesAgree
+        -- A mint's provenance and its source agree. A harvested mint names the
+        -- tree class it is harvested from, a mint that names a tree class is a
+        -- harvest, and a harvest is never made for a researcher's logical
+        -- action. A mint whose sources disagree is refused as incorrect and
+        -- records nothing, so no claim is recorded on a basis neither source
+        -- supports.
 }
 
-contract ScopedConceptLookup {
-    get_ontology: (ontology_identifier: String) -> Ontology?
-    list_ontologies: () -> List<Ontology>
-    ontology_exists: (ontology_identifier: String) -> Boolean
-    get_concept: (ontology: Ontology, uri: String) -> Concept?
-    list_concepts: (ontology: Ontology) -> List<Concept>
+-- ADR 0009: ORC keeps its learning knowledge in the ontology library as a true
+-- ontology. ORC remains the author of every learning rule; the library holds
+-- the knowledge, its schema and its indexes.
+contract LearningOntology {
+    learning_ontology: (consumer: OntologyConsumer) -> graph/Ontology
+    living_description: (granularity: DescriptionGranularity, target_identifier: Any) -> LivingDescription
+    record_seed: (granularity: DescriptionGranularity, target_identifier: Any, body: DescriptionBody) -> LivingDescription
 
-    @invariant AmbiguityRejected
-        -- A URI without ontology context resolves only when it identifies one
-        -- concept globally; an ambiguous unscoped lookup returns no concept.
+    @invariant OneLearningOntologyPerTenant
+        -- Each tenant has exactly one learning ontology. It holds every
+        -- description target: tree classes, domain families, behaviors, node
+        -- types, trees, node instances that have a description, and workflows
+        -- that have a tree summary. A tenant whose learning ontology predates a
+        -- target class gains it by a schema change committed with the first
+        -- write that needs it. Targets
+        -- are distinguished by class, and their identities are qualified by
+        -- granularity, so one identifier recorded at two granularities is two
+        -- targets.
 
-    @invariant CanonicalOntologyIdentity
-        -- Equivalent supported external representations of an ontology
-        -- identifier resolve to the same ontology identity.
+    @invariant LearningWritesStayInTheirOntology
+        -- The learning ontology holds every learning target and relationship,
+        -- so a learning write changes only the learning ontology and never
+        -- conflicts with a concurrent write to another ontology of the tenant.
+        -- The schema is declared together with the ontology in one commit, and
+        -- declaring it again changes nothing.
+
+    @invariant BehaviorsAreEntities
+        -- A behavior is its own target, never a feature of a shape. It composes
+        -- into any number of shapes, tree classes and observed trees alike, and
+        -- a shape may be composed by any number of behaviors. An observed tree
+        -- is an instance of at most one tree class. Hierarchy between targets
+        -- is broader and narrower within the one learning ontology. These links
+        -- are added as decisions state them and are not removed by a later
+        -- decision that omits them, except that an observed tree moved to
+        -- another tree class is an instance of the new one only.
+
+    @invariant DescriptionClaimsAreLinkedNodes
+        -- Each description claim is a node in the learning ontology linked to
+        -- exactly one description target by the relationship for its kind.
+        -- The kind-specific relationships are refinements of one general
+        -- description-claim relationship, so reading a target's claims of
+        -- every kind is one query. A change of kind replaces one relationship
+        -- with the other in a single commit.
+
+    @invariant EvidenceIsReferencedNotCopied
+        -- A claim's supporting and contradicting evidence is held as references
+        -- to the turns that produced it. No placeholder entity stands in for a
+        -- turn.
+
+    @invariant EvidenceBasisIsWriteOnce
+        -- A claim's evidence basis is fixed when the claim is created. Every
+        -- writer to the learning ontology is held to this, not only ORC.
+
+    @invariant ClaimIdentityIsKnownBeforeCommit
+        -- A new claim's identity is derived deterministically from the decision
+        -- that creates it and the claim's position in that decision, before the
+        -- decision is committed. Claims migrated from earlier history keep the
+        -- identity they were recorded with, and a later delta may name a claim
+        -- by either form.
+
+    @invariant ClaimIdentitiesSortInCreationOrder
+        -- Ordering claims by identity orders them by creation: a claim created
+        -- by a later decision sorts after one created earlier, the claims of
+        -- one decision sort by their position in it, and a new claim sorts
+        -- among migrated ones by when each was recorded. So every ordering
+        -- that breaks ties on claim identity keeps equally supported claims in
+        -- the order they were created, as before the learning ontology.
+
+    @invariant LearningWritesFollowFromDecisions
+        -- A learning decision's writes to the learning ontology follow from
+        -- ORC's decision events alone. Every concept and relationship identifier
+        -- a decision names is derived from those events, the same way on the
+        -- live path and in a cutover replay, and a relationship that was
+        -- retracted is never named again. So a decision never reads the stored
+        -- claims back before it writes: its store reads, appends and library
+        -- calls are the same number whatever the claims its target holds. Its
+        -- claim-set version check asks only whether a claim decision, merge or
+        -- deletion was recorded for its target since the version it read, so
+        -- the rows the decision reads, its append's guard included, are the
+        -- same whatever the history of its target or of its tenant. A target
+        -- has one identity however its identifier is spelled.
+
+    @invariant ResearcherReadsWhatItsTreeTaught
+        -- When a researcher's tree completes, the decision about recording that
+        -- tree on its tree class is itself recorded, whether a claim was written
+        -- or the write failed. Before the researcher's next iteration reads
+        -- descriptions, it waits for that decision, for a bounded time. When
+        -- there is nothing to record for the tree, it does not wait. Past the
+        -- bound it continues, and the miss is logged against the tree. So,
+        -- within the bound, the next iteration reads what its own tree taught.
+
+    @invariant HarvestCopiesCorroboratedDescriptions
+        -- For one recorded tree-class occurrence, the campaign verdict's
+        -- corroboration of the class's worked patterns lands before harvest
+        -- copies the class's claims into a behaviour. Harvest copies each claim
+        -- that is not retired with its content, guard, recommendation, support,
+        -- evidence, status and dates, so a harvested behaviour carries the
+        -- support and evidence the class earned. When the corroboration fails,
+        -- the failure is logged and harvest copies the claims as they stand.
+
+    @invariant LivingDescriptionIsDerived
+        -- Moving descriptions into the learning ontology preserves today's
+        -- behaviour exactly. Every claim decision re-assembles the Living
+        -- Description from the target's claims that have not been retired, and
+        -- stores it on the target. A retired claim remains in the learning
+        -- ontology, marked retired, and takes no part in assembly. Once a target
+        -- holds claims, no whole body is written to it.
+
+    @invariant EveryTargetIsClaimBacked
+        -- Every learning target keeps its knowledge as claims: tree classes,
+        -- node types, node instances, tree fingerprints, behavioural subtrees
+        -- and workflows' tree summaries. Each feature (capability,
+        -- representative use, strength, weakness, guard) is a claim linked to
+        -- its target by its kind, which can be walked, searched, carry evidence
+        -- and status, and be learned on, and the target's Living Description
+        -- is assembled from its claims. A target's graph metadata (its scope,
+        -- its parent, the behaviours it composes, the behaviour it refines, its
+        -- domain label) is set by a decision of its own, never carried in a
+        -- claim, and a target's name is its label. A first consolidation of a
+        -- target with no claims adds them, in the same append as any graph
+        -- metadata it infers; a mint or a harvest records a behaviour's
+        -- metadata and claims in one append. A human-authored mint records
+        -- authored claims, an agent's mint records agent-minted claims, and a
+        -- mint of a name and parent that already exists records nothing. A
+        -- minted behaviour keeps the summary it was minted with (a harvested
+        -- one, its class's kept summary) as its description text until a
+        -- learned claim accrues, as a converted target does, and a mint, like
+        -- a conversion, counts toward no consolidation budget. A harvest
+        -- copies nothing from a class that holds no claims, and mints nothing
+        -- then.
+
+    @invariant WholeBodiesConvertToClaimsOnce
+        -- A target that holds only a whole body converts once per tenant: its
+        -- capabilities, representative uses, strengths, weaknesses and guards
+        -- become claims, its graph metadata and name are set, and its claims
+        -- keep the dates the body recorded. A seed recorded by the baseline
+        -- corpus and unchanged since converts as authored claims, so its guards
+        -- enforce as before; any other body converts as legacy claims. The
+        -- conversion is replayable and idempotent: a target that already holds
+        -- claims is not converted again, and a conversion interrupted part way
+        -- resumes. Confidence is derived from support and never carried from
+        -- the body. A converted target keeps its body's summary as its
+        -- description text, the text search reads and the guidance shows, until
+        -- a learned claim accrues; from then its description text is assembled
+        -- from its claims. A conversion is not a consolidation: it counts
+        -- toward no consolidation budget, and converting a node instance is no
+        -- change to its node's summary, so it counts toward no workflow. The
+        -- first consolidation of a target's legacy body converts it by the
+        -- same rule.
+
+    @invariant LearningOffReadsTheCorpusWithoutImprovingIt
+        -- While the tenant's learning setting is off, a classified run reads
+        -- the corpus and writes no learning data: no emitted-pattern claim, no
+        -- campaign corroboration, no shape-coherence report and no harvest, so
+        -- PromoteWellScoredClass and ReportSuccessfulShapeCoherence apply only
+        -- while it is on. The classification's own records, the floor that
+        -- makes a newly minted class findable, and the occurrence record the
+        -- retrieval gate reads are written whatever the setting, because
+        -- classification needs them to converge. A researcher does not wait for
+        -- an enrichment decision that is never written. A researcher is offered
+        -- no mint: mint-behavior! is not in its sandbox, its instructions do not
+        -- describe it, and the corpus block invites no mint, no specialised child
+        -- and no adjacent behaviour, because a mint adds a behaviour to the corpus
+        -- for future tasks. Classification's own domain-child assignment is still
+        -- shown, since the runtime made it.
+
+    @invariant HostSeedsAreAuthoredClaims
+        -- A host authors a seed by recording it: the body's graph metadata,
+        -- name and summary are set, and its knowledge becomes authored claims,
+        -- which enforce at once. A target that already holds claims records
+        -- nothing, and a body that is not a description body is refused. A
+        -- seed that states no knowledge keeps its summary as its description
+        -- text, and recording it again records nothing. No
+        -- command writes a whole body: a whole body exists only in a history an
+        -- earlier ORC recorded, which the cutover replays and converts.
+
+    @invariant BehavioursLearnFromTheRunsThatUseThem
+        -- A run that records an occurrence of its tree class counts toward each
+        -- behaviour its classification assigned, as it counts toward its tree
+        -- class, and a behaviour
+        -- consolidates on its claims when enough such runs accrue. Its claims'
+        -- evidence is those runs.
+
+    @invariant ClaimsAreSearchable
+        -- A claim's text is searchable through the ontology library's index,
+        -- and a search narrows at the source by kind (the relationship that
+        -- links the claim to its target), by target or family, and by status,
+        -- before ranking. A family's targets are the family, its sub-families,
+        -- and the observed trees that are instances of any of them. Retired
+        -- claims are left out unless a search asks for them.
+
+    @invariant DescriptionsAreSearchedInTheLearningOntology
+        -- A description search reads the learning ontology's Living
+        -- Descriptions through the ontology library's late-interaction index.
+        -- Moving the corpus there preserves today's results exactly: the same
+        -- descriptions ranked by the same scores, each result showing the
+        -- passage of its description that matched best, with the same
+        -- granularity, identity, confidence and last update, and the same
+        -- reranking and penalties after recall. Two things change by decision:
+        -- a description recorded before a search is found by it, and each
+        -- tenant searches only its own descriptions. ORC keeps its learning
+        -- indexes caught up as learning changes arrive, through the library's
+        -- index processor, and rebuilds no index of its own.
+        -- A search names the kinds of description it wants, and the library
+        -- narrows to them before ranking, so a search returns the top results
+        -- of those kinds with ranks from 1 and never fewer than exist. A
+        -- workflow's tree summary is a description search document of its own
+        -- kind, so it changes no search that does not ask for it.
+
+    @invariant DecisionAndKnowledgeCommitTogether
+        -- Every learning decision commits atomically: ORC's record of the
+        -- decision, the resulting changes to the learning ontology and the
+        -- re-derived Living Description appear together or not at all. In a
+        -- checkpointed campaign a minted domain family and its birth claims are
+        -- one such decision (ClassificationEffectsCommitAsOneBoundedSet). A
+        -- researcher that opts out of checkpointing keeps its existing
+        -- behaviour: the mint, the birth claims and the assignment are separate
+        -- decisions, each atomic, dispatched in that order so none references
+        -- what has not landed (ExplicitOptOutPreservesCompatibility).
+
+    @invariant StaleDecisionsAreRefused
+        -- A decision based on a claim set that has changed since it was read is
+        -- refused and recorded as refused, whatever writer changed it, so a
+        -- slow consolidation can never overwrite newer evidence.
+
+    @invariant RefusedConsolidationRunsOnceMore
+        -- A consolidation refused because a concurrent decision changed its
+        -- target's claim set first runs once more, reflecting over the fresh
+        -- claim set. Refused again, it is recorded refused and left to the next
+        -- consolidation of its target.
+
+    @invariant MergedTargetCarriesItsClaims
+        -- A description target merges into another target of the same
+        -- granularity in one commit, through the library's merge: every claim
+        -- of the merged target, retired claims included, becomes a claim of the
+        -- survivor, after the survivor's own and in its own order. When either
+        -- target is claim-backed, the survivor's Living Description is
+        -- re-assembled from its claims that are not retired and keeps the
+        -- survivor's place in the graph; otherwise the survivor keeps its own
+        -- whole body. The claim-set versions of both targets advance, so a
+        -- decision based on either claim set is refused. The survivor's
+        -- history gains the new version, and the merged target's history is
+        -- kept.
+
+    @invariant HistoryIsReplayedBeforeTheFirstDecision
+        -- A tenant whose learning history was recorded before its learning
+        -- ontology existed has that history replayed into it once, before any
+        -- learning decision of its own is written, so no decision lands on a
+        -- half-migrated ontology and no family the history minted is minted
+        -- again. Decisions that start together each see the tenant cut over:
+        -- a cutover that meets another one in progress resumes it rather than
+        -- failing. A host may cut a tenant over ahead of time; until then, a
+        -- reader sees none of the history. Cutting over again writes nothing,
+        -- an interrupted cutover resumes, and a target already written by a
+        -- decision after the ontology was created is never rolled back. Only
+        -- the learning ontology is written: the managed graphs of earlier
+        -- versions are left as they are, and nothing reads them. A
+        -- consolidation and a classification cut the tenant over before they
+        -- read what they reason over, so neither reasons over a half-migrated
+        -- ontology, even when its outcome writes nothing.
+
+    @invariant DeletedTargetTakesItsClaims
+        -- A description target is deleted in one commit together with every
+        -- claim it holds, retired claims included, so no claim is ever left
+        -- without its target. Its claim-set version advances and its history is
+        -- kept. A library deletion of a target that still holds a claim is
+        -- rejected, because each claim has exactly one target.
+
+    @invariant LearnedArtifactModelProvenance
+        -- Model-derived descriptions and claims retain the resolved model, trace
+        -- identity and usage that produced them.
 }
 
 enum ConceptScope {
@@ -584,7 +836,9 @@ enum ConceptScope {
 -- declared. matched/bundled/walked_down/minted mirror the classified event's
 -- assigned_via provenance; uncertain is the deferral outcome (its own event,
 -- never an assignment). Contract return types here are NOMINAL — the code
--- returns richer maps carrying these outcomes, not bare enum values.
+-- returns richer maps carrying these outcomes, not bare enum values. The
+-- classified event also records the three-state outcome (matched, novel,
+-- uncertain) beside this provenance.
 -- R-Inject specialisation: the domain-child provenances a tree-class match can
 -- widen into. Since ADR 0007 every birth is a judged family birth
 -- (MintDomainFamily, domain_child_minted) and every recurrence a judged landing
@@ -601,9 +855,6 @@ enum ClassificationOutcome {
 -- the domain axis exactly as a reranker fallback defers on the fitness axis.
 enum DomainCoverage { covered | partial | uncovered | unknown }
 
-enum SourceType { csv | json | sql | rdf | text }
-enum BuildMode { batch | incremental }
-enum BuildStatus { running | completed | failed }
 enum DescriptionGranularity { node_type | node_instance | tree_fingerprint | tree_class | behavioral_subtree }
 enum ConceptOriginKind {
     human_authored | agent_authored | source_extracted | imported | system_static
@@ -627,7 +878,11 @@ enum ClaimOperation { add | support | contradict | edit }
 -- What a delta's knowledge RESTS ON. Most claims rest on judged occurrences.
 -- The others are deterministic writers whose evidence is real but is not a
 -- judgement: a classification signature, an emitted artifact, or a body
--- converted from the pre-claim corpus. Declaring the basis is what lets those
+-- converted from the pre-claim corpus. A classification signature records a
+-- newly minted class's representative use: the task it was minted for, as that
+-- task is instructed, without the signature's other lines. A domain family's
+-- birth also records, on this basis, the reranker's description of the task's
+-- domain as a capability. Declaring the basis is what lets those
 -- writers through the evidence guard without pretending to be something they
 -- are not — and a declaration is honoured ONLY when the delta names no
 -- occurrence, so it can never excuse evidence that exists and failed.
@@ -641,10 +896,18 @@ enum ClaimOperation { add | support | contradict | edit }
 -- campaign_verdict: the delta rests on a campaign's durable terminal verdict.
 -- This is the strongest artifact basis: what is offered as proven is something
 -- a campaign SUCCEEDED with, not merely something that was emitted often.
+-- observed_runs: runs of the target that no judge scored. They show what the
+-- target does, so they ground a descriptive claim (a capability or a
+-- representative use), whether the delta adds, supports, edits or contradicts
+-- it, and nothing else: whether the target does it well needs a judge. A claim on this basis is a candidate, counts toward support, and cannot
+-- by itself validate.
+-- agent_minted: a behaviour the researcher mints from its own reasoning. Its
+-- claims are candidates, count toward support, and cannot by themselves
+-- validate, so a minted guard enforces only once evidence validates it.
 enum EvidenceBasis {
     judged_occurrences | legacy_corpus | classification_signature
     | emitted_artifact | emitted_artifact_outcome | campaign_verdict
-    | authored
+    | authored | observed_runs | agent_minted
 }
 
 -- Why a proposed delta was refused before it could become a claim. The guard
@@ -781,8 +1044,14 @@ config {
     -- count are what produce the timeout fallback deferral.
     -- Convergence grill C2/C3: merge_candidate_count bounds the families the
     -- merge judge is shown (a rank bound, never a similarity cutoff);
-    -- family_label_list_bound bounds the tenant-wide label list the reranker is
-    -- shown (most recently minted first).
+    -- family_label_list_bound bounds the label list the reranker is shown: the
+    -- families nearest the task when the host defines the family index, the
+    -- most recently minted otherwise, listed most recently minted first.
+    -- A researcher's classification is confident at auto_classify_threshold
+    -- (its tree class) and auto_classify_behavioral_threshold (its behaviors);
+    -- the researcher's own configuration may set either.
+    auto_classify_threshold: Decimal = 0.7
+    auto_classify_behavioral_threshold: Decimal = 0.6
     specificity_threshold: Decimal = 0.9
     bundle_threshold: Decimal = 0.6
     retrieval_gate: Integer = 3
@@ -793,54 +1062,11 @@ config {
     family_label_list_bound: Integer = 50
 }
 
-entity Ontology {
-    name: String
-    scope: ConceptScope
-    description: String?
-    base_uri: String?
-    created_at: Timestamp
-
-    concepts: Concept with ontology = this
-    builds: OntologyBuild with ontology = this
-}
-
-entity Concept {
-    ontology: Ontology
-    uri: String
-    label: String
-    description: String
-    scope: ConceptScope
-    provenance: ConceptProvenance
-    broader_uris: List<String>
-    indicators: List<String>
-    embedding: List<Decimal>?
-    created_at: Timestamp
-    updated_at: Timestamp?
-
-    outgoing: ConceptRelationship with source = this
-    incoming: ConceptRelationship with target = this
-}
-
-entity ConceptRelationship {
-    source: Concept
-    target: Concept
-    predicate: String
-    metadata: RelationshipMetadata?
-    created_at: Timestamp
-}
-
-entity TreeProfile {
-    tree_id: String
-    strengths: List<Principle>
-    weaknesses: List<Principle>
-    problem_mappings: Any
-    learned_rules: Any
-    embedding: List<Decimal>?
-}
-
 entity LivingDescription {
     granularity: DescriptionGranularity
-    target_identifier: String
+    -- A tree class, tree fingerprint or workflow is identified by a UUID or
+    -- its text, a node type by a keyword, a node instance by its sheet and node.
+    target_identifier: Any
     -- Assembled from this description's claims; no longer authored wholesale.
     current_body: DescriptionBody
     -- The search key. NOT CURRENTLY PRODUCED — see ADR 0026. Retained as an
@@ -864,9 +1090,11 @@ entity LivingDescription {
 
 entity Claim {
     description: LivingDescription
-    -- Deterministic identity derived from the recording event, so a rebuild
-    -- from the log reproduces it byte-identically. This is what a delta's
-    -- target_claim names and what every ordering tie-breaks on.
+    -- Deterministic identity known before the deciding commit (see
+    -- LearningOntology.ClaimIdentityIsKnownBeforeCommit), so a replay
+    -- reproduces it exactly. Claims migrated from earlier history keep the
+    -- identity they were recorded with. This is what a delta's target_claim
+    -- names and what every ordering tie-breaks on.
     claim_id: String
     kind: ClaimKind
     content: String
@@ -896,6 +1124,7 @@ entity Claim {
     -- a reworded authored guard from being laundered into weaker
     -- earned-evidence accounting.
     evidence_basis: EvidenceBasis?
+    -- A claim converted from a body keeps the date the body recorded.
     created_at: Timestamp
     updated_at: Timestamp
 
@@ -932,148 +1161,13 @@ entity ConsolidationPolicy {
     evidence_fact_share: Decimal?
 }
 
-entity RegisteredSource {
-    source_identifier: String
-    source_uri: String?
-    source_type: SourceType
-    content_hash: String
-    namespace: String?
-    registered_at: Timestamp
-
-    extractions: SourceExtraction with source = this
-}
-
-entity OntologyBuild {
-    ontology: Ontology
-    mode: BuildMode
-    status: BuildStatus
-    configuration: BuildConfiguration
-    started_at: Timestamp
-    completed_at: Timestamp?
-    failure_reason: String?
-    triple_count: Integer
-    ttl_output: String?
-    checksum: String?
-    resolution: ResolutionSummary?
-
-    transitions status {
-        running -> completed
-        running -> failed
-        terminal: completed, failed
-    }
-
-    source_extractions: SourceExtraction with build = this
-}
-
-entity SourceExtraction {
-    build: OntologyBuild
-    source: RegisteredSource
-    extracted_concept_count: Integer
-    extracted_relationship_count: Integer
-    extracted_schema: Any
-    model_provenance: ModelProvenance?
-}
-
-entity CanonicalMapping {
-    ontology: Ontology
-    source_uri: String
-    canonical_uri: String
-    match_type: String
-    similarity: Decimal
-}
-
-rule InitializeOntology {
-    when: InitializeOntologyRequested(consumer, name, scope, description, base_uri)
-    requires: nonblank(name)
-
-    ensures: Ontology.created(
-        name: name,
-        scope: scope,
-        description: description,
-        base_uri: base_uri,
-        created_at: now
-    )
-}
-
-rule AddConcept {
-    when: ConceptCreationRequested(ontology, definition)
-    requires: nonblank(definition.uri)
-    requires: nonblank(definition.label)
-    requires: nonblank(definition.description)
-    requires: ontology.concepts.none(concept => concept.uri = definition.uri)
-    requires: definition.broader_uris.all(uri => ontology.concepts.any(concept => concept.uri = uri))
-
-    ensures: Concept.created(
-        ontology: ontology,
-        uri: definition.uri,
-        label: definition.label,
-        description: definition.description,
-        scope: definition.scope,
-        provenance: definition.provenance,
-        broader_uris: definition.broader_uris,
-        indicators: definition.indicators,
-        embedding: null,
-        created_at: now,
-        updated_at: null
-    )
-}
-
-rule UpdateConcept {
-    when: ConceptUpdateRequested(ontology, concept, changes)
-    requires: concept.ontology = ontology
-    requires: changes.label != null or changes.description != null or changes.broader_uris != null or changes.indicators != null
-    requires: changes.label = null or nonblank(changes.label)
-    requires: changes.description = null or nonblank(changes.description)
-    requires: changes.broader_uris = null or changes.broader_uris.all(uri => ontology.concepts.any(candidate => candidate.uri = uri))
-    ensures:
-        if changes.label != null:
-            concept.label = changes.label
-        if changes.description != null:
-            concept.description = changes.description
-        if changes.broader_uris != null:
-            concept.broader_uris = changes.broader_uris
-        if changes.indicators != null:
-            concept.indicators = changes.indicators
-        concept.updated_at = now
-}
-
-rule LinkConcepts {
-    when: RelationshipCreationRequested(source, target, predicate, metadata)
-    requires: source != target
-    requires: nonblank(predicate)
-    requires: predicate in {"skos:broader", "skos:narrower", "skos:related", "behavior:composes-into"}
-    requires: predicate = "behavior:composes-into" or source.ontology = target.ontology
-    requires: source.outgoing.none(relationship => relationship.target = target and relationship.predicate = predicate)
-
-    ensures: ConceptRelationship.created(
-        source: source,
-        target: target,
-        predicate: predicate,
-        metadata: metadata,
-        created_at: now
-    )
-}
-
--- Tree profiles are fed only by the consumer-facing strength and weakness
--- recording commands. The automatic feeder that once classified a judged
--- trace into a weakness and a high score into a strength was retired: it was
--- triggered by an evaluation event that no producer ever emitted, and judge
--- feedback reaches the loop through the consolidator's living descriptions
--- instead (grill decision D6).
-
-rule ExtractLearnedRules {
-    when: LearnedRuleExtractionRequested(tree_profile, minimum_confidence)
-    requires: tree_profile.strengths.count + tree_profile.weaknesses.count > 0
-
-    ensures: LearnedRulesExtracted(
-        tree_id: tree_profile.tree_id,
-        rules: infer_condition_action_rules(tree_profile, minimum_confidence)
-    )
-}
-
 rule SeedBaselineDescriptions {
     when: BaselineCorpusSeedingRequested(consumer)
 
+    -- Each seed is recorded as authored claims with its name as its label and
+    -- its dates kept; a seed target that already holds claims records nothing.
+    -- A structural seed is recorded at both tree-class and tree-fingerprint
+    -- granularity.
     ensures: BaselineDescriptionsRecorded(
         scopes: { node_type, tree_class, behavioral_subtree },
         preserve_history: true
@@ -1101,12 +1195,17 @@ rule SeedBaselineDescriptions {
 -- covered_leaf_neighbour(ranking) is a candidate judged covered, with no
 -- families of its own, at or above the match threshold, or null;
 -- proposed_family(ranking, canonical_label) is the family a landing would
--- choose without a judge — the family carrying that label, else a shape's child
--- carrying it — or null (the ranking never holds a family: C5');
+-- choose without a judge, or null (the ranking never holds a family: C5'). For
+-- a partial or uncovered match it is the tenant's family carrying that label,
+-- else the shape's own child carrying it; when the shape already has families
+-- and the match is covered or of unknown coverage, it is only the shape's own
+-- child carrying that label (a family elsewhere may still be among the nearest
+-- families the judge is shown);
 -- shape_has_families(shape_class) is true when the shape already has domain
 -- families of its own (its narrower agent-authored concepts);
--- nearest_families(proposed, signature, reasoning, ranking) is the hybrid
--- search's ranked neighbourhood bounded by merge_candidate_count, with the
+-- nearest_families(proposed, signature, reasoning, ranking) is the family
+-- index's ranked neighbourhood (a late-interaction search of the families'
+-- full descriptions) bounded by merge_candidate_count, with the
 -- proposed family always included when not null; merge_verdict(...) is the
 -- judge's discrete answer over those families' full descriptions (a named
 -- family, new, or unknown); domain_child_identity(shape_class, canonical_label)
@@ -1178,25 +1277,29 @@ rule MintDomainFamily {
     -- (same shape, same label) cannot be minted; the domain axis defers.
     requires: domain_family(canonical_label) = null or domain_family(canonical_label).uri != child_uri
 
-    -- The family's concept, its parent edge, its rich birth description and its
-    -- embedding are born together, before anything references it; minting the
-    -- same identity again creates nothing. A shape that already has families
-    -- mints a new one the same way (the verdict decided it is a new domain).
-    ensures: Concept.created(
+    -- The family's target in the learning ontology, its kind, its parent link
+    -- and its rich birth description are born together, before anything
+    -- references it; minting the same identity again creates and changes
+    -- nothing (the family keeps the label and birth description it was born
+    -- with, whatever the later mint carries). Its
+    -- meaning is indexed from its description, never stored on it. A shape
+    -- that already has families mints a new one the same way (the verdict
+    -- decided it is a new domain).
+    ensures: graph/Concept.created(
         ontology: shape_class.ontology,
         uri: child_uri,
         label: canonical_label,
         description: birth_description(occurrence, shape_class, canonical_label),
+        entity_type: "learning:DomainFamily",
         scope: tree_class,
         provenance: agent_authored_provenance(occurrence),
         broader_uris: [shape_class.uri],
         indicators: [],
-        embedding: concept_embedding(birth_description(occurrence, shape_class, canonical_label)),
         created_at: now,
         updated_at: null
     )
-    ensures: ConceptRelationship.created(
-        source: Concept with uri = child_uri,
+    ensures: graph/ConceptRelationship.created(
+        source: graph/Concept with uri = child_uri,
         target: shape_class,
         predicate: "skos:broader",
         metadata: null,
@@ -1227,9 +1330,11 @@ rule RequestThresholdConsolidation {
     -- a budget-exceeded log). The event stream is wider than this rule;
     -- the effect is the same.
     requires: recent_consolidations(target_type) < policy.hourly_budget
-    -- policy.enabled is the tenant's learning setting. Which events are
-    -- relevant is WhatCountsTowardConsolidation; tree summaries follow
-    -- TreeSummariesAreSwitchedOnPerWorkflow.
+    -- policy.enabled is the tenant's learning setting, which the evaluation
+    -- service records as its learning-judge switch. Consolidation reads it
+    -- through ORC's evaluation capability, and reads it as off when evaluation
+    -- is not loaded. Which events are relevant is WhatCountsTowardConsolidation;
+    -- tree summaries follow TreeSummariesAreSwitchedOnPerWorkflow.
 
     ensures: DescriptionConsolidationRequested(
         target_type: target_type,
@@ -1246,6 +1351,13 @@ rule RequestThresholdConsolidation {
 -- reject a consolidation's valid work — that all-or-nothing shape is the
 -- protection-induced starvation this design exists to end, and it is why the
 -- excluded deltas are recorded rather than silently dropped.
+--
+-- A consolidation whose window holds no judged run asks only for descriptive
+-- claims, capabilities and representative uses, and records them on observed
+-- runs, so a target no judge has scored still describes what it does. Strengths,
+-- weaknesses and guards need judged evidence, and a proposal of one with none is
+-- excluded as before. A later judged run supports, contradicts or validates the
+-- descriptive claims like any others.
 --
 -- The claim-existence condition is enforced at the MERGE, not here: a delta
 -- naming a claim that has since retired is a normal outcome of concurrent
@@ -1281,6 +1393,7 @@ rule ExcludeUngroundedDelta {
     when: DescriptionConsolidationCompleted(granularity, target_identifier, deltas, evidence_count, claim_set_version)
     let ungrounded = deltas.filter(delta => evidence_is_grounded(delta) = false)
     requires: ungrounded.count > 0
+    requires: claim_set_version = current_claim_set_version(current_description(granularity, target_identifier))
 
     ensures: PromotionEvidenceExcluded(
         granularity: granularity,
@@ -1476,6 +1589,40 @@ rule AssembleDescriptionFromClaims {
     )
 }
 
+-- LIFECYCLE OF A DESCRIPTION TARGET (PRD story 45; DECISIONS.md D3, "ORC as
+-- author"). ORC merges and deletes its own targets; each is one decision,
+-- committed with the library's lifecycle operation and the claims it moves or
+-- removes (LearningOntology.MergedTargetCarriesItsClaims and
+-- DeletedTargetTakesItsClaims). A merge across granularities is refused: the
+-- granularity is part of a target's identity. A target is named exactly as its
+-- learning history names it (a tree class by its UUID, never by the UUID's
+-- text): a merge or deletion naming it otherwise is refused and records
+-- nothing, because two forms of one identifier would fork its description.
+-- exists_description(granularity, identifier) is true when the learning
+-- ontology holds that target under that name.
+rule MergeDescriptionTargets {
+    when: DescriptionTargetMergeRequested(consumer, granularity, source_identifier, survivor_identifier)
+    requires: source_identifier != survivor_identifier
+    requires: exists_description(granularity, source_identifier)
+    requires: exists_description(granularity, survivor_identifier)
+
+    ensures: DescriptionTargetsMerged(
+        granularity: granularity,
+        source_identifier: source_identifier,
+        survivor_identifier: survivor_identifier
+    )
+}
+
+rule DeleteDescriptionTarget {
+    when: DescriptionTargetDeletionRequested(consumer, granularity, target_identifier)
+    requires: exists_description(granularity, target_identifier)
+
+    ensures: DescriptionTargetDeleted(
+        granularity: granularity,
+        target_identifier: target_identifier
+    )
+}
+
 -- HARVEST — the only automatic path that CREATES a durable behavior, and
 -- previously unmodelled in this spec despite being shipped. Describing a class
 -- is earned by RECURRENCE; promoting one is earned by CONSISTENT, per-dimension
@@ -1549,7 +1696,7 @@ rule PromoteWellScoredClass {
     ensures: BehavioralSubtreeMinted(
         tree_class: tree_class,
         body: synthesised_behavior_body(tree_class),
-        supporting_evidence: validated_claims(tree_class)
+        supporting_evidence: unretired_claims(tree_class)
     )
 }
 
@@ -1592,27 +1739,19 @@ rule ExcludeAbstainedEvaluations {
     ensures: PromotionEvidenceExcluded(tree_class: tree_class, occurrence: occurrence)
 }
 
+-- A researcher mints a behaviour from its sandbox. The mint carries its
+-- provenance (who minted it and, for an agent, the sheet, tick and iteration
+-- that did), not evidence: evidence accrues afterwards as claims on the
+-- behaviour (BehavioralMintIdentityIsStable keeps a repeated mint one
+-- behaviour).
 rule MintNovelBehavior {
-    when: NovelBehaviorConfirmed(tree_class, behavior_body, supporting_evidence)
-    requires: supporting_evidence.count > 0
+    when: BehaviorMintRequested(tree_class, behavior_body, provenance)
+    requires: provenance != null
 
     ensures: BehavioralSubtreeMinted(
         tree_class: tree_class,
         body: behavior_body,
-        supporting_evidence: supporting_evidence
-    )
-}
-
-rule SearchOntologyMemory {
-    when: OntologySearchRequested(consumer, ontology, query, scopes, limit, rerank)
-    requires: limit > 0
-    let graph_candidates = spreading_activation(ontology, query, scopes)
-    let semantic_candidates = embedding_search(ontology, query, scopes)
-    let fused = reciprocal_rank_fusion(graph_candidates, semantic_candidates)
-
-    ensures: OntologySearchCompleted(
-        consumer: consumer,
-        results: optionally_rerank(fused, query, rerank).take(limit)
+        supporting_evidence: []
     )
 }
 
@@ -1624,140 +1763,6 @@ rule SearchLivingDescriptions {
         consumer: consumer,
         results: search_description_corpus(intent, granularities, rerank).take(limit)
     )
-}
-
-rule StartBatchBuild {
-    when: BuildFromSourcesRequested(consumer, name, scope, sources, configuration)
-    requires: sources.count > 0
-    let ontology = new_ontology(name, scope, configuration.base_uri)
-
-    ensures: OntologyBuild.created(
-        ontology: ontology,
-        mode: batch,
-        status: running,
-        configuration: configuration,
-        started_at: now,
-        completed_at: null,
-        failure_reason: null,
-        triple_count: 0,
-        ttl_output: null,
-        checksum: null,
-        resolution: null
-    )
-    ensures: SourcesSubmittedForExtraction(build: created, sources: sources)
-}
-
-rule StartIncrementalBuild {
-    when: EvolveOntologyRequested(consumer, ontology, sources, configuration)
-    requires: sources.count > 0
-
-    ensures: OntologyBuild.created(
-        ontology: ontology,
-        mode: incremental,
-        status: running,
-        configuration: configuration,
-        started_at: now,
-        completed_at: null,
-        failure_reason: null,
-        triple_count: 0,
-        ttl_output: null,
-        checksum: null,
-        resolution: null
-    )
-    ensures: SourcesSubmittedForExtraction(build: created, sources: sources)
-}
-
-rule RegisterUniqueSource {
-    when: SourceRegistrationRequested(build, specification, content_hash)
-    requires: no_registered_source_has_hash(content_hash)
-
-    ensures: RegisteredSource.created(
-        source_identifier: new_identifier(),
-        source_uri: specification.source_uri,
-        source_type: specification.source_type,
-        content_hash: content_hash,
-        namespace: specification.namespace,
-        registered_at: now
-    )
-    ensures: SourceExtractionRequested(build: build, source: created)
-}
-
-rule SkipDuplicateSource {
-    when: SourceRegistrationRequested(build, specification, content_hash)
-    requires: no_registered_source_has_hash(content_hash) = false
-
-    ensures: DuplicateSourceSkipped(build: build, source: source_with_hash(content_hash))
-}
-
-rule RecordSourceExtraction {
-    when: SourceExtractionCompleted(build, source, concepts, relationships, schema, model_provenance)
-    requires: build.status = running
-
-    ensures: SourceExtraction.created(
-        build: build,
-        source: source,
-        extracted_concept_count: concepts.count,
-        extracted_relationship_count: relationships.count,
-        extracted_schema: schema,
-        model_provenance: model_provenance
-    )
-    ensures: ExtractedGraphContributionRecorded(
-        build: build,
-        source: source,
-        concepts: concepts,
-        relationships: relationships
-    )
-}
-
-rule ResolveAndMergeBuild {
-    when: AllBuildSourcesExtracted(build)
-    requires: build.status = running
-    let resolution = resolve_entities_by_type_then_similarity(build)
-
-    ensures: CanonicalMappingsRecorded(build: build, resolution: resolution)
-    ensures: UnifiedGraphMerged(build: build, resolution: resolution)
-    ensures: TurtleSnapshotRequested(build: build)
-}
-
-rule CompleteBuild {
-    when: TurtleSnapshotCreated(build, ttl_output, triple_count, checksum, resolution)
-    requires: build.status = running
-
-    ensures: build.status = completed
-    ensures: build.completed_at = now
-    ensures: build.ttl_output = ttl_output
-    ensures: build.triple_count = triple_count
-    ensures: build.checksum = checksum
-    ensures: build.resolution = resolution
-    ensures: OntologyBuildCompleted(build: build)
-}
-
-rule FailBuild {
-    when: OntologyBuildCannotContinue(build, reason)
-    requires: build.status = running
-
-    ensures: build.status = failed
-    ensures: build.completed_at = now
-    ensures: build.failure_reason = reason
-    ensures: OntologyBuildFailed(build: build, reason: reason)
-}
-
-invariant ConceptUrisAreUniqueWithinOntology {
-    for a in Concepts:
-        for b in Concepts:
-            a != b and a.ontology = b.ontology implies a.uri != b.uri
-}
-
-invariant RelationshipsStayWithinOntology {
-    for relationship in ConceptRelationships:
-        relationship.predicate != "behavior:composes-into" implies
-            relationship.source.ontology = relationship.target.ontology
-}
-
-invariant RelationshipEdgesAreUnique {
-    for a in ConceptRelationships:
-        for b in ConceptRelationships:
-            a != b implies a.source != b.source or a.target != b.target or a.predicate != b.predicate
 }
 
 invariant DescriptionHistoryIsAppendOnly {
@@ -1827,75 +1832,63 @@ invariant ClaimsCarryResolvableProvenance {
         or declared_basis(claim) != judged_occurrences
 }
 
-invariant ContentHashesDeduplicateSources {
-    for a in RegisteredSources:
-        for b in RegisteredSources:
-            a != b implies a.content_hash != b.content_hash
-}
-
-invariant BuildResolutionScoresAreBounded {
-    for mapping in CanonicalMappings:
-        mapping.similarity >= 0 and mapping.similarity <= 1
-}
-
-invariant CompletedBuildHasSnapshot {
-    for build in OntologyBuilds:
-        build.status = completed implies
-            build.ttl_output != null and build.checksum != null and build.completed_at != null
-}
-
 surface SemanticMemory {
     facing consumer: OntologyConsumer
 
     provides:
-        InitializeOntologyRequested(consumer, name, scope, description, base_uri)
-        ConceptCreationRequested(ontology, definition)
-        ConceptUpdateRequested(ontology, concept, changes)
-        RelationshipCreationRequested(source, target, predicate, metadata)
         BaselineCorpusSeedingRequested(consumer)
-        LearnedRuleExtractionRequested(tree_profile, minimum_confidence)
-        OntologySearchRequested(consumer, ontology, query, scopes, limit, rerank)
         DescriptionSearchRequested(consumer, intent, granularities, limit, rerank)
-        BuildFromSourcesRequested(consumer, name, scope, sources, configuration)
-        EvolveOntologyRequested(consumer, ontology, sources, configuration)
+        DescriptionTargetMergeRequested(consumer, granularity, source_identifier, survivor_identifier)
+        DescriptionTargetDeletionRequested(consumer, granularity, target_identifier)
 
     exposes:
-        Ontology
-        Concept
-        ConceptRelationship
-        TreeProfile
+        graph/Ontology
+        graph/Concept
+        graph/ConceptRelationship
         LivingDescription
-        RegisteredSource
-        OntologyBuild
-        CanonicalMapping
 
     contracts:
-        demands TextEmbedding
         demands SemanticReranking
-        fulfils OntologyExtraction
-        fulfils ScopedConceptLookup
+        fulfils LearningOntology
+        demands graph/ScopedConceptLookup
+        demands graph/CustomOntologyMutation
 
     @guarantee ScopedMemory
-        -- Concept identity and traversal remain ontology scoped. Compatibility
+        -- graph/Concept identity and traversal remain ontology scoped. Compatibility
         -- URI lookup never guesses when multiple ontologies contain the URI.
 
     @guarantee TenantBoundary
-        -- Every command, query, statistic, source, learned artifact, build, and
-        -- canonical mapping is evaluated within the caller's tenant. Equal
+        -- Every command, query, statistic, learned artifact and learning-ontology
+        -- read or write is evaluated within the caller's tenant. Equal
         -- identifiers in a shared store never grant cross-tenant visibility.
 
     @guarantee AuditableEvolution
-        -- Graph changes, description versions, sources, resolution decisions,
-        -- and snapshots remain reconstructable from events.
+        -- Learning-ontology changes and every Living Description version remain
+        -- reconstructable from events. Description history is carried by ORC's
+        -- own decision events: a whole body an earlier ORC recorded keeps its
+        -- event, and a claim decision records its deltas, from which each
+        -- assembled version is re-derived.
+
+    @guarantee ConceptSearchIsTheLibrarys
+        -- ORC stores no embedding on a concept and keeps no concept search of
+        -- its own: searching an ontology's concepts by structure or by meaning
+        -- is the ontology library's search, over the vector and late-interaction
+        -- indexes a host defines. ORC reaches the library only through its
+        -- public interface, never its internal namespaces.
+
+    @guarantee AnyTreeCanRerank
+        -- Any ORC tree can rerank a library search, through a reranker built
+        -- from explicit pointers into the tree's declared blackboard contract:
+        -- where the query and candidates go, which key holds its judgments,
+        -- which field is the score and which marks a candidate unfit. Nothing
+        -- is inferred from outputs; a contract that does not fit is refused
+        -- when the reranker is built, naming the mismatch. The tree's other
+        -- declared judgment fields return as the result's annotations, and a
+        -- run that fails is a failed rerank.
 
     @guarantee RetrySafeMutation
-        -- Repeating a lifecycle mutation with the same command identity returns
-        -- the same generated domain identity and appends no duplicate mutation.
-
-    @guarantee UnifiedManualAndExtractedGraph
-        -- Evolution recognizes manually created ontology and concept events;
-        -- manually authored URI identities remain canonical when extracted
-        -- source material refers to the same concept.
+        -- Graph lifecycle retry safety is supplied by graph/CustomOntologyMutation.
+        -- ORC delegates graph operations directly to that public boundary.
 
     @guarantee ReadWriteOptInSeparation
         -- Description retrieval and description-writing consolidation are
@@ -1903,11 +1896,25 @@ surface SemanticMemory {
         -- classifies its task, and consolidation writes them only while the
         -- tenant's learning setting is on.
 
-    @guarantee ExactIdentitySurvivesRerankerFailure
-        -- A failed semantic reranker normally leaves classification uncertain.
-        -- A behavioral candidate may still match when its canonical summary
-        -- contains every meaningful token of a multi-token query; this narrow
-        -- deterministic identity check does not authorize similarity guesses.
+    @guarantee SignalFailureIsNeverSilent
+        -- A retrieval signal that fails during a learning search fails that
+        -- search, unless the learning system explicitly asks for a partial
+        -- search. A partial search records each signal's status with its
+        -- results, so a degraded classification is visible and attributable.
+
+    @guarantee LegacyEventNamesStayReadable
+        -- Learning history recorded under the earlier shared ontology event
+        -- names replays, counts and guards exactly as history recorded under
+        -- the mechanism-specific names does. Learning history cannot be rebuilt
+        -- from sources, so the earlier names stay readable permanently.
+
+    @guarantee RerankerFailureLeavesClassificationUncertain
+        -- A failed semantic reranker leaves classification uncertain. No
+        -- token or identity shortcut assigns a candidate in its place. A failed
+        -- read of the domain families the reranker is shown is a reranker
+        -- failure: no label is coined from a list that could not be read. The
+        -- stored classification records why the rerank failed: an unusable
+        -- ranking, a timeout, a failed family read or the reranker's error.
 }
 
 -- TRACKED GAP (CC-20 follow-up): the EL-5 penalty pass now carries

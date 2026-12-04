@@ -26,6 +26,7 @@
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -42,7 +43,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cc1-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -232,20 +233,15 @@
   (with-test-ctx [ctx]
     (let [legacy-target (random-uuid)
           claim-target (random-uuid)]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/record-tree-class-description
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :target-id legacy-target
-                :body {:capabilities ["legacy capability"]
-                       :strengths []
-                       :weaknesses []
-                       :representative-uses []
-                       :avoid-when []
-                       :summary "a description written before claims existed"
-                       :version 1
-                       :consolidated-from-event-count 3}}))
+      (legacy-history/append-whole-bodies!
+        ctx [[:tree-class legacy-target {:capabilities ["legacy capability"]
+                                         :strengths []
+                                         :weaknesses []
+                                         :representative-uses []
+                                         :avoid-when []
+                                         :summary "a description written before claims existed"
+                                         :version 1
+                                         :consolidated-from-event-count 3}]])
       (record-deltas! ctx claim-target [(add-delta "a claim-era insight")] 0)
       (is (some? (ontology/get-description ctx :tree-class legacy-target))
           "the legacy fold still produces a description")
@@ -258,12 +254,14 @@
       (record-deltas! ctx target [(add-delta "a real first claim")] 0)
       (let [version-before (count (into [] (es/read (:event-store ctx)
                                                     {:tenant-id (:tenant-id ctx)
-                                                     :types #{:ontology/claim-deltas-recorded}})))]
+                                                     :types #{:living-description/claim-deltas-recorded}})))]
+        (is (= 1 version-before)
+            "the first batch IS durable under the current name — the count below is not an empty-equals-empty pass")
         (record-deltas! ctx target [] 1)
         (is (= version-before
                (count (into [] (es/read (:event-store ctx)
                                         {:tenant-id (:tenant-id ctx)
-                                         :types #{:ontology/claim-deltas-recorded}}))))
+                                         :types #{:living-description/claim-deltas-recorded}}))))
             "an empty batch appends NO :claim-deltas-recorded — a consolidation
              that proposed nothing must not look like one that learned")
         (is (= 1 (count (ontology/get-claims ctx :tree-class target)))

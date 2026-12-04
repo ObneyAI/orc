@@ -28,6 +28,9 @@
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
             [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.evaluation.interface]
+            [ai.obney.orc.evaluation.interface.schemas]
+            [ai.obney.orc.evaluation.core.commands]
             [clojure.test :refer [deftest is testing]]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.orc-service.interface.schemas]
@@ -61,7 +64,7 @@
   [processor-names]
   (let [event-pubsub (pubsub/start {:type :core-async :topic-fn :event/type})
         cache-dir (str "/tmp/rr21-coherence-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base {:event-pubsub event-pubsub
               :event-store (es/start {:conn {:type :in-memory}
                                      :event-pubsub event-pubsub
@@ -90,6 +93,13 @@
         (doseq [c (.listFiles f)] (.delete c))
         (.delete f)))))
 
+(defn- set-learning-on! [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true})))
+
 (defmacro with-ctx [[b procs] & body]
   `(let [~b (create-context ~procs)] (try ~@body (finally (stop-context ~b)))))
 
@@ -112,7 +122,7 @@
 (def ^:private shape-x [:sequence [:code {:reads [:doc] :writes [:summary]}] [:final {:keys [:summary]}]])
 
 (defn- classify! [ctx sheet tick node class]
-  (cmd! ctx :ontology/assign-task-class
+  (cmd! ctx :classification/assign-task-class
         {:source-sheet-id sheet :source-tick-id tick :source-node-id node
          :assigned-tree-id class :confidence 0.95 :top-candidates []
          :reasoning "rr21" :was-fresh-mint? false}))
@@ -133,7 +143,7 @@
                                               :types #{:sheet/node-execution-completed}
                                               :tags #{[:tick tick]}})
                  (into []) last :event/id)]
-    (cmd! ctx :ontology/record-tree-class-occurrence
+    (cmd! ctx :harvest/record-tree-class-occurrence
           {:source-sheet-id sheet :source-tick-id tick :source-node-id node
            :source-completion-event-id cid :assigned-tree-id class :verdict status})))
 
@@ -260,14 +270,15 @@
 (deftest the-observed-distribution-is-recorded-durably-on-every-verdict-occurrence
   (testing "rule ReportSuccessfulShapeCoherence: each TreeClassOccurrenceRecorded yields one ShapeCoherenceReported"
     (with-ctx [ctx #{:ontology/on-tree-class-check-harvest}]
+      (set-learning-on! ctx)
       (let [class (random-uuid)]
         (campaign! ctx class [[shape-x :failure] [shape-a :success]] :success)
         (campaign! ctx class [[shape-a :success]] :failure)
         (campaign! ctx class [[shape-b :success]] :success)
         (is (settle-until! (fn [] (= 3 (count (filter #(= class (:tree-class %))
-                                                     (events ctx :ontology/shape-coherence-reported))))))
+                                                     (events ctx :harvest/shape-coherence-reported))))))
             "one durable report per verdict occurrence (success, failure and success all trigger the rule)")
-        (let [reports (->> (events ctx :ontology/shape-coherence-reported)
+        (let [reports (->> (events ctx :harvest/shape-coherence-reported)
                            (filter #(= class (:tree-class %)))
                            (sort-by :verdict-occurrences))
               last-report (last reports)]

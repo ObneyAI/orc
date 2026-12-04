@@ -29,7 +29,7 @@
 
 (defn- set-share! [ctx share]
   (cp/process-command
-    (assoc ctx :command {:command/name :ontology/set-evidence-fact-share
+    (assoc ctx :command {:command/name :living-description/set-evidence-fact-share
                          :command/id (random-uuid)
                          :command/timestamp (time/now)
                          :share share})))

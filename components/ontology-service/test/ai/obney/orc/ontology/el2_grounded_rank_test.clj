@@ -12,17 +12,17 @@
 
    The load-bearing scope detail (the E3.5 wrong-scope trap): behavioral and
    minted tree-class bodies are recorded under :target-type :tree-fingerprint
-   (mint-behavioral-subtree / record-tree-description), even though the
+   (mint-behavioral-subtree / record-seed!), even though the
    candidate's :document-metadata :granularity reads :behavioral-subtree.
    A naive get-description keyed on the candidate's stated granularity returns
    nil and ships a no-op. The :behavioral-scope-mismatch test below proves the
    enrichment fetches from the right scope."
-  (:require [ai.obney.orc.ontology.core.logic :as logic]
+  (:require [ai.obney.orc.ontology.core.queries :as queries]
+            [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-v3.interface.schemas]
@@ -37,7 +37,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/el2-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)]
     {:event-store event-store
      :cache cache
@@ -62,22 +62,12 @@
   `(let [~sym (create-context)]
      (try ~@body (finally (stop-context ~sym)))))
 
-(defn- fake-list-indexes [_ctx & _opts]
-  [{:index-name "ontology-descriptions"
-    :index-id   (random-uuid)
-    :created-at "2026-05-28T00:00:00Z"}])
 
-(defmacro with-discoverable-index [& body]
-  `(with-redefs [colbert/list-indexes fake-list-indexes]
-     ~@body))
+
+
 
 (defn- record-body! [ctx target-id body]
-  (cp/process-command
-    (assoc ctx :command {:command/name :ontology/record-tree-description
-                         :command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :target-id target-id
-                         :body body})))
+  (ontology/record-seed! ctx :tree-fingerprint {:target-id target-id :body body}))
 
 (defn- principle-entry [m]
   (merge {:trait "t" :confidence 0.8 :evidence-count 3} m))
@@ -126,8 +116,8 @@
                            :document_metadata {:granularity "tree-fingerprint"
                                                :target-id (str tid)
                                                :confidence 0.7 :last-update "2026"}}]]
-          (with-discoverable-index
-           (with-redefs [colbert/search (fn [_ _] candidates)
+          (do
+           (with-redefs [queries/recall-descriptions (fn [_ _] (mapv logic/normalize-search-result candidates))
                          logic/reranker-rerank! stub]
              (ontology/search-descriptions ctx {:query "rename calc" :rerank-with-intent "y" :k 3})
              (let [given (first @capture)]
@@ -162,8 +152,8 @@
                            :document_metadata {:granularity "behavioral-subtree"
                                                :target-id (str tid)
                                                :confidence 0.7 :last-update "2026"}}]]
-          (with-discoverable-index
-           (with-redefs [colbert/search (fn [_ _] candidates)
+          (do
+           (with-redefs [queries/recall-descriptions (fn [_ _] (mapv logic/normalize-search-result candidates))
                          logic/reranker-rerank! stub]
              (ontology/search-descriptions ctx {:query "refactor" :rerank-with-intent "y" :k 3})
              (let [given (first @capture)]
@@ -185,8 +175,8 @@
                            :document_metadata {:granularity "tree-fingerprint"
                                                :target-id (str tid)
                                                :confidence 0.7 :last-update "2026"}}]]
-          (with-discoverable-index
-           (with-redefs [colbert/search (fn [_ _] candidates)
+          (do
+           (with-redefs [queries/recall-descriptions (fn [_ _] (mapv logic/normalize-search-result candidates))
                          logic/reranker-rerank! (fn [_ {:keys [candidates]}]
                                             (mapv (fn [c] {:document-id (:document-id c)
                                                            :reasoning "r" :fitness-score 0.9})
@@ -220,8 +210,8 @@
                            :document_metadata {:granularity "tree-fingerprint"
                                                :target-id (str tid)
                                                :confidence 0.7 :last-update "2026"}}]]
-          (with-discoverable-index
-           (with-redefs [colbert/search (fn [_ _] candidates)
+          (do
+           (with-redefs [queries/recall-descriptions (fn [_ _] (mapv logic/normalize-search-result candidates))
                          logic/reranker-rerank! stub]
              (ontology/search-descriptions ctx
                {:query "rename calc" :rerank-with-intent "y" :k 3
@@ -246,8 +236,8 @@
                            :document_metadata {:granularity "tree-fingerprint"
                                                :target-id (str tid)
                                                :confidence 0.7 :last-update "2026"}}]]
-          (with-discoverable-index
-           (with-redefs [colbert/search (fn [_ _] candidates)
+          (do
+           (with-redefs [queries/recall-descriptions (fn [_ _] (mapv logic/normalize-search-result candidates))
                          logic/reranker-rerank! stub]
              (ontology/search-descriptions ctx
                {:query "rename calc" :rerank-with-intent "y" :k 3})

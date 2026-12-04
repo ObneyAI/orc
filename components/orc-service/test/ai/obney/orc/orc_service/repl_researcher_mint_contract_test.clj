@@ -3,7 +3,10 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [malli.core :as m]
+            [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.grain.time.interface :as time]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
@@ -13,6 +16,17 @@
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.core.logic :as service-logic]
             [ai.obney.orc.orc-service.core.todo-processors :as service-processors]))
+
+(defn- learning-on!
+  "A researcher is offered minting only while the tenant's learning setting is on, so a
+   test of the mint turns it on with the real command."
+  [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true}))
+  ctx)
 
 (def ^:private mint-body
   {:capabilities ["preserve independently verified claims across branches"]
@@ -42,7 +56,8 @@
 (deftest det-e2e-163-phase1-always-receives-authoritative-mint-contract
   (testing "classifier-disabled Phase 1 receives the exact contract and can mint durably"
     (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
-      (let [captured (atom nil)
+      (let [_ (learning-on! ctx)
+            captured (atom nil)
             definition
             (sheet/workflow "det-e2e-163-mint-contract"
               (sheet/blackboard {:question :string :answer :string})
@@ -69,7 +84,7 @@
                 inputs (:inputs @captured)
                 module (:module @captured)
                 audits (into []
-                             (comp (filter #(= :ontology/behavioral-subtree-minted
+                             (comp (filter #(= :classification/behavioral-subtree-minted
                                                (:event/type %)))
                                    (filter #(= "det-e2e-163-evidence-reconciliation"
                                                (:name %))))
@@ -100,6 +115,7 @@
                       :tenant-id (:tenant-id ctx)
                       :cache (:cache ctx)
                       :command-registry {}
+                      :mint-offered? true
                       :sheet-id (random-uuid)
                       :tick-id (random-uuid)})
             result (service-logic/execute-rlm-code
@@ -117,4 +133,4 @@
            clojure.lang.ExceptionInfo
            #"mint-behavior.*schema.*name.*body.*parent-behavior"
            (#'service-logic/registered-mint-behavior-contract
-            {:ontology/mint-behavioral-subtree identity}))))))
+            {:classification/mint-behavioral-subtree identity}))))))

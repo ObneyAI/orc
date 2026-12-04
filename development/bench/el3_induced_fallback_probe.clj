@@ -6,19 +6,19 @@
    (maybe-auto-classify-and-set-context) with REAL grain and asserts, by
    READING THE EVENT STORE BACK:
      (1) classify-task / classify-behaviors return :outcome :uncertain.
-     (2) NO :ontology/task-classified event lands (no assign-task-class
+     (2) NO :classification/task-classified event lands (no assign-task-class
          dispatched → no fresh-mint, no class creation/accrual).
-     (3) the node :context is STILL set with the rerank-fallback? caution.
+     (3) the node classification is STILL set with the rerank-fallback? caution.
 
    Detect-and-defer (ADR 0015): :uncertain creates/captures NOTHING.
 
    Run (pure-JVM ColBERT signal — no venv, no bridge):
      OPENROUTER_API_KEY=... \\
      clojure -M:dev -m el3-induced-fallback-probe"
-  (:require [runner]
+  (:require [ai.obney.orc.orc-service.interface :as orc]
+            [runner]
             [ai.obney.orc.ontology.interface :as ont]
             [ai.obney.orc.orc-service.core.todo-processors :as otp]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
@@ -76,30 +76,29 @@
             wedge-ctx (assoc ctx :sheet-id sheet-id :tick-id tick-id)
             before (count (into [] (es/read (:event-store ctx)
                                             {:tenant-id (:tenant-id ctx)
-                                             :types #{:ontology/task-classified}})))]
+                                             :types (orc/name-types :classification/task-classified)})))]
         (with-redefs [ontology-logic/reranker-rerank! (fn [& _] (throw (ex-info "induced reranker failure (EL-3 probe)" {})))]
           (let [result-node (otp/maybe-auto-classify-and-set-context node wedge-ctx)
                 after-events (into [] (es/read (:event-store ctx)
                                                {:tenant-id (:tenant-id ctx)
-                                                :types #{:ontology/task-classified}}))
+                                                :types (orc/name-types :classification/task-classified)}))
                 this-node-events (filter #(= (:id node) (:source-node-id %)) after-events)]
             (println "  task-classified events BEFORE wedge:" before)
             (println "  task-classified events AFTER wedge :" (count after-events)
                      " (for THIS node:" (count this-node-events) ")")
             (println "  >>> NO new assign-task-class event for this node? ="
                      (zero? (count this-node-events)) " <<<")
-            (println "  node :context set? =" (some? (:context result-node)))
+            (println "  node classification set? =" (some? (:orc.runtime/classification result-node)))
             (println "  context structural :rerank-fallback? caution ="
-                     (get-in result-node [:context :r05-classifier :structural :rerank-fallback?]))
+                     (get-in result-node [:orc.runtime/classification :r05-classifier :structural :rerank-fallback?]))
             (println "  context behavioral :rerank-fallback? caution ="
-                     (get-in result-node [:context :r05-classifier :behavioral :rerank-fallback?]))
+                     (get-in result-node [:orc.runtime/classification :r05-classifier :behavioral :rerank-fallback?]))
             (let [pass (and (zero? (count this-node-events))
-                            (some? (:context result-node)))]
+                            (some? (:orc.runtime/classification result-node)))]
               (println "\n=== PROBE VERDICT:" (if pass "PASS — uncertain deferred, NOTHING created, caution surfaced"
                                                   "FAIL — uncertainty still created/assigned") "==="))))))
     (catch Throwable t
       (println "ERROR:" (.getMessage t)) (.printStackTrace t))
     (finally
       (try (runner/stop!) (catch Throwable _ nil))
-      (try (colbert/stop-bridge!) (catch Throwable _ nil))
       (shutdown-agents))))

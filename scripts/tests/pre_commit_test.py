@@ -37,6 +37,7 @@ class PreCommitTest(unittest.TestCase):
             "scripts/lint_code_comments.bb",
             "scripts/lint_explicit_dependencies.bb",
             "scripts/lint_no_declare.bb",
+            "scripts/lint_no_private_ontology_requires.bb",
             "scripts/lint_no_sql_delete.bb",
             "scripts/lint_service_components.bb",
             "scripts/lint_grain_declarations.bb",
@@ -45,7 +46,11 @@ class PreCommitTest(unittest.TestCase):
             "scripts/lint_grain_logic.bb",
             "scripts/lint_read_model_versions.bb",
             "scripts/lint_no_any_schemas.bb",
+            "scripts/lint_legacy_ontology_names.bb",
+            "scripts/lint_package_disjointness.bb",
+            "components/orc-service/src/ai/obney/orc/orc_service/core/names.clj",
         ):
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, self.repo / name)
         self.run_command("git", "init", "--quiet")
         self.run_command("git", "config", "user.name", "Hook Test")
@@ -69,10 +74,10 @@ class PreCommitTest(unittest.TestCase):
         self.assertIn("staged index must include scripts/lint.sh", self.commit(succeeds=False))
 
     def test_renamed_service_keeps_its_public_namespace_and_layout_gate(self):
-        root = "components/colbert-service/src/ai/obney/orc/colbert/"
+        root = "components/gepa-service/src/ai/obney/orc/gepa/"
         self.write(root + "interface/schemas.clj", "(ns fixture.schemas)")
         self.write(root + "core/helper.clj", "(defn misplaced [] 1)")
-        self.run_command("git", "add", "components/colbert-service")
+        self.run_command("git", "add", "components/gepa-service")
         self.assertIn("Backend function misplaced", self.commit(succeeds=False))
 
     def test_unsuffixed_brick_cannot_own_grain_declarations(self):

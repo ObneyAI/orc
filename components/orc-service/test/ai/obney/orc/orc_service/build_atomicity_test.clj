@@ -52,7 +52,7 @@
         event-store (es/start {:conn {:type :in-memory}
                                :event-pubsub nil
                                :logger nil})
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     {:event-store event-store
      :cache cache
      :tenant-id (random-uuid)
@@ -66,7 +66,7 @@
         event-store (es/start {:conn {:type :sqlite
                                       :database-file db-file
                                       :maximum-pool-size 4}})
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     {:event-store event-store
      :cache cache
      :tenant-id (random-uuid)

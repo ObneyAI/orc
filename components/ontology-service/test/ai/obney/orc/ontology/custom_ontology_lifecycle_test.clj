@@ -1,7 +1,6 @@
 (ns ai.obney.orc.ontology.custom-ontology-lifecycle-test
   (:require [clojure.test :refer [deftest is testing]]
-            [ai.obney.orc.ontology.interface :as ontology]
-            [ai.obney.orc.ontology.interface.evolutionary :as evolutionary]
+            [ai.obney.ontology.interface :as ontology]
             [ai.obney.orc.ontology.test-helpers :as h]
             [ai.obney.grain.event-store-v3.interface :as es]))
 
@@ -19,6 +18,12 @@
       (is (uuid? ontology-id))
       (is (= {:ontology-id ontology-id
               :name "Sormo principal ontology"
+              :revision 1
+              :predicate-policies {"skos:broader" {:hierarchical? true :inverse "skos:narrower"}
+                                   "skos:narrower" {:inverse "skos:broader"}
+                                   "skos:related" {:symmetric? true}
+                                   "owl:sameAs" {:symmetric? true :transitive? true}
+                                   "rdfs:subClassOf" {:hierarchical? true}}
               :scope :custom
               :description "Persistent principal concepts"
               :base-uri "urn:sormo:principal:"
@@ -60,7 +65,7 @@
         (ai.obney.grain.read-model-processor-v2.interface/l1-clear!)
         (let [updated (ontology/update-concept!
                        ctx ontology-id (:concept-id child)
-                       {:description "An evolved preference for concise updates"})]
+                       {:changes {:description "An evolved preference for concise updates"}})]
           (is (= (:concept-id child) (:concept-id updated)))
           (is (= "An evolved preference for concise updates"
                  (:description (ontology/get-concept-by-uri
@@ -82,13 +87,12 @@
 
 (deftest custom-ontology-lifecycle-is-tenant-isolated-and-replayable
   (h/with-test-context [base]
-    (let [shared-id (random-uuid)
-          ctx-a (assoc base :tenant-id (random-uuid))
+    (let [ctx-a (assoc base :tenant-id (random-uuid))
           ctx-b (assoc base :tenant-id (random-uuid))
-          _ (ontology/create-ontology! ctx-a
-                                       {:command/id shared-id
+          shared-id (:ontology-id (ontology/create-ontology! ctx-a
+                                       {:request-id (random-uuid)
                                         :name "Tenant A"
-                                        :scope :custom})]
+                                        :scope :custom}))]
       (is (= "Tenant A" (:name (ontology/get-ontology ctx-a shared-id))))
       (is (nil? (ontology/get-ontology ctx-b shared-id)))
       (is (anomaly? (ontology/create-concept!
@@ -103,7 +107,7 @@
 (deftest public-create-is-idempotent-for-the-same-command-id
   (h/with-test-context [ctx]
     (let [command-id (random-uuid)
-          params {:command/id command-id
+          params {:request-id command-id
                   :name "Retry-safe ontology"
                   :scope :custom
                   :base-uri "urn:retry:"}
@@ -139,7 +143,7 @@
                                   ctx-b ontology-b "urn:same:concept"))))
       (is (nil? (ontology/get-ontology ctx-a ontology-b)))
       (is (anomaly? (ontology/update-concept!
-                     ctx-b ontology-a (:concept-id concept-a) {:label "stolen"})))
+                     ctx-b ontology-a (:concept-id concept-a) {:changes {:label "stolen"}})))
       (is (anomaly? (ontology/create-relationship!
                      ctx-a {:source-ontology-id ontology-a
                             :target-ontology-id ontology-b
@@ -147,7 +151,7 @@
                             :target-uri "urn:same:concept"
                             :predicate "behavior:composes-into"}))))))
 
-(deftest same-tenant-uri-collision-is-unambiguous-only-when-scoped
+(deftest same-tenant-uri-collision-is-resolved-by-ontology-id
   (h/with-test-context [ctx]
     (let [one (:ontology-id (ontology/create-ontology!
                              ctx {:name "One" :scope :custom}))
@@ -159,85 +163,8 @@
       (ontology/create-concept! ctx two
                                 {:uri "urn:collision" :label "Two"
                                  :description "Two" :scope :custom})
-      (is (nil? (ontology/get-concept-by-uri ctx "urn:collision")))
       (is (= "One" (:label (ontology/get-concept-by-uri ctx one "urn:collision"))))
       (is (= "Two" (:label (ontology/get-concept-by-uri ctx two "urn:collision")))))))
-
-(deftest manually-created-ontology-can-enter-the-evolutionary-lifecycle
-  (h/with-test-context [ctx]
-    (let [ontology-id (:ontology-id
-                       (ontology/create-ontology!
-                        ctx {:name "Manual then evolved"
-                             :scope :custom
-                             :base-uri "urn:manual:"}))
-          manual (ontology/create-concept!
-                  ctx ontology-id
-                  {:uri "urn:manual:canonical"
-                   :label "Canonical manual concept"
-                   :description "Must keep its stable identity"
-                   :scope :custom
-                   :provenance {:kind :human-authored}})
-          evolved (evolutionary/evolve ctx {:ontology-id ontology-id
-                                             :sources []})
-          projected (ontology/get-concept-by-uri
-                     ctx ontology-id "urn:manual:canonical")]
-      (is (not (anomaly? evolved)) (pr-str evolved))
-      (is (= (:concept-id manual) (:id projected)))
-      (is (= :human-authored (get-in projected [:provenance :kind]))))))
-
-(deftest registered-rdf-source-evolves-the-manual-graph
-  (h/with-test-context [ctx]
-    (let [ontology-id (:ontology-id
-                       (ontology/create-ontology!
-                        ctx {:name "Sormo source evolution"
-                             :scope :custom
-                             :base-uri "urn:sormo:"}))
-          manual (ontology/create-concept!
-                  ctx ontology-id
-                  {:uri "urn:sormo:canonical"
-                   :label "Principal canonical concept"
-                   :description "Manual identity wins URI resolution"
-                   :scope :custom
-                   :provenance {:kind :human-authored
-                                :created-by "principal:test"}})
-          rdf (str "<urn:sormo:canonical> "
-                   "<http://www.w3.org/2000/01/rdf-schema#label> "
-                   "\"Extracted duplicate label\" .\n"
-                   "<urn:sormo:imported> "
-                   "<http://www.w3.org/2000/01/rdf-schema#label> "
-                   "\"Imported concept\" .\n"
-                   "<urn:sormo:imported> "
-                   "<http://www.w3.org/2004/02/skos/core#definition> "
-                   "\"Imported description\" .\n"
-                   "<urn:sormo:imported> "
-                   "<http://www.w3.org/2004/02/skos/core#broader> "
-                   "<urn:sormo:canonical> .\n")
-          evolved (evolutionary/evolve
-                   ctx {:ontology-id ontology-id
-                        :sources [{:path "memory://sormo-concepts.nt"
-                                   :type "rdf"
-                                   :content rdf}]})
-          manual-after (ontology/get-concept-by-uri
-                        ctx ontology-id "urn:sormo:canonical")
-          imported (ontology/get-concept-by-uri
-                    ctx ontology-id "urn:sormo:imported")]
-      (is (not (anomaly? evolved)) (pr-str evolved))
-      (is (= (:concept-id manual) (:id manual-after)))
-      (is (= "Principal canonical concept" (:label manual-after)))
-      (is (= :human-authored (get-in manual-after [:provenance :kind])))
-      (is (uuid? (:id imported)))
-      (is (= "Imported concept" (:label imported)))
-      (is (= "Imported description" (:description imported)))
-      (is (= :source-extracted (get-in imported [:provenance :kind])))
-      (is (string? (get-in imported [:provenance :source-reference])))
-      (is (= #{"urn:sormo:canonical"} (:broader imported)))
-      (let [before-replay {:manual manual-after :imported imported}]
-        (ai.obney.grain.read-model-processor-v2.interface/l1-clear!)
-        (is (= before-replay
-               {:manual (ontology/get-concept-by-uri
-                         ctx ontology-id "urn:sormo:canonical")
-                :imported (ontology/get-concept-by-uri
-                           ctx ontology-id "urn:sormo:imported")}))))))
 
 (deftest concept-update-and-relationship-retries-are-idempotent
   (h/with-test-context [ctx]
@@ -248,7 +175,7 @@
                   {:uri "urn:retry:parent" :label "Parent"
                    :description "Parent" :scope :custom})
           concept-command-id (random-uuid)
-          concept-params {:command/id concept-command-id
+          concept-params {:request-id concept-command-id
                           :uri "urn:retry:child" :label "Child"
                           :description "Child" :scope :custom
                           :broader ["urn:retry:parent"]}
@@ -257,12 +184,12 @@
           update-id (random-uuid)
           update-1 (ontology/update-concept!
                     ctx ontology-id (:concept-id child-1)
-                    {:label "Updated child"} {:command/id update-id})
+                    {:changes {:label "Updated child"} :request-id update-id})
           update-2 (ontology/update-concept!
                     ctx ontology-id (:concept-id child-1)
-                    {:label "Updated child"} {:command/id update-id})
+                    {:changes {:label "Updated child"} :request-id update-id})
           relationship-id (random-uuid)
-          edge {:command/id relationship-id
+          edge {:request-id relationship-id
                 :source-ontology-id ontology-id
                 :target-ontology-id ontology-id
                 :source-uri "urn:retry:child"
@@ -271,16 +198,16 @@
           edge-1 (ontology/create-relationship! ctx edge)
           edge-2 (ontology/create-relationship! ctx edge)
           events (into [] (es/read (:event-store ctx) {:tenant-id (:tenant-id ctx)}))]
-      (is (= concept-command-id (:concept-id child-1) (:concept-id child-2)))
+      (is (= (:concept-id child-1) (:concept-id child-2)))
       (is (= (:concept-id update-1) (:concept-id update-2)))
-      (is (= relationship-id (:relationship-id edge-1) (:relationship-id edge-2)))
+      (is (= (:relationship-id edge-1) (:relationship-id edge-2)))
       (is (= 1 (count (filter #(and (= :ontology/concept-created (:event/type %))
-                                    (= concept-command-id (:concept-id %)))
+                                    (= concept-command-id (:request-id %)))
                               events))))
-      (is (= 1 (count (filter #(= update-id (:update-id %)) events))))
-      (is (= 1 (count (filter #(= relationship-id (:relationship-id %)) events))))
+      (is (= 1 (count (filter #(= update-id (:request-id %)) events))))
+      (is (= 1 (count (filter #(= relationship-id (:request-id %)) events))))
       (is (= (:concept-id parent)
-             (:id (ontology/get-concept-by-uri ctx ontology-id "urn:retry:parent")))))))
+             (:concept-id (ontology/get-concept-by-uri ctx ontology-id "urn:retry:parent")))))))
 
 (deftest invalid-graph-mutations-are-rejected
   (h/with-test-context [ctx]
@@ -304,7 +231,7 @@
                      ctx ontology-id (:concept-id one) {})))
       (is (anomaly? (ontology/update-concept!
                      ctx ontology-id (:concept-id one)
-                     {:broader ["urn:two"]})))
+                     {:changes {:broader ["urn:two"]}})))
       (is (anomaly? (ontology/create-relationship!
                      ctx {:source-ontology-id ontology-id
                           :target-ontology-id ontology-id
@@ -321,4 +248,6 @@
                           :source-uri "urn:one" :target-uri "urn:two"
                           :predicate "unsupported"})))
       (is (= (:concept-id two)
-             (:id (ontology/get-concept-by-uri ctx ontology-id "urn:two")))))))
+             (:concept-id (ontology/get-concept-by-uri ctx ontology-id "urn:two")))))))
+
+

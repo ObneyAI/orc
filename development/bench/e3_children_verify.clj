@@ -20,9 +20,10 @@
             [runner]
             [ai.obney.orc.ontology.interface :as ont]
             [ai.obney.orc.orc-service.core.todo-processors :as otp]
-            [ai.obney.orc.colbert.interface :as colbert]
             [clojure.string :as str]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.orc.ontology.core.queries :as ontology-queries]
             [ai.obney.orc.ontology.core.commands :as ontology-commands]))
 
@@ -99,22 +100,26 @@
     (let [ctx (runner/current-context)]
 
       (println "\n--- HARNESS SANITY ---")
-      (let [idxs (filter #(= "ontology-descriptions" (:index-name %)) (colbert/list-indexes ctx))]
-        (println "ontology-descriptions indexes built:" (count idxs)))
+      (println "descriptions in the description index:"
+               (:indexed (ontology-lib/index-status ctx learning/learning-ontology-id
+                                                     ont/description-index-id)))
 
       (println "\n--- READ-MODEL: children landed at stable derived ids + parent edge ---")
       (doseq [[name parent] children]
         (let [id (derive-child-id name parent)
               body (ont/get-description ctx :tree-fingerprint id)
-              child-uri (str "behavioral-subtree:" id)
-              parent-uri (str "behavioral-subtree:" parent)
-              concept (ont/get-concept-by-uri ctx child-uri)]
+              child-uri (ontology-logic/learning-target-uri :tree-fingerprint id)
+              parent-uri (ontology-logic/learning-target-uri :tree-fingerprint parent)
+              broader-edge? (some #(and (= child-uri (:source-uri %)) (= "skos:broader" (:predicate %))
+                                        (= parent-uri (:target-uri %)))
+                                  (ontology-lib/get-relationships ctx learning/learning-ontology-id))
+              concept (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id child-uri)]
           (println (format "  %-28s id=%s landed=%s scope=%s parent-stamped=%s skos:broader->parent=%s"
                            name id
                            (some? body)
                            (:scope body)
                            (= parent (:parent-behavior body))
-                           (boolean (and concept (contains? (:broader concept) parent-uri)))))))
+                           (boolean (and concept broader-edge?))))))
 
       (println "\n--- STABLE ID ON RE-MINT (same id twice) ---")
       (let [[n p] (first children)
@@ -151,7 +156,7 @@
                                   :rerank-fallback? (:rerank-fallback? r)}}
             node {:id (random-uuid) :type :repl-researcher :name "verify"
                   :instruction instruction
-                  :context {:tree-id (random-uuid) :r05-classifier payload}}
+                  :orc.runtime/classification {:tree-id (random-uuid) :r05-classifier payload}}
             result (otp/apply-r05-classifier-context node ctx)]
         (println (:instruction result)))
 
@@ -173,5 +178,4 @@
       (.printStackTrace t))
     (finally
       (try (runner/stop!) (catch Throwable _ nil))
-      (try (colbert/stop-bridge!) (catch Throwable _ nil))
       (shutdown-agents))))

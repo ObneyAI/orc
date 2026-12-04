@@ -20,7 +20,7 @@
             [ai.obney.grain.time.interface :as time]))
 
 (defn- mint-command [parent-id child-id label]
-  {:command/name :ontology/mint-domain-child
+  {:command/name :classification/mint-domain-child
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :parent-tree-id parent-id
@@ -75,7 +75,7 @@
       (let [ctx (assoc base :command-registry (cp/global-command-registry))
             sheet-id (random-uuid) tick-id (random-uuid) node-id (random-uuid)
             deferral (fn [source]
-                       {:command/name :ontology/record-task-classification-deferral
+                       {:command/name :classification/record-task-classification-deferral
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :source-sheet-id sheet-id
@@ -87,7 +87,7 @@
             deferred (fn []
                        (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/task-classification-deferred}
+                                          :types #{:classification/task-classification-deferred}
                                           :tags #{[:tick tick-id]}})))]
         (dispatch! ctx (deferral :domain-coverage))
         (let [second-result (dispatch! ctx (deferral :domain-coverage))]

@@ -40,7 +40,7 @@
   (swap! judge-calls update :published (fnil conj []) inputs)
   {:score 0.75 :feedback "recorded"})
 
-(def ^:private io [:map-of :keyword [:any {:description "any value"}]])
+(def ^:private io (evaluation/host-values "any value"))
 
 (defn- judge-workflow [record-fn]
   (sheet/workflow (str "s9c-judge-" (random-uuid))

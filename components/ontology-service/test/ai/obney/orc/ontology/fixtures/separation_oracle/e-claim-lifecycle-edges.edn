@@ -1,0 +1,924 @@
+{:scenario :e-claim-lifecycle-edges,
+ :covers
+ [:consolidator/add
+  :consolidator/contradict
+  :consolidator/support
+  :lifecycle/authored-claim-validated-at-creation
+  :lifecycle/excluded-ungrounded-delta
+  :lifecycle/retirement-at-exhausted-support
+  :lifecycle/stale-version-refusal
+  :lifecycle/status-demotion
+  :lifecycle/status-promotion],
+ :events
+ [{:assigned-tree-id #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :classified-at "2026-11-27T18:44:48.404037-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "010444e8-7f49-43a7-acb7-645b16c2c976",
+   :source-tick-id #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd",
+   :event/tags
+   #{[:description-target #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871"]
+     [:tick #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.404183Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a194-702f-adff-be7a78d9c6e2",
+   :confidence 0.95,
+   :source-sheet-id #uuid "a5200c96-de63-4912-b612-9ee4dad5e639",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:48.404606Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "a5200c96-de63-4912-b612-9ee4dad5e639"]
+     [:node #uuid "fa8c2782-7986-4dc2-a021-28050deb0d80"]
+     [:tick #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.404914Z",
+   :node-id #uuid "fa8c2782-7986-4dc2-a021-28050deb0d80",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "a5200c96-de63-4912-b612-9ee4dad5e639",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a194-7031-b131-114e4c89bda4"}
+  {:assigned-tree-id #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :classified-at "2026-11-27T18:44:48.405491-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "9c989a88-453a-44e5-b1b8-b78d29e202b7",
+   :source-tick-id #uuid "4ea0a2b2-46ea-4a7e-8aa2-2d8f51f49c83",
+   :event/tags
+   #{[:tick #uuid "4ea0a2b2-46ea-4a7e-8aa2-2d8f51f49c83"]
+     [:description-target
+      #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.405578Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a195-7088-ba08-5e8e6d9b479c",
+   :confidence 0.95,
+   :source-sheet-id #uuid "e6d0d0c6-19b3-410a-b8a2-1c9328efe9f7",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "4ea0a2b2-46ea-4a7e-8aa2-2d8f51f49c83",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:48.405881Z",
+   :dimensions [],
+   :event/tags
+   #{[:tick #uuid "4ea0a2b2-46ea-4a7e-8aa2-2d8f51f49c83"]
+     [:node #uuid "08abed98-3eb0-4207-ace1-f7a9492ef5fa"]
+     [:sheet #uuid "e6d0d0c6-19b3-410a-b8a2-1c9328efe9f7"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.405944Z",
+   :node-id #uuid "08abed98-3eb0-4207-ace1-f7a9492ef5fa",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "e6d0d0c6-19b3-410a-b8a2-1c9328efe9f7",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a195-708a-8fd3-49434c72b657"}
+  {:assigned-tree-id #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :classified-at "2026-11-27T18:44:48.406168-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "ae7e3d4d-a273-4645-82c4-36d0e25f10e4",
+   :source-tick-id #uuid "7fc22ffe-e85a-4c69-b059-8bf366eda8e7",
+   :event/tags
+   #{[:description-target #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871"]
+     [:tick #uuid "7fc22ffe-e85a-4c69-b059-8bf366eda8e7"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.406247Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a196-70e3-956f-434b60b1882b",
+   :confidence 0.95,
+   :source-sheet-id #uuid "c6ee7f5b-2772-4803-8d73-05f1ad93cccf",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "7fc22ffe-e85a-4c69-b059-8bf366eda8e7",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:48.406339Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "c6ee7f5b-2772-4803-8d73-05f1ad93cccf"]
+     [:tick #uuid "7fc22ffe-e85a-4c69-b059-8bf366eda8e7"]
+     [:node #uuid "630abd91-49c2-467a-90c7-8552e06e2176"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.406407Z",
+   :node-id #uuid "630abd91-49c2-467a-90c7-8552e06e2176",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "c6ee7f5b-2772-4803-8d73-05f1ad93cccf",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a196-70e5-99e9-245d148679fa"}
+  {:assigned-tree-id #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :classified-at "2026-11-27T18:44:48.406528-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "d04fd705-69ce-4f7d-8285-2a9e7eeda30a",
+   :source-tick-id #uuid "66f6e0f7-3d71-411a-a052-a8a7f80caa39",
+   :event/tags
+   #{[:tick #uuid "66f6e0f7-3d71-411a-a052-a8a7f80caa39"]
+     [:description-target
+      #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.406610Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a196-70e7-b8d4-9bc9166f3efc",
+   :confidence 0.95,
+   :source-sheet-id #uuid "32b3f769-e921-4683-af67-1edd889788a8",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "66f6e0f7-3d71-411a-a052-a8a7f80caa39",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:48.406709Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "32b3f769-e921-4683-af67-1edd889788a8"]
+     [:tick #uuid "66f6e0f7-3d71-411a-a052-a8a7f80caa39"]
+     [:node #uuid "5dd4ba34-411c-45f4-b20e-06ad3a94de03"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.406770Z",
+   :node-id #uuid "5dd4ba34-411c-45f4-b20e-06ad3a94de03",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "32b3f769-e921-4683-af67-1edd889788a8",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a196-70e9-b13b-4f8b3045a725"}
+  {:assigned-tree-id #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :classified-at "2026-11-27T18:44:48.406876-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "8f33742c-a691-4fc2-9fbc-a0207105b64e",
+   :source-tick-id #uuid "31192bdc-34b8-4634-8a9c-298bd9f56d57",
+   :event/tags
+   #{[:tick #uuid "31192bdc-34b8-4634-8a9c-298bd9f56d57"]
+     [:description-target
+      #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.406952Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a196-70eb-8e7d-d7cd740ba554",
+   :confidence 0.95,
+   :source-sheet-id #uuid "405dd132-5929-46ac-8f40-42ebf5c40c72",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "31192bdc-34b8-4634-8a9c-298bd9f56d57",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:48.407040Z",
+   :dimensions [],
+   :event/tags
+   #{[:tick #uuid "31192bdc-34b8-4634-8a9c-298bd9f56d57"]
+     [:sheet #uuid "405dd132-5929-46ac-8f40-42ebf5c40c72"]
+     [:node #uuid "924d6793-76a3-46f4-a2ba-c28fb348618e"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.407109Z",
+   :node-id #uuid "924d6793-76a3-46f4-a2ba-c28fb348618e",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "405dd132-5929-46ac-8f40-42ebf5c40c72",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a197-704f-86db-f84f7e213832"}
+  {:assigned-tree-id #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :classified-at "2026-11-27T18:44:48.407215-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "c816a807-3d36-4e6f-9c1f-cb627914b964",
+   :source-tick-id #uuid "1e645827-d121-463e-8bf1-ea5537dd257a",
+   :event/tags
+   #{[:tick #uuid "1e645827-d121-463e-8bf1-ea5537dd257a"]
+     [:description-target
+      #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.407305Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-a197-7051-b18d-37a68c373a20",
+   :confidence 0.95,
+   :source-sheet-id #uuid "44c915e4-8b77-494a-98c7-9c776eb5af64",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "1e645827-d121-463e-8bf1-ea5537dd257a",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:48.407395Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "44c915e4-8b77-494a-98c7-9c776eb5af64"]
+     [:tick #uuid "1e645827-d121-463e-8bf1-ea5537dd257a"]
+     [:node #uuid "9afba5ed-ca51-402c-9001-935477dca10d"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.407470Z",
+   :node-id #uuid "9afba5ed-ca51-402c-9001-935477dca10d",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "44c915e4-8b77-494a-98c7-9c776eb5af64",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-a197-7053-883e-3a51c7e4562d"}
+  {:evidence-event-count 0,
+   :claim-set-version 0,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.408845-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.408929Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a198-706d-88cd-ad561b6e5554",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :add,
+     :kind :guard,
+     :content "do not use on binary files",
+     :episodes
+     [[#uuid "a5200c96-de63-4912-b612-9ee4dad5e639"
+       #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}
+    {:operation :add,
+     :kind :weakness,
+     :content "loops on ambiguous tasks",
+     :episodes
+     [[#uuid "a5200c96-de63-4912-b612-9ee4dad5e639"
+       #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}
+    {:operation :add,
+     :kind :guard,
+     :content "never touch the production config",
+     :episodes [],
+     :from-legacy-corpus false,
+     :evidence-basis :authored}]}
+  {:evidence-event-count 0,
+   :claim-set-version 1,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.409313-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.409392Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a199-7025-b317-c31accb36656",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :support,
+     :kind :guard,
+     :content "do not use on binary files",
+     :episodes
+     [[#uuid "e6d0d0c6-19b3-410a-b8a2-1c9328efe9f7"
+       #uuid "4ea0a2b2-46ea-4a7e-8aa2-2d8f51f49c83"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences,
+     :target-claim "01a21f9c-a198-706d-88cd-ad561b6e5554#0"}]}
+  {:evidence-event-count 0,
+   :claim-set-version 2,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.409671-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.409744Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a199-7027-95b5-f2a471e4ecb3",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :support,
+     :kind :guard,
+     :content "do not use on binary files",
+     :episodes
+     [[#uuid "c6ee7f5b-2772-4803-8d73-05f1ad93cccf"
+       #uuid "7fc22ffe-e85a-4c69-b059-8bf366eda8e7"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences,
+     :target-claim "01a21f9c-a198-706d-88cd-ad561b6e5554#0"}]}
+  {:evidence-event-count 0,
+   :claim-set-version 3,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.410001-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.410074Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a19a-70c5-ba22-d43dd8248a31",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :support,
+     :kind :guard,
+     :content "do not use on binary files",
+     :episodes
+     [[#uuid "32b3f769-e921-4683-af67-1edd889788a8"
+       #uuid "66f6e0f7-3d71-411a-a052-a8a7f80caa39"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences,
+     :target-claim "01a21f9c-a198-706d-88cd-ad561b6e5554#0"}]}
+  {:evidence-event-count 0,
+   :claim-set-version 4,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.410332-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.410404Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a19a-70c7-ab25-ea6fe36be202",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :contradict,
+     :kind :guard,
+     :content "do not use on binary files",
+     :episodes
+     [[#uuid "405dd132-5929-46ac-8f40-42ebf5c40c72"
+       #uuid "31192bdc-34b8-4634-8a9c-298bd9f56d57"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences,
+     :target-claim "01a21f9c-a198-706d-88cd-ad561b6e5554#0"}]}
+  {:evidence-event-count 0,
+   :claim-set-version 5,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.410675-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.410755Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a19a-70c9-ac5b-d274b7b07e0d",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :contradict,
+     :kind :weakness,
+     :content "loops on ambiguous tasks",
+     :episodes
+     [[#uuid "405dd132-5929-46ac-8f40-42ebf5c40c72"
+       #uuid "31192bdc-34b8-4634-8a9c-298bd9f56d57"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences,
+     :target-claim "01a21f9c-a198-706d-88cd-ad561b6e5554#1"}]}
+  {:evidence-event-count 0,
+   :claim-set-version 6,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.411272-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.411354Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a19b-70e7-98e4-35e80eecf883",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :contradict,
+     :kind :weakness,
+     :content "loops on ambiguous tasks",
+     :episodes
+     [[#uuid "44c915e4-8b77-494a-98c7-9c776eb5af64"
+       #uuid "1e645827-d121-463e-8bf1-ea5537dd257a"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences,
+     :target-claim "01a21f9c-a198-706d-88cd-ad561b6e5554#1"}]}
+  {:evidence-event-count 0,
+   :claim-set-version 7,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.411949-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.412033Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a19c-709a-9c9c-29d76d65902a",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :contradict,
+     :kind :guard,
+     :content "never touch the production config",
+     :episodes
+     [[#uuid "44c915e4-8b77-494a-98c7-9c776eb5af64"
+       #uuid "1e645827-d121-463e-8bf1-ea5537dd257a"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences,
+     :target-claim "01a21f9c-a198-706d-88cd-ad561b6e5554#2"}]}
+  {:evidence-event-count 0,
+   :claim-set-version 8,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.412451-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.412527Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a19c-709c-bbc7-34faf4526be6",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :add,
+     :kind :capability,
+     :content "reads large diffs",
+     :episodes
+     [[#uuid "a5200c96-de63-4912-b612-9ee4dad5e639"
+       #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}]}
+  {:evidence-event-count 0,
+   :claim-set-version 9,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.412790-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.412870Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a19c-709e-b9c3-04d879ed2c24",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :support,
+     :kind :capability,
+     :content "reads large diffs",
+     :episodes
+     [[#uuid "e6d0d0c6-19b3-410a-b8a2-1c9328efe9f7"
+       #uuid "4ea0a2b2-46ea-4a7e-8aa2-2d8f51f49c83"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences,
+     :target-claim "01a21f9c-a19c-709c-bbc7-34faf4526be6#0"}]}
+  {:evidence-event-count 0,
+   :claim-set-version 10,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.413141-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.413220Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a19d-70b9-a8bc-11048fd00848",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :support,
+     :kind :capability,
+     :content "reads large diffs",
+     :episodes
+     [[#uuid "c6ee7f5b-2772-4803-8d73-05f1ad93cccf"
+       #uuid "7fc22ffe-e85a-4c69-b059-8bf366eda8e7"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences,
+     :target-claim "01a21f9c-a19c-709c-bbc7-34faf4526be6#0"}]}
+  {:evidence-event-count 0,
+   :claim-set-version 11,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.413481-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.413556Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a19d-70bb-8b8c-b351d702672a",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :support,
+     :kind :capability,
+     :content "reads large diffs",
+     :episodes
+     [[#uuid "32b3f769-e921-4683-af67-1edd889788a8"
+       #uuid "66f6e0f7-3d71-411a-a052-a8a7f80caa39"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences,
+     :target-claim "01a21f9c-a19c-709c-bbc7-34faf4526be6#0"}]}
+  {:refused-at "2026-11-27T18:44:48.413759-06:00",
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :attempted-version 11,
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.413819Z",
+   :reason :stale-claim-set,
+   :current-version 12,
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-refused,
+   :event/id #uuid "01a21f9c-a19d-70bd-b272-0457603f0d2a",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :delta-count 1}
+  {:evidence-event-count 0,
+   :claim-set-version 12,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :recorded-at "2026-11-27T18:44:48.414160-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.414257Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-a19e-70d3-a533-254a66fbf859",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871",
+   :deltas
+   [{:operation :add,
+     :kind :strength,
+     :content "kept grounded insight",
+     :episodes
+     [[#uuid "e6d0d0c6-19b3-410a-b8a2-1c9328efe9f7"
+       #uuid "4ea0a2b2-46ea-4a7e-8aa2-2d8f51f49c83"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}]}
+  {:excluded-at "2026-11-27T18:44:48.414131-06:00",
+   :settled-by :deterministic,
+   :content "never judged insight",
+   :operation :add,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.414257Z",
+   :reason :no-judge-evidence,
+   :episodes
+   [[#uuid "31d2e51c-a57a-4f38-a0b2-4a018303b391"
+     #uuid "b9d48ac2-c40c-4e34-9144-1833c33b0bc6"]],
+   :granularity :tree-class,
+   :kind :strength,
+   :event/type :ontology/promotion-evidence-excluded,
+   :event/id #uuid "01a21f9c-a19e-70d4-a688-21ebff76341a",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871"}
+  {:excluded-at "2026-11-27T18:44:48.414555-06:00",
+   :settled-by :deterministic,
+   :content "also never judged",
+   :operation :add,
+   :event/tags
+   #{[:claim-target #uuid "a64baac0-53be-3318-975f-847a209008a2"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:48.414612Z",
+   :reason :no-judge-evidence,
+   :episodes
+   [[#uuid "2ef23502-ec36-45ef-9fd3-c4103b14867a"
+     #uuid "62217403-7a8e-4525-be84-c7e71b8651e5"]],
+   :granularity :tree-class,
+   :kind :weakness,
+   :event/type :ontology/promotion-evidence-excluded,
+   :event/id #uuid "01a21f9c-a19e-70d6-b414-4f08096bf78b",
+   :target-identifier #uuid "b76f4c91-e7b6-4e10-985d-872c88bec871"}],
+ :outputs
+ {:descriptions
+  {:tree-class
+   {#uuid "b76f4c91-e7b6-4e10-985d-872c88bec871"
+    {:claims
+     [{:updated-at "2026-11-27T18:44:48.410332-06:00",
+       :claim-id "01a21f9c-a198-706d-88cd-ad561b6e5554#0",
+       :content "do not use on binary files",
+       :support 4,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :guard,
+       :supporting-episodes
+       [[#uuid "a5200c96-de63-4912-b612-9ee4dad5e639"
+         #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd"]
+        [#uuid "e6d0d0c6-19b3-410a-b8a2-1c9328efe9f7"
+         #uuid "4ea0a2b2-46ea-4a7e-8aa2-2d8f51f49c83"]
+        [#uuid "c6ee7f5b-2772-4803-8d73-05f1ad93cccf"
+         #uuid "7fc22ffe-e85a-4c69-b059-8bf366eda8e7"]
+        [#uuid "32b3f769-e921-4683-af67-1edd889788a8"
+         #uuid "66f6e0f7-3d71-411a-a052-a8a7f80caa39"]],
+       :created-at "2026-11-27T18:44:48.408845-06:00",
+       :contradicting-episodes
+       [[#uuid "405dd132-5929-46ac-8f40-42ebf5c40c72"
+         #uuid "31192bdc-34b8-4634-8a9c-298bd9f56d57"]],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}
+      {:updated-at "2026-11-27T18:44:48.411949-06:00",
+       :claim-id "01a21f9c-a198-706d-88cd-ad561b6e5554#2",
+       :content "never touch the production config",
+       :support 1,
+       :recommendation nil,
+       :context-guard nil,
+       :status :validated,
+       :kind :guard,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:48.408845-06:00",
+       :contradicting-episodes
+       [[#uuid "44c915e4-8b77-494a-98c7-9c776eb5af64"
+         #uuid "1e645827-d121-463e-8bf1-ea5537dd257a"]],
+       :legacy-provenance false,
+       :evidence-basis :authored}
+      {:updated-at "2026-11-27T18:44:48.413481-06:00",
+       :claim-id "01a21f9c-a19c-709c-bbc7-34faf4526be6#0",
+       :content "reads large diffs",
+       :support 5,
+       :recommendation nil,
+       :context-guard nil,
+       :status :validated,
+       :kind :capability,
+       :supporting-episodes
+       [[#uuid "a5200c96-de63-4912-b612-9ee4dad5e639"
+         #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd"]
+        [#uuid "e6d0d0c6-19b3-410a-b8a2-1c9328efe9f7"
+         #uuid "4ea0a2b2-46ea-4a7e-8aa2-2d8f51f49c83"]
+        [#uuid "c6ee7f5b-2772-4803-8d73-05f1ad93cccf"
+         #uuid "7fc22ffe-e85a-4c69-b059-8bf366eda8e7"]
+        [#uuid "32b3f769-e921-4683-af67-1edd889788a8"
+         #uuid "66f6e0f7-3d71-411a-a052-a8a7f80caa39"]],
+       :created-at "2026-11-27T18:44:48.412451-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}
+      {:updated-at "2026-11-27T18:44:48.414160-06:00",
+       :claim-id "01a21f9c-a19e-70d3-a533-254a66fbf859#0",
+       :content "kept grounded insight",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :strength,
+       :supporting-episodes
+       [[#uuid "e6d0d0c6-19b3-410a-b8a2-1c9328efe9f7"
+         #uuid "4ea0a2b2-46ea-4a7e-8aa2-2d8f51f49c83"]],
+       :created-at "2026-11-27T18:44:48.414160-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}],
+     :retired-claims
+     [{:claim
+       {:updated-at "2026-11-27T18:44:48.411272-06:00",
+        :claim-id "01a21f9c-a198-706d-88cd-ad561b6e5554#1",
+        :content "loops on ambiguous tasks",
+        :support 1,
+        :recommendation nil,
+        :context-guard nil,
+        :status :candidate,
+        :kind :weakness,
+        :supporting-episodes
+        [[#uuid "a5200c96-de63-4912-b612-9ee4dad5e639"
+          #uuid "ea7e2c83-0fd0-4a0e-97be-45e3c93bb5cd"]],
+        :created-at "2026-11-27T18:44:48.408845-06:00",
+        :contradicting-episodes
+        [[#uuid "405dd132-5929-46ac-8f40-42ebf5c40c72"
+          #uuid "31192bdc-34b8-4634-8a9c-298bd9f56d57"]
+         [#uuid "44c915e4-8b77-494a-98c7-9c776eb5af64"
+          #uuid "1e645827-d121-463e-8bf1-ea5537dd257a"]],
+        :legacy-provenance false,
+        :evidence-basis :judged-occurrences},
+       :reason :support-exhausted,
+       :retired-at "2026-11-27T18:44:48.411272-06:00"}],
+     :current
+     {:capabilities ["reads large diffs"],
+      :representative-uses [],
+      :avoid-when
+      ["do not use on binary files"
+       "never touch the production config"],
+      :strengths
+      [{:trait "kept grounded insight",
+        :confidence 0.4,
+        :evidence-count 1,
+        :first-observed-at "2026-11-27T18:44:48.414160-06:00",
+        :last-reinforced-at "2026-11-27T18:44:48.414160-06:00"}],
+      :weaknesses [],
+      :summary
+      "Capabilities: reads large diffs. Strengths: kept grounded insight. Avoid when: do not use on binary files; never touch the production config.",
+      :version 13,
+      :consolidated-from-event-count 0},
+     :updated-at "2026-11-27T18:44:48.414160-06:00",
+     :history
+     [{:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses
+        [{:trait "loops on ambiguous tasks",
+          :confidence 0.4,
+          :evidence-count 1,
+          :first-observed-at "2026-11-27T18:44:48.408845-06:00",
+          :last-reinforced-at "2026-11-27T18:44:48.408845-06:00"}],
+        :summary
+        "Known weaknesses: loops on ambiguous tasks. Avoid when: do not use on binary files; never touch the production config.",
+        :version 1,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.408845-06:00",
+       :event-id #uuid "01a21f9c-a198-706d-88cd-ad561b6e5554"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses
+        [{:trait "loops on ambiguous tasks",
+          :confidence 0.4,
+          :evidence-count 1,
+          :first-observed-at "2026-11-27T18:44:48.408845-06:00",
+          :last-reinforced-at "2026-11-27T18:44:48.408845-06:00"}],
+        :summary
+        "Known weaknesses: loops on ambiguous tasks. Avoid when: do not use on binary files; never touch the production config.",
+        :version 2,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.409313-06:00",
+       :event-id #uuid "01a21f9c-a199-7025-b317-c31accb36656"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses
+        [{:trait "loops on ambiguous tasks",
+          :confidence 0.4,
+          :evidence-count 1,
+          :first-observed-at "2026-11-27T18:44:48.408845-06:00",
+          :last-reinforced-at "2026-11-27T18:44:48.408845-06:00"}],
+        :summary
+        "Known weaknesses: loops on ambiguous tasks. Avoid when: do not use on binary files; never touch the production config.",
+        :version 3,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.409671-06:00",
+       :event-id #uuid "01a21f9c-a199-7027-95b5-f2a471e4ecb3"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses
+        [{:trait "loops on ambiguous tasks",
+          :confidence 0.4,
+          :evidence-count 1,
+          :first-observed-at "2026-11-27T18:44:48.408845-06:00",
+          :last-reinforced-at "2026-11-27T18:44:48.408845-06:00"}],
+        :summary
+        "Known weaknesses: loops on ambiguous tasks. Avoid when: do not use on binary files; never touch the production config.",
+        :version 4,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.410001-06:00",
+       :event-id #uuid "01a21f9c-a19a-70c5-ba22-d43dd8248a31"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses
+        [{:trait "loops on ambiguous tasks",
+          :confidence 0.4,
+          :evidence-count 1,
+          :first-observed-at "2026-11-27T18:44:48.408845-06:00",
+          :last-reinforced-at "2026-11-27T18:44:48.408845-06:00"}],
+        :summary
+        "Known weaknesses: loops on ambiguous tasks. Avoid when: do not use on binary files; never touch the production config.",
+        :version 5,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.410332-06:00",
+       :event-id #uuid "01a21f9c-a19a-70c7-ab25-ea6fe36be202"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses
+        [{:trait "loops on ambiguous tasks",
+          :confidence 0.25,
+          :evidence-count 1,
+          :first-observed-at "2026-11-27T18:44:48.408845-06:00",
+          :last-reinforced-at "2026-11-27T18:44:48.410675-06:00"}],
+        :summary
+        "Known weaknesses: loops on ambiguous tasks. Avoid when: do not use on binary files; never touch the production config.",
+        :version 6,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.410675-06:00",
+       :event-id #uuid "01a21f9c-a19a-70c9-ac5b-d274b7b07e0d"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses [],
+        :summary
+        "Avoid when: do not use on binary files; never touch the production config.",
+        :version 7,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.411272-06:00",
+       :event-id #uuid "01a21f9c-a19b-70e7-98e4-35e80eecf883"}
+      {:body
+       {:capabilities [],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses [],
+        :summary
+        "Avoid when: do not use on binary files; never touch the production config.",
+        :version 8,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.411949-06:00",
+       :event-id #uuid "01a21f9c-a19c-709a-9c9c-29d76d65902a"}
+      {:body
+       {:capabilities ["reads large diffs"],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses [],
+        :summary
+        "Capabilities: reads large diffs. Avoid when: do not use on binary files; never touch the production config.",
+        :version 9,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.412451-06:00",
+       :event-id #uuid "01a21f9c-a19c-709c-bbc7-34faf4526be6"}
+      {:body
+       {:capabilities ["reads large diffs"],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses [],
+        :summary
+        "Capabilities: reads large diffs. Avoid when: do not use on binary files; never touch the production config.",
+        :version 10,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.412790-06:00",
+       :event-id #uuid "01a21f9c-a19c-709e-b9c3-04d879ed2c24"}
+      {:body
+       {:capabilities ["reads large diffs"],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses [],
+        :summary
+        "Capabilities: reads large diffs. Avoid when: do not use on binary files; never touch the production config.",
+        :version 11,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.413141-06:00",
+       :event-id #uuid "01a21f9c-a19d-70b9-a8bc-11048fd00848"}
+      {:body
+       {:capabilities ["reads large diffs"],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths [],
+        :weaknesses [],
+        :summary
+        "Capabilities: reads large diffs. Avoid when: do not use on binary files; never touch the production config.",
+        :version 12,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.413481-06:00",
+       :event-id #uuid "01a21f9c-a19d-70bb-8b8c-b351d702672a"}
+      {:body
+       {:capabilities ["reads large diffs"],
+        :representative-uses [],
+        :avoid-when
+        ["do not use on binary files"
+         "never touch the production config"],
+        :strengths
+        [{:trait "kept grounded insight",
+          :confidence 0.4,
+          :evidence-count 1,
+          :first-observed-at "2026-11-27T18:44:48.414160-06:00",
+          :last-reinforced-at "2026-11-27T18:44:48.414160-06:00"}],
+        :weaknesses [],
+        :summary
+        "Capabilities: reads large diffs. Strengths: kept grounded insight. Avoid when: do not use on binary files; never touch the production config.",
+        :version 13,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:48.414160-06:00",
+       :event-id #uuid "01a21f9c-a19e-70d3-a533-254a66fbf859"}],
+     :claim-set-version 13}}},
+  :claim-guard
+  {:tree-class
+   {#uuid "b76f4c91-e7b6-4e10-985d-872c88bec871"
+    {:refusals
+     [{:reason :stale-claim-set,
+       :attempted-version 11,
+       :current-version 12,
+       :delta-count 1,
+       :refused-at "2026-11-27T18:44:48.413759-06:00"}],
+     :excluded-evidence
+     [{:reason :no-judge-evidence,
+       :episodes
+       [[#uuid "31d2e51c-a57a-4f38-a0b2-4a018303b391"
+         #uuid "b9d48ac2-c40c-4e34-9144-1833c33b0bc6"]],
+       :operation :add,
+       :kind :strength,
+       :content "never judged insight",
+       :settled-by :deterministic,
+       :excluded-at "2026-11-27T18:44:48.414131-06:00"}
+      {:reason :no-judge-evidence,
+       :episodes
+       [[#uuid "2ef23502-ec36-45ef-9fd3-c4103b14867a"
+         #uuid "62217403-7a8e-4525-be84-c7e71b8651e5"]],
+       :operation :add,
+       :kind :weakness,
+       :content "also never judged",
+       :settled-by :deterministic,
+       :excluded-at "2026-11-27T18:44:48.414555-06:00"}]}}}}}

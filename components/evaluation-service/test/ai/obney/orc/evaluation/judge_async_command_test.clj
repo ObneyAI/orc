@@ -51,7 +51,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/judge-async-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -91,10 +91,10 @@
   (into [] (es/read (:event-store ctx)
                     {:types #{:grain/todo-processor-checkpoint} :tenant-id (:tenant-id ctx)})))
 
-(defn- set-living-description-enabled! [ctx enabled?]
+(defn- set-learning-judges-enabled! [ctx enabled?]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/set-living-description-enabled
+           {:command/name :evaluation/set-learning-judges-enabled
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :enabled? enabled?}))
@@ -247,7 +247,7 @@
 (deftest completion-handler-requests-durably-and-never-blocks-on-a-slow-judge
   (testing "even with a deliberately SLOW judge, on-node-execution-completed returns promptly with :result/events + :result/cas (no :result/effect); the slow judge's score still lands via the command path"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (with-redefs [eval-logic/evaluate-tree-structure
                     (fn [_tree] (Thread/sleep 3000) {:score 0.5 :feedback "slow" :dimensions []})]
         (let [sr (cp/process-command (assoc ctx :command
@@ -306,7 +306,7 @@
 (deftest slow-judge-burst-does-not-stall-all-scores-emit-and-post-burst-judged
   (testing "a slow judge over a burst of N node-completions: no stall, all N scores emit via the command path, checkpoints advance, and a post-burst completion is still judged"
     (with-test-ctx [ctx]
-      (set-living-description-enabled! ctx true)
+      (set-learning-judges-enabled! ctx true)
       (let [n 12
             slow-judge (fn [_tree] (Thread/sleep 300) {:score 0.5 :feedback "slow-burst" :dimensions []})]
         (with-redefs [eval-logic/evaluate-tree-structure slow-judge]

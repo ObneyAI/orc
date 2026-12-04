@@ -13,8 +13,9 @@
 
    Generated tests are contract: never weakened to pass. Real Grain: the real
    bookend command, the real registered enrichment processor; assertions read
-   the claim set, the assembled body and `harvest-body` back."
+   the claim set and the assembled body back."
   (:require [clojure.test :refer [deftest testing is use-fixtures]]
+            [ai.obney.orc.evaluation.interface]
             [clojure.string :as str]
             [malli.core :as m]
             [ai.obney.orc.llm.interface :as llm]
@@ -34,8 +35,7 @@
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
-            [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.core.queries :as ontology-queries]))
+            [ai.obney.grain.time.interface :as time]))
 
 (defn- stub-predict-fixture [f]
   (with-redefs [llm/predict (fn [_provider _module _inputs _options]
@@ -81,7 +81,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/rr20-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store :cache cache :tenant-id (random-uuid)
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
@@ -103,8 +103,20 @@
     (let [f (java.io.File. dir)]
       (when (.exists f) (doseq [c (.listFiles f)] (.delete c)) (.delete f)))))
 
+(defn- with-learning-on
+  "These tests describe learning: an emitted pattern recorded as a claim and its campaign
+   corroboration are written only while the tenant's learning setting is on, so the context
+   turns it on with the real command."
+  [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true}))
+  ctx)
+
 (defmacro with-test-ctx [[sym] & body]
-  `(let [~sym (create-context)] (try ~@body (finally (stop-context ~sym)))))
+  `(let [~sym (with-learning-on (create-context))] (try ~@body (finally (stop-context ~sym)))))
 
 (defn- settle-until! [pred & {:keys [timeout-ms] :or {timeout-ms 4000}}]
   (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
@@ -201,10 +213,6 @@
         (Thread/sleep 800)
         (is (empty? (pattern-strengths ctx class-id))
             "a failed shape is not offered as a worked pattern")
-        (is (nil? (:recommended-pattern
-                   (ontology-queries/harvest-body
-                    (ontology/get-description ctx :tree-class class-id) 12)))
-            "harvest offers nothing when nothing succeeded")
         (is (some #(and (= :weakness (:kind %))
                         (= source-a (:recommendation %)))
                   (ontology/get-claims ctx :tree-class class-id))
@@ -222,11 +230,6 @@
         (is (offered-pattern-count-settles-to ctx class-id 1))
         (is (= #{source-b} (offered-patterns ctx class-id))
             "the repaired, successful shape is the class's worked pattern, as exact source")
-        (is (= source-b
-               (:recommended-pattern
-                (ontology-queries/harvest-body
-                 (ontology/get-description ctx :tree-class class-id) 12)))
-            "harvest ships the proven shape")
         (is (some #(and (= :weakness (:kind %)) (= source-a (:recommendation %)))
                   (ontology/get-claims ctx :tree-class class-id))
             "the first attempt is recorded as failed")))))
@@ -245,10 +248,6 @@
           (Thread/sleep 800)
           (is (= #{source-a} (offered-patterns ctx class-id))
               "the later failure neither displaces nor joins the proven pattern")
-          (is (= source-a
-                 (:recommended-pattern
-                  (ontology-queries/harvest-body
-                   (ontology/get-description ctx :tree-class class-id) 12))))
           (is (some #(and (= :weakness (:kind %)) (= source-b (:recommendation %)))
                     (ontology/get-claims ctx :tree-class class-id))
               "the failed shape is recorded as failed"))))))

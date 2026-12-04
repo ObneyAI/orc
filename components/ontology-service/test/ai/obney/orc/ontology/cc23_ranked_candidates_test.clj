@@ -43,7 +43,7 @@
 
 
 (deftest deferred-event-schema-is-registered-and-validates
-  (let [schema (registered :ontology/task-classification-deferred)]
+  (let [schema (registered :classification/task-classification-deferred)]
     (is (some? schema) "the deferral event schema is registered")
     (is (m/validate schema (deferred-event [valid-entry fallback-entry]))
         (str "a well-formed deferral event validates. Explain: "
@@ -54,7 +54,7 @@
         ":fallback-source is REQUIRED")))
 
 (deftest deferral-fallback-source-is-a-closed-set
-  (let [schema (registered :ontology/task-classification-deferred)]
+  (let [schema (registered :classification/task-classification-deferred)]
     (is (not (m/validate schema (assoc (deferred-event []) :fallback-source :reranker)))
         ":reranker is NOT a fallback source — the closed set admits only the two fallback flavours")
     (is (not (m/validate schema (assoc (deferred-event []) :fallback-source "colbert-fallback")))
@@ -64,7 +64,7 @@
 
 
 (deftest ranked-candidate-entry-is-closed-against-description-content
-  (let [schema (registered :ontology/task-classification-deferred)]
+  (let [schema (registered :classification/task-classification-deferred)]
     (is (not (m/validate schema (deferred-event [(assoc valid-entry :content "leak")])))
         "an entry carrying :content does NOT validate (the CC-21 bound, structurally enforced)")
     (is (not (m/validate schema (deferred-event [(assoc valid-entry :summary "leak")])))
@@ -73,7 +73,7 @@
         "an entry carrying description text of any kind does NOT validate")))
 
 (deftest ranked-candidates-vector-is-bounded-to-retrieval-k
-  (let [schema (registered :ontology/task-classification-deferred)
+  (let [schema (registered :classification/task-classification-deferred)
         six (vec (repeat 6 valid-entry))
         five (vec (repeat 5 valid-entry))]
     (is (= 5 logic/classify-retrieval-k)
@@ -100,7 +100,7 @@
    :was-fresh-mint? false})
 
 (deftest classified-event-accepts-new-fields-and-replays-legacy
-  (let [schema (registered :ontology/task-classified)]
+  (let [schema (registered :classification/task-classified)]
     (is (m/validate schema (legacy-classified-event))
         "REPLAY TOLERANCE: every pre-CC-23 event (no new fields) still validates")
     (is (m/validate schema (assoc (legacy-classified-event)
@@ -112,7 +112,7 @@
                                               :assigned-via :match)))))))
 
 (deftest assigned-via-is-a-closed-set
-  (let [schema (registered :ontology/task-classified)]
+  (let [schema (registered :classification/task-classified)]
     (doseq [via [:match :bundle :walk-down :mint]]
       (is (m/validate schema (assoc (legacy-classified-event) :assigned-via via))
           (str via " is a member of the closed provenance set")))
@@ -207,7 +207,7 @@
           candidates [(tree-class-candidate parent-id 0.8 0.7)]]
       (with-redefs [ontology/search-descriptions (fn [_ _] candidates)
                     queries/get-consolidation-total* (fn [_ _ _] 0)
-                    ontology/get-narrower-concepts
+                    logic/get-narrower-concepts
                     (fn [_ uri]
                       (if (= uri (str "tree-class:" parent-id))
                         #{(str "tree-class:" child-id)}

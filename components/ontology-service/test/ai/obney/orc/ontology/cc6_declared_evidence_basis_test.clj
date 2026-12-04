@@ -50,7 +50,7 @@
         event-store (es/start
                       {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cc6-basis-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     {:event-store event-store :cache cache :tenant-id (random-uuid)
      :event-pubsub ps
      :command-registry (cp/global-command-registry)
@@ -92,7 +92,7 @@
   (ground-episodes! ctx deltas)
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/record-claim-deltas
+           {:command/name :living-description/record-claim-deltas
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :granularity :tree-class
@@ -125,7 +125,7 @@
                discriminator keeps its single meaning"))
         (let [recorded (->> (es/read (:event-store ctx)
                                      {:tenant-id (:tenant-id ctx)
-                                      :types #{:ontology/claim-deltas-recorded}})
+                                      :types #{:living-description/claim-deltas-recorded}})
                             (into []) first)]
           (is (= [:classification-signature]
                  (mapv :evidence-basis (:deltas recorded)))
@@ -198,7 +198,7 @@
       (let [target (random-uuid)]
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/record-claim-deltas
+                 {:command/name :living-description/record-claim-deltas
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :granularity :tree-class

@@ -6,14 +6,15 @@
    - maybe-hydrate-behavioral-subtree-ids parallel helper (sibling of
      maybe-hydrate-parent-tree-id): first-time, sticky, orphan
    - non-tree-fingerprint passthrough
-   - dispatch-observed-composes-into-edges! grows behavior:composes-into
-     edges when inferred (behavior, shell) pairs aren't yet in the graph
-   - idempotency: re-running edge growth doesn't duplicate"
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
-            [ai.obney.orc.ontology.core.commands :as commands]
-
+   - recording a tree's description with inferred behavior ids states the
+     composesInto links in the learning ontology
+   - idempotency: re-recording the same inference doesn't duplicate"
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as lib]
+            [ai.obney.orc.ontology.core.todo-processors :as processors]
+            [ai.obney.orc.ontology.core.read-models]
+            [ai.obney.orc.ontology.core.commands]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -38,7 +39,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/r05d-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)]
     {:event-store event-store
      :cache cache
@@ -209,117 +210,83 @@
 ;; Helpers for edge-growth tests
 ;; =============================================================================
 
-(defn- emit-behavioral-seed!
-  "Seed a behavioral-subtree concept via R05a's processor path so the
-   concept graph has the behavior URI before edge-growth runs."
-  [ctx behavior-id]
+(defn- record-shell-description!
+  "Record the shell's tree-fingerprint description with the behavior ids the consolidator
+   inferred for it. The seed's graph metadata states the shell's learning-ontology links."
+  [ctx shell-id behavior-ids]
+  (ontology/record-seed! ctx :tree-fingerprint
+                         {:target-id shell-id
+                          :body (cond-> (base-body)
+                                  (some? behavior-ids) (assoc :behavioral-subtree-ids behavior-ids))}))
+
+(defn- restate-shell-behaviors!
+  "State again the behavior ids the consolidator inferred for the shell, as the shell's
+   graph metadata."
+  [ctx shell-id behavior-ids]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/record-tree-description
+           {:command/name :living-description/set-target-metadata
             :command/id (random-uuid)
             :command/timestamp (time/now)
-            :target-id behavior-id
-            :body (assoc (base-body) :scope :behavioral-subtree)}))
-  (let [handler #'processors/on-behavioral-subtree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
-      (handler (assoc ctx :event e)))))
+            :granularity :tree-fingerprint
+            :target-identifier shell-id
+            :metadata {:behavioral-subtree-ids behavior-ids}})))
 
-(defn- ensure-tree-class-concept!
-  "Lazy-create a tree-class concept (the structural shell) directly so the
-   composes-into edge has a target URI to point at."
-  [ctx shell-id]
-  (let [ontology-id (java.util.UUID/nameUUIDFromBytes
-                     (.getBytes "tree-class-ontology" "UTF-8"))]
-    (cp/process-command
-      (assoc ctx :command
-             {:command/name :ontology/create-ontology
-              :command/id ontology-id
-              :command/timestamp (time/now)
-              :name "Tree class ontology"
-              :scope :tree-class
-              :base-uri "tree-class:"}))
-    (cp/process-command
-      (assoc ctx :command
-             {:command/name :ontology/create-concept
-              :command/id (random-uuid)
-              :command/timestamp (time/now)
-              :ontology-id ontology-id
-              :uri (str "tree-class:" shell-id)
-              :label (str shell-id)
-              :description (str "Tree-class concept for " shell-id)
-              :scope :tree-class
-              :broader []
-              :indicators []}))))
+(defn- composes-links
+  "The [behavior shell] pairs the learning ontology states as composesInto."
+  [ctx]
+  (into #{} (comp (filter #(= learning/composes-into-property (:predicate %)))
+                  (map (juxt :source-uri :target-uri)))
+        (lib/get-relationships ctx learning/learning-ontology-id)))
 
-(defn- count-composes-into [ctx behavior-uri]
-  (count (get-in (rmp/project ctx :ontology/concepts)
-                 [behavior-uri :composes-into] #{})))
+(defn- behavior-uri [id] (logic/learning-target-uri :tree-fingerprint id))
+(defn- shell-uri [id] (logic/learning-target-uri :tree-fingerprint id))
 
 
-(deftest dispatch-edges-creates-missing-composes-into
+(deftest recording-inferred-behaviors-creates-composes-into-links
   (with-test-ctx [ctx]
     (let [shell-id (random-uuid)
           behavior-id-1 (random-uuid)
-          behavior-id-2 (random-uuid)
-          behavior-uri-1 (str "behavioral-subtree:" behavior-id-1)
-          behavior-uri-2 (str "behavioral-subtree:" behavior-id-2)
-          shell-uri (str "tree-class:" shell-id)]
-      (emit-behavioral-seed! ctx behavior-id-1)
-      (emit-behavioral-seed! ctx behavior-id-2)
-      (ensure-tree-class-concept! ctx shell-id)
+          behavior-id-2 (random-uuid)]
+      (testing "before recording: no composes-into links"
+        (is (empty? (composes-links ctx))))
 
-      (testing "before dispatch: behaviors have no composes-into edges"
-        (is (zero? (count-composes-into ctx behavior-uri-1)))
-        (is (zero? (count-composes-into ctx behavior-uri-2))))
+      (record-shell-description! ctx shell-id [behavior-id-1 behavior-id-2])
 
-      (let [dispatch! #'processors/dispatch-observed-composes-into-edges!]
-        (dispatch! ctx shell-id [behavior-id-1 behavior-id-2]))
-
-      (let [concepts (rmp/project ctx :ontology/concepts)]
-        (testing "behavior 1's composes-into now includes the shell"
-          (is (contains? (get-in concepts [behavior-uri-1 :composes-into] #{})
-                         shell-uri)
-              "Edge dispatched"))
-        (testing "behavior 2's composes-into now includes the shell"
-          (is (contains? (get-in concepts [behavior-uri-2 :composes-into] #{})
-                         shell-uri)
-              "Edge dispatched"))
-        (testing "shell's :composed-by reverse set contains both behaviors"
-          (is (= #{behavior-uri-1 behavior-uri-2}
-                 (get-in concepts [shell-uri :composed-by] #{}))))))))
+      (let [links (composes-links ctx)]
+        (testing "behavior 1 composes into the shell"
+          (is (contains? links [(behavior-uri behavior-id-1) (shell-uri shell-id)])
+              "Link stated"))
+        (testing "behavior 2 composes into the shell"
+          (is (contains? links [(behavior-uri behavior-id-2) (shell-uri shell-id)])
+              "Link stated"))
+        (testing "the shell's composedOf reverse links contain both behaviors"
+          (is (= #{(behavior-uri behavior-id-1) (behavior-uri behavior-id-2)}
+                 (into #{} (comp (filter #(and (= learning/composed-of-property (:predicate %))
+                                               (= (shell-uri shell-id) (:source-uri %))))
+                                 (map :target-uri))
+                       (lib/get-relationships ctx learning/learning-ontology-id)))))))))
 
 
-(deftest dispatch-edges-idempotent-on-rerun
+(deftest recording-inferred-behaviors-is-idempotent-on-rerun
   (with-test-ctx [ctx]
     (let [shell-id (random-uuid)
-          behavior-id (random-uuid)
-          behavior-uri (str "behavioral-subtree:" behavior-id)]
-      (emit-behavioral-seed! ctx behavior-id)
-      (ensure-tree-class-concept! ctx shell-id)
-
-      (let [dispatch! #'processors/dispatch-observed-composes-into-edges!]
-        (dispatch! ctx shell-id [behavior-id])
-        (let [edge-count-after-first (count-composes-into ctx behavior-uri)]
-          (dispatch! ctx shell-id [behavior-id])
-          (let [edge-count-after-second (count-composes-into ctx behavior-uri)]
-            (testing "edge-count is 1 after first dispatch"
-              (is (= 1 edge-count-after-first)))
-            (testing "second dispatch is a no-op"
-              (is (= edge-count-after-first edge-count-after-second)
-                  "Re-running dispatch on the same input doesn't add duplicate edges"))))))))
+          behavior-id (random-uuid)]
+      (record-shell-description! ctx shell-id [behavior-id])
+      (let [after-first (composes-links ctx)]
+        (restate-shell-behaviors! ctx shell-id [behavior-id])
+        (testing "one link after the first recording"
+          (is (= #{[(behavior-uri behavior-id) (shell-uri shell-id)]} after-first)))
+        (testing "re-recording the same inference adds no link"
+          (is (= after-first (composes-links ctx))
+              "Re-recording the same input doesn't add duplicate links"))))))
 
 
-(deftest dispatch-edges-no-op-on-empty-input
+(deftest recording-without-inferred-behaviors-creates-no-links
   (with-test-ctx [ctx]
     (let [shell-id (random-uuid)]
-      (ensure-tree-class-concept! ctx shell-id)
-      (let [dispatch! #'processors/dispatch-observed-composes-into-edges!]
-        (dispatch! ctx shell-id nil)
-        (dispatch! ctx shell-id [])
-        (testing "shell concept has no :composed-by set after empty dispatches"
-          (let [shell-uri (str "tree-class:" shell-id)]
-            (is (empty? (get-in (rmp/project ctx :ontology/concepts)
-                                [shell-uri :composed-by] #{}))
-                "No edges created for nil/empty input")))))))
+      (record-shell-description! ctx shell-id nil)
+      (record-shell-description! ctx shell-id [])
+      (testing "no composes-into or composedOf links after nil/empty inference"
+        (is (empty? (composes-links ctx))
+            "No links created for nil/empty input")))))

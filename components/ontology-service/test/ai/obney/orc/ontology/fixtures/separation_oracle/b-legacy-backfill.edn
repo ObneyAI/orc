@@ -1,0 +1,380 @@
+{:scenario :b-legacy-backfill,
+ :covers
+ [:consolidator/add
+  :consolidator/legacy-backfill
+  :wholesale/tree-class],
+ :events
+ [{:model-provenance nil,
+   :target-id #uuid "fc3a8398-aa90-4acd-8b9c-ea5f290094fe",
+   :event/tags
+   #{[:description-target
+      #uuid "cafa03cc-f97a-3f06-9734-d0899ff3b590"]},
+   :recorded-at "2026-11-27T18:44:45.779515-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:45.779833Z",
+   :target-type :tree-class,
+   :event/type :ontology/tree-description-updated,
+   :event/id #uuid "01a21f9c-9753-7041-9acf-479845582d90",
+   :body
+   {:capabilities ["reads and edits clojure namespaces"],
+    :strengths
+    [{:trait "runs the test namespace after each edit",
+      :good-when "the change touches logic with unit tests",
+      :recommended-pattern "edit, then run the single test ns",
+      :confidence 0.8,
+      :evidence-count 6}],
+    :weaknesses
+    [{:trait "reports success without running anything",
+      :avoid-when "the task asks for verified output",
+      :recommended-alternative "always paste the command output",
+      :confidence 0.7,
+      :evidence-count 4}],
+    :representative-uses ["repairing a failing unit test"],
+    :avoid-when ["tasks that need network access"],
+    :summary
+    "legacy hand-recorded description of a clojure editing class",
+    :version 3,
+    :consolidated-from-event-count 12}}
+  {:assigned-tree-id #uuid "fc3a8398-aa90-4acd-8b9c-ea5f290094fe",
+   :classified-at "2026-11-27T18:44:45.780336-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "c8e20f38-0433-48f9-9d6c-512a154ec18a",
+   :source-tick-id #uuid "594028d6-c0b0-4d8d-a9e9-2fab881e9635",
+   :event/tags
+   #{[:description-target #uuid "fc3a8398-aa90-4acd-8b9c-ea5f290094fe"]
+     [:tick #uuid "594028d6-c0b0-4d8d-a9e9-2fab881e9635"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:45.780490Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-9754-705a-80f3-0185b37a6f95",
+   :confidence 0.95,
+   :source-sheet-id #uuid "b1264976-b45c-4d93-8433-889cd65f2096",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "594028d6-c0b0-4d8d-a9e9-2fab881e9635",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:45.780671Z",
+   :dimensions [],
+   :event/tags
+   #{[:sheet #uuid "b1264976-b45c-4d93-8433-889cd65f2096"]
+     [:node #uuid "20cd633c-18c8-4b20-9c24-5d193f6651c3"]
+     [:tick #uuid "594028d6-c0b0-4d8d-a9e9-2fab881e9635"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:45.780867Z",
+   :node-id #uuid "20cd633c-18c8-4b20-9c24-5d193f6651c3",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "b1264976-b45c-4d93-8433-889cd65f2096",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-9754-705c-b9d9-551e9bf4ca87"}
+  {:assigned-tree-id #uuid "fc3a8398-aa90-4acd-8b9c-ea5f290094fe",
+   :classified-at "2026-11-27T18:44:45.781043-06:00",
+   :reasoning "oracle observation",
+   :source-node-id #uuid "33976d64-81ce-4493-889f-7bfe6f1bc158",
+   :source-tick-id #uuid "78a9fc4e-9bbf-4bf1-a32a-1fbd3f69407c",
+   :event/tags
+   #{[:description-target #uuid "fc3a8398-aa90-4acd-8b9c-ea5f290094fe"]
+     [:tick #uuid "78a9fc4e-9bbf-4bf1-a32a-1fbd3f69407c"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:45.781186Z",
+   :top-candidates [],
+   :event/type :ontology/task-classified,
+   :event/id #uuid "01a21f9c-9755-7086-9545-5e057267959e",
+   :confidence 0.95,
+   :source-sheet-id #uuid "e2541cdc-d133-4279-849c-88895272ecd8",
+   :was-fresh-mint? false}
+  {:model-provenance nil,
+   :tick-id #uuid "78a9fc4e-9bbf-4bf1-a32a-1fbd3f69407c",
+   :feedback
+   "The turn applied the edit to src/util.clj and the verification command exited 0, so the assessment is grounded in the observed diff and command output.",
+   :judge-config {},
+   :emitted-at "2026-11-28T00:44:45.781321Z",
+   :dimensions [],
+   :event/tags
+   #{[:node #uuid "098b2c0e-41c0-48b0-8677-32b7427151c0"]
+     [:sheet #uuid "e2541cdc-d133-4279-849c-88895272ecd8"]
+     [:tick #uuid "78a9fc4e-9bbf-4bf1-a32a-1fbd3f69407c"]},
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:45.781417Z",
+   :node-id #uuid "098b2c0e-41c0-48b0-8677-32b7427151c0",
+   :score 0.8,
+   :event/type :judge/score-emitted,
+   :sheet-id #uuid "e2541cdc-d133-4279-849c-88895272ecd8",
+   :judge-name "coding-outcome",
+   :event/id #uuid "01a21f9c-9755-7088-abc0-ad4ea8c92e30"}
+  {:evidence-event-count 0,
+   :claim-set-version 0,
+   :event/tags
+   #{[:claim-target #uuid "b403f0ae-17aa-3438-827f-040e351e8a0c"]},
+   :recorded-at "2026-11-27T18:44:45.784567-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:45.784714Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9758-70d3-a31c-b99d9d34a98b",
+   :target-identifier #uuid "fc3a8398-aa90-4acd-8b9c-ea5f290094fe",
+   :deltas
+   [{:operation :add,
+     :kind :capability,
+     :content "reads and edits clojure namespaces",
+     :context-guard nil,
+     :recommendation nil,
+     :episodes [],
+     :from-legacy-corpus true}
+    {:operation :add,
+     :kind :representative-use,
+     :content "repairing a failing unit test",
+     :context-guard nil,
+     :recommendation nil,
+     :episodes [],
+     :from-legacy-corpus true}
+    {:operation :add,
+     :kind :guard,
+     :content "tasks that need network access",
+     :context-guard nil,
+     :recommendation nil,
+     :episodes [],
+     :from-legacy-corpus true}
+    {:operation :add,
+     :kind :strength,
+     :content "runs the test namespace after each edit",
+     :context-guard "the change touches logic with unit tests",
+     :recommendation "edit, then run the single test ns",
+     :episodes [],
+     :from-legacy-corpus true}
+    {:operation :add,
+     :kind :weakness,
+     :content "reports success without running anything",
+     :context-guard "the task asks for verified output",
+     :recommendation "always paste the command output",
+     :episodes [],
+     :from-legacy-corpus true}]}
+  {:model-provenance
+   {:trace-id #uuid "2480db0f-03d8-4837-89fa-558ac1236150",
+    :model "stub",
+    :usage {:prompt-tokens 0, :completion-tokens 0, :total-tokens 1}},
+   :evidence-event-count 2,
+   :claim-set-version 1,
+   :event/tags
+   #{[:claim-target #uuid "b403f0ae-17aa-3438-827f-040e351e8a0c"]},
+   :recorded-at "2026-11-27T18:44:45.810131-06:00",
+   :event/timestamp
+   #time/offset-date-time "2026-11-28T00:44:45.810291Z",
+   :granularity :tree-class,
+   :event/type :ontology/claim-deltas-recorded,
+   :event/id #uuid "01a21f9c-9772-7075-b805-beb54613fdd0",
+   :target-identifier #uuid "fc3a8398-aa90-4acd-8b9c-ea5f290094fe",
+   :deltas
+   [{:operation :add,
+     :kind :strength,
+     :content "pastes the verification output",
+     :episodes
+     [[#uuid "b1264976-b45c-4d93-8433-889cd65f2096"
+       #uuid "594028d6-c0b0-4d8d-a9e9-2fab881e9635"]
+      [#uuid "e2541cdc-d133-4279-849c-88895272ecd8"
+       #uuid "78a9fc4e-9bbf-4bf1-a32a-1fbd3f69407c"]],
+     :from-legacy-corpus false,
+     :evidence-basis :judged-occurrences}]}],
+ :outputs
+ {:descriptions
+  {:tree-class
+   {#uuid "fc3a8398-aa90-4acd-8b9c-ea5f290094fe"
+    {:current
+     {:capabilities ["reads and edits clojure namespaces"],
+      :representative-uses ["repairing a failing unit test"],
+      :avoid-when ["tasks that need network access"],
+      :strengths
+      [{:trait "runs the test namespace after each edit",
+        :confidence 0.4,
+        :evidence-count 0,
+        :good-when "the change touches logic with unit tests",
+        :recommended-pattern "edit, then run the single test ns",
+        :first-observed-at "2026-11-27T18:44:45.784567-06:00",
+        :last-reinforced-at "2026-11-27T18:44:45.784567-06:00"}
+       {:trait "pastes the verification output",
+        :confidence 0.4,
+        :evidence-count 2,
+        :first-observed-at "2026-11-27T18:44:45.810131-06:00",
+        :last-reinforced-at "2026-11-27T18:44:45.810131-06:00"}],
+      :weaknesses
+      [{:trait "reports success without running anything",
+        :confidence 0.4,
+        :evidence-count 0,
+        :avoid-when "the task asks for verified output",
+        :recommended-alternative "always paste the command output",
+        :first-observed-at "2026-11-27T18:44:45.784567-06:00",
+        :last-reinforced-at "2026-11-27T18:44:45.784567-06:00"}],
+      :summary
+      "Capabilities: reads and edits clojure namespaces. Representative uses: repairing a failing unit test. Strengths: runs the test namespace after each edit; pastes the verification output. Known weaknesses: reports success without running anything. Avoid when: tasks that need network access.",
+      :version 5,
+      :consolidated-from-event-count 2},
+     :history
+     [{:body
+       {:capabilities ["reads and edits clojure namespaces"],
+        :strengths
+        [{:trait "runs the test namespace after each edit",
+          :good-when "the change touches logic with unit tests",
+          :recommended-pattern "edit, then run the single test ns",
+          :confidence 0.8,
+          :evidence-count 6}],
+        :weaknesses
+        [{:trait "reports success without running anything",
+          :avoid-when "the task asks for verified output",
+          :recommended-alternative "always paste the command output",
+          :confidence 0.7,
+          :evidence-count 4}],
+        :representative-uses ["repairing a failing unit test"],
+        :avoid-when ["tasks that need network access"],
+        :summary
+        "legacy hand-recorded description of a clojure editing class",
+        :version 3,
+        :consolidated-from-event-count 12},
+       :recorded-at "2026-11-27T18:44:45.779515-06:00",
+       :event-id #uuid "01a21f9c-9753-7041-9acf-479845582d90"}
+      {:body
+       {:capabilities ["reads and edits clojure namespaces"],
+        :representative-uses ["repairing a failing unit test"],
+        :avoid-when ["tasks that need network access"],
+        :strengths
+        [{:trait "runs the test namespace after each edit",
+          :confidence 0.4,
+          :evidence-count 0,
+          :good-when "the change touches logic with unit tests",
+          :recommended-pattern "edit, then run the single test ns",
+          :first-observed-at "2026-11-27T18:44:45.784567-06:00",
+          :last-reinforced-at "2026-11-27T18:44:45.784567-06:00"}],
+        :weaknesses
+        [{:trait "reports success without running anything",
+          :confidence 0.4,
+          :evidence-count 0,
+          :avoid-when "the task asks for verified output",
+          :recommended-alternative "always paste the command output",
+          :first-observed-at "2026-11-27T18:44:45.784567-06:00",
+          :last-reinforced-at "2026-11-27T18:44:45.784567-06:00"}],
+        :summary
+        "Capabilities: reads and edits clojure namespaces. Representative uses: repairing a failing unit test. Strengths: runs the test namespace after each edit. Known weaknesses: reports success without running anything. Avoid when: tasks that need network access.",
+        :version 4,
+        :consolidated-from-event-count 0},
+       :recorded-at "2026-11-27T18:44:45.784567-06:00",
+       :event-id #uuid "01a21f9c-9758-70d3-a31c-b99d9d34a98b"}
+      {:body
+       {:capabilities ["reads and edits clojure namespaces"],
+        :representative-uses ["repairing a failing unit test"],
+        :avoid-when ["tasks that need network access"],
+        :strengths
+        [{:trait "runs the test namespace after each edit",
+          :confidence 0.4,
+          :evidence-count 0,
+          :good-when "the change touches logic with unit tests",
+          :recommended-pattern "edit, then run the single test ns",
+          :first-observed-at "2026-11-27T18:44:45.784567-06:00",
+          :last-reinforced-at "2026-11-27T18:44:45.784567-06:00"}
+         {:trait "pastes the verification output",
+          :confidence 0.4,
+          :evidence-count 2,
+          :first-observed-at "2026-11-27T18:44:45.810131-06:00",
+          :last-reinforced-at "2026-11-27T18:44:45.810131-06:00"}],
+        :weaknesses
+        [{:trait "reports success without running anything",
+          :confidence 0.4,
+          :evidence-count 0,
+          :avoid-when "the task asks for verified output",
+          :recommended-alternative "always paste the command output",
+          :first-observed-at "2026-11-27T18:44:45.784567-06:00",
+          :last-reinforced-at "2026-11-27T18:44:45.784567-06:00"}],
+        :summary
+        "Capabilities: reads and edits clojure namespaces. Representative uses: repairing a failing unit test. Strengths: runs the test namespace after each edit; pastes the verification output. Known weaknesses: reports success without running anything. Avoid when: tasks that need network access.",
+        :version 5,
+        :consolidated-from-event-count 2},
+       :recorded-at "2026-11-27T18:44:45.810131-06:00",
+       :event-id #uuid "01a21f9c-9772-7075-b805-beb54613fdd0"}],
+     :claims
+     [{:updated-at "2026-11-27T18:44:45.784567-06:00",
+       :claim-id "01a21f9c-9758-70d3-a31c-b99d9d34a98b#0",
+       :content "reads and edits clojure namespaces",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :capability,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:45.784567-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance true,
+       :evidence-basis nil}
+      {:updated-at "2026-11-27T18:44:45.784567-06:00",
+       :claim-id "01a21f9c-9758-70d3-a31c-b99d9d34a98b#1",
+       :content "repairing a failing unit test",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :representative-use,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:45.784567-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance true,
+       :evidence-basis nil}
+      {:updated-at "2026-11-27T18:44:45.784567-06:00",
+       :claim-id "01a21f9c-9758-70d3-a31c-b99d9d34a98b#2",
+       :content "tasks that need network access",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :guard,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:45.784567-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance true,
+       :evidence-basis nil}
+      {:updated-at "2026-11-27T18:44:45.784567-06:00",
+       :claim-id "01a21f9c-9758-70d3-a31c-b99d9d34a98b#3",
+       :content "runs the test namespace after each edit",
+       :support 2,
+       :recommendation "edit, then run the single test ns",
+       :context-guard "the change touches logic with unit tests",
+       :status :candidate,
+       :kind :strength,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:45.784567-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance true,
+       :evidence-basis nil}
+      {:updated-at "2026-11-27T18:44:45.784567-06:00",
+       :claim-id "01a21f9c-9758-70d3-a31c-b99d9d34a98b#4",
+       :content "reports success without running anything",
+       :support 2,
+       :recommendation "always paste the command output",
+       :context-guard "the task asks for verified output",
+       :status :candidate,
+       :kind :weakness,
+       :supporting-episodes [],
+       :created-at "2026-11-27T18:44:45.784567-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance true,
+       :evidence-basis nil}
+      {:updated-at "2026-11-27T18:44:45.810131-06:00",
+       :claim-id "01a21f9c-9772-7075-b805-beb54613fdd0#0",
+       :content "pastes the verification output",
+       :support 2,
+       :recommendation nil,
+       :context-guard nil,
+       :status :candidate,
+       :kind :strength,
+       :supporting-episodes
+       [[#uuid "b1264976-b45c-4d93-8433-889cd65f2096"
+         #uuid "594028d6-c0b0-4d8d-a9e9-2fab881e9635"]
+        [#uuid "e2541cdc-d133-4279-849c-88895272ecd8"
+         #uuid "78a9fc4e-9bbf-4bf1-a32a-1fbd3f69407c"]],
+       :created-at "2026-11-27T18:44:45.810131-06:00",
+       :contradicting-episodes [],
+       :legacy-provenance false,
+       :evidence-basis :judged-occurrences}],
+     :retired-claims [],
+     :updated-at "2026-11-27T18:44:45.810131-06:00",
+     :claim-set-version 2}}},
+  :claim-guard {}}}

@@ -7,6 +7,7 @@
 
    Run: clojure -M:dev -m el5-separability-probe"
   (:require
+            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
 (def refactor-task
@@ -34,7 +35,7 @@
 
 (defn max-cos [task-emb strings]
   (->> strings
-       (keep (fn [s] (when (seq s) (ontology-logic/embedding-cosine-similarity task-emb (ontology-logic/embedding-embed-text s)))))
+       (keep (fn [s] (when (seq s) (ontology-lib/cosine-similarity task-emb (ontology-logic/embedding-embed-text s)))))
        (apply max)))
 
 (defn -main [& _]

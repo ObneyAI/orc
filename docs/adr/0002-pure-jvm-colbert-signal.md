@@ -1,5 +1,15 @@
 # Pure-JVM ColBERT signal — delete the Python bridge
 
+**Status:** Superseded by the ontology library's ColBERT companion (`companions/colbert` in the `ai.obney/ontology` library). The body below is history.
+
+**Amended by the ontology separation.** The pure-JVM implementation and checkpoint choice below still stand. Its home and contract change:
+- **Home.** ColBERT moves out of ORC into the ontology library as an optional companion package, next to the embedding companion. It implements the library's index and reranker plug-in points.
+- **ORC side.** ORC's `colbert-service` brick, its `projects/orc-colbert` package and its registry provider are removed.
+- **Contract.** The graceful-degradation contract is replaced by **Partial search**. A failed signal fails the search unless the caller explicitly accepts partial results, which then carry each signal's status.
+- **Freshness.** Index artifacts stay derived data. They are kept fresh by the library's checkpointed catch-up, not by ORC's reindex processor.
+
+The decision record is `docs/ontology-separation/DECISIONS.md` (D1, D11, Signal failure).
+
 ORC's last Python dependency was the ColBERT signal: a JSON-RPC subprocess into a `.venv-colbert` running RAGatouille + PyTorch. We replaced it with a pure-JVM implementation inside the same `colbert` component: DJL OnnxRuntime engine + DJL HuggingFace tokenizers encode queries/documents with the `answerai-colbert-small-v1` checkpoint (Apache-2.0, 96-dim, official ONNX incl. int8), and exact brute-force MaxSim replaces the PLAID index. The interface namespace, dynamic resolution from ontology `hybrid-search`, graceful-degradation contract, and all `:colbert/*` event schemas are unchanged; index artifacts remain file-sidecar derived data rebuilt by the existing reindex processor.
 
 The old integration doc argued Python was unavoidable on three grounds, none of which held: (1) the encoder is BERT + linear projection + L2-normalize — standard ONNX ops the JVM runs natively (Vespa's Java `ColBertEmbedder` and Lucene 10.3's `LateInteractionField` are prior art); (2) PLAID is a speed/compression approximation for multi-million-document corpora — at ORC's ontology-descriptions scale (tens to hundreds of documents), exact MaxSim is milliseconds and strictly higher fidelity (SIGIR 2024 reproducibility study: exact reranking beats PLAID at low-latency operating points); (3) fine-tuning genuinely requires autograd, but the entire training surface had zero callers — deleted rather than ported. If domain fine-tuning is ever wanted, the path is offline PyLate → ONNX export → served by this same JVM runtime.

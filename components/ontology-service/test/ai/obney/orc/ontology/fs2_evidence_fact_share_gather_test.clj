@@ -83,7 +83,7 @@
    no consolidation runs but the one the test gathers evidence for."
   [ctx]
   (doseq [target-type [:node-type :node-instance :tree-fingerprint :tree-class]]
-    (cmd! ctx {:command/name :ontology/set-consolidation-threshold
+    (cmd! ctx {:command/name :living-description/set-consolidation-threshold
                :target-type target-type :threshold 1000000})))
 
 (defmacro ^:private with-ctx [[ctx] & body]
@@ -126,9 +126,9 @@
    one failed, the lowest scored, the highest scored. Their facts alone exceed
    the budget."
   [ctx budget]
-  (cmd! ctx {:command/name :ontology/set-learning-run-selection
+  (cmd! ctx {:command/name :living-description/set-learning-run-selection
              :failed 1 :lowest-scored 1 :highest-scored 1})
-  (cmd! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens budget})
+  (cmd! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens budget})
   (let [sheet-id (orc/build-workflow! ctx simple-workflow)]
     (doseq [i (range padding-runs)]
       (seed-run! ctx sheet-id (str "padding question number " i) nil))
@@ -171,7 +171,7 @@
 (deftest the-tenants-share-is-the-one-the-gatherer-uses
   (with-ctx [ctx]
     (seed-big-target! ctx budget)
-    (cmd! ctx {:command/name :ontology/set-evidence-fact-share :share 1})
+    (cmd! ctx {:command/name :living-description/set-evidence-fact-share :share 1})
     (is (await-pred #(= 1 (ontology/get-evidence-fact-share ctx)) 5000))
     (let [ev (processors/gather-learning-evidence ctx :node-type :leaf)
           [entry] (ontology/get-reflection-evidence-exclusions ctx :node-type :leaf)]
@@ -181,7 +181,7 @@
         (is (= 3 (count (:excluded-runs ev)))))
       (testing "the window is the newest suffix that fits the whole budget"
         (is (< (count (:recent-events ev)) (+ padding-runs 3)))))
-    (cmd! ctx {:command/name :ontology/set-evidence-fact-share :share 0.5})
+    (cmd! ctx {:command/name :living-description/set-evidence-fact-share :share 0.5})
     (is (await-pred #(= 0.5 (ontology/get-evidence-fact-share ctx)) 5000))
     (let [ev (processors/gather-learning-evidence ctx :node-type :leaf)]
       (is (= 3 (count (:learning-runs ev))) "the share moved to half: the runs are sent"))))
@@ -207,9 +207,9 @@
 
 (deftest a-chosen-run-older-than-the-capped-facts-is-sent-with-its-facts
   (with-ctx [ctx]
-    (cmd! ctx {:command/name :ontology/set-learning-run-selection
+    (cmd! ctx {:command/name :living-description/set-learning-run-selection
                :failed 1 :lowest-scored 1 :highest-scored 1})
-    (cmd! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens budget})
+    (cmd! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens budget})
     (let [sheet-id (orc/build-workflow! ctx simple-workflow)
           pad! (fn [prefix n] (mapv #(seed-run! ctx sheet-id (str prefix " " %) nil) (range n)))
           early (pad! "early padding" 18)

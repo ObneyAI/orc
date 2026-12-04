@@ -24,14 +24,15 @@
    NOTE: R-Inject's principle render lives in the orc-service component and
    is therefore exercised out-of-band (see the CC-3 report), not here — an
    ontology test must not depend on orc-service."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
+  (:require [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.logic :as logic]
-            [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.core.commands]
             [clojure.test :refer [deftest testing is use-fixtures]]
             [clojure.string :as str]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -56,7 +57,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cc3-props-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store :cache cache :tenant-id (random-uuid)
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
@@ -184,33 +185,31 @@
           (is (not (some #{(:content enriched)} pos))
               "the assembled summary is NOT a positive signal (ADR 0026)"))))))
 
-(deftest harvest-picks-the-best-supported-strengths-worked-dsl
+(deftest the-harvest-body-states-only-what-a-harvest-mint-reads
   (with-test-ctx [ctx]
     (let [target (seed-three-tier-target! ctx)
           body (ontology/get-description ctx :tree-class target)
-          harvested (queries/harvest-body body 42)]
-      (is (= "[:llm {:top true}]" (:recommended-pattern harvested))
-          "harvest sorts strengths by :confidence — derived confidence must make
-           the best-supported claim win, or a harvested behavior ships the
-           weakest worked example it has")
-      (is (m/validate schemas/description-body (dissoc harvested :recommended-pattern))
-          "a body harvested FROM an assembled body still satisfies the shipped schema"))))
+          harvested (logic/harvest-body body 42)]
+      (is (= {:capabilities [] :strengths [] :weaknesses [] :representative-uses [] :avoid-when []
+              :summary "" :version 1 :consolidated-from-event-count 42}
+             harvested)
+          "a harvest copies the class's claims and takes its summary from the class, so the body
+           states no knowledge, only the occurrence count the copy records")
+      (is (m/validate schemas/description-body harvested)
+          "the body satisfies the mint command's schema")
+      (is (nil? (logic/harvest-body nil 42))
+          "a class with no description yet is not harvested"))))
 
 (deftest assembly-over-a-legacy-body-keeps-the-graph-metadata-and-the-version-line
   (with-test-ctx [ctx]
     (let [target (random-uuid)]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/record-tree-class-description
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :target-id target
-                :body {:capabilities ["legacy cap"] :strengths [] :weaknesses []
-                       :representative-uses [] :avoid-when []
-                       :summary "legacy summary" :version 7
-                       :consolidated-from-event-count 3
-                       :parent-tree-id "parent-abc"
-                       :scope :tree-class}}))
+      (legacy-history/append-whole-bodies!
+        ctx [[:tree-class target {:capabilities ["legacy cap"] :strengths [] :weaknesses []
+                                  :representative-uses [] :avoid-when []
+                                  :summary "legacy summary" :version 7
+                                  :consolidated-from-event-count 3
+                                  :parent-tree-id "parent-abc"
+                                  :scope :tree-class}]])
       (record! ctx target [(delta :add {:kind :capability :content "claim cap"})])
       (let [b (ontology/get-description ctx :tree-class target)]
         (is (= 8 (:version b))

@@ -7,6 +7,7 @@
   (:require [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.core.commands :as commands]
             [ai.obney.orc.orc-service.core.logic :as logic]
+            [ai.obney.orc.orc-service.core.names :as names]
             [ai.obney.orc.orc-service.core.periodic-tasks :as periodic]
             [ai.obney.orc.orc-service.core.queries :as queries]
             [ai.obney.orc.orc-service.core.read-models :as rm]
@@ -37,6 +38,53 @@
 (def scripted-provider-requests
   "The requests the scripted provider registered under a name has received, in order."
   llm/scripted-provider-requests)
+
+(def unrepresentable-input
+  "Why the model call cannot carry a value as one input of a declared Malli
+   schema, or nil when it can: the call's own lossless input identity rule,
+   which refuses, for example, a map keyed by a uuid, a number or a vector.
+   Returns {:reason :path} or nil."
+  llm/unrepresentable-input)
+
+;; =============================================================================
+;; D10 Learning Names
+;; =============================================================================
+
+(def name-aliases
+  "ORC's learning names by owning mechanism: `{:commands {legacy new}
+   :events {legacy new} :read-models {legacy new} :schemas {legacy new}}`.
+   New writes use the new names; history under the legacy names stays readable."
+  names/name-aliases)
+
+(def canonical-name
+  "The current name for a name: a mapped legacy name maps to its new name,
+   anything else is returned as is."
+  logic/canonical-name)
+
+(def legacy-name
+  "The legacy name history may carry for a name, or nil when it has none."
+  logic/legacy-name)
+
+(def name-types
+  "`(name-types :classification/task-classified ...)` is the set of every name
+   (new and legacy) the given names may appear under. Use it for every
+   event-type filter."
+  logic/name-types)
+
+(def derive-seed-name
+  "The name R-Inject shows for a seed: the words a seed's summary starts with, before its
+   first stative verb (`Document-analysis trees extract ...` is `Document-analysis`), or nil
+   when the summary names none."
+  logic/derive-seed-name)
+
+(def same-name?
+  "True when two names are the same learning name, whichever generation each is."
+  logic/same-name?)
+
+(def with-legacy-aliases
+  "`(with-legacy-aliases :events m)` adds every mapped legacy name of `kind`
+   to `m` (keyed by new names), against the same value."
+  logic/with-legacy-aliases)
 
 (def max-alert-window
   "The largest trailing window a judge alert may watch (the outcomes a node

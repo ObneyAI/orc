@@ -4,7 +4,7 @@
    Asserts:
    - build-rlm-context accepts new :sheet-id / :tick-id / :command-registry
      opts and threads them through to the mint-behavior! primitive.
-   - (mint-behavior! ...) dispatches :ontology/mint-behavioral-subtree
+   - (mint-behavior! ...) dispatches :classification/mint-behavioral-subtree
      with :provenance :agent-minted automatically stamped + :minted-by-*
      populated from the build-rlm-context opts.
    - Returns the new behavior's UUID as a STRING so the agent can
@@ -30,7 +30,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/r05c-sandbox-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)]
     {:event-store event-store
      :cache cache
@@ -72,7 +72,8 @@
     (let [sheet-id (random-uuid)
           tick-id (random-uuid)
           rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)
@@ -92,10 +93,10 @@
         (is (string? (:raw-result exec))
             "Primitive returns the new UUID as a STRING for DSL interpolation"))
 
-      (testing "audit-trail :ontology/behavioral-subtree-minted event landed"
+      (testing "audit-trail :classification/behavioral-subtree-minted event landed"
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/behavioral-subtree-minted}}))
+                                        :types #{:classification/behavioral-subtree-minted}}))
               event (last events)]
           (is (some? event) "Mint event landed in the store")
           (is (= :agent-minted (:provenance event))
@@ -109,7 +110,8 @@
 (deftest sandbox-primitive-return-value-roundtrips
   (with-ctx [ctx]
     (let [rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)
@@ -125,18 +127,47 @@
           returned-str (:raw-result exec)
           audit-event (last (into [] (es/read (:event-store ctx)
                                               {:tenant-id (:tenant-id ctx)
-                                               :types #{:ontology/behavioral-subtree-minted}})))]
+                                               :types #{:classification/behavioral-subtree-minted}})))]
       (testing "string parses back to the same UUID stored on the audit event"
         (is (= (java.util.UUID/fromString returned-str)
                (:target-id audit-event))
             "Sandbox return value identifies the minted concept end-to-end")))))
 
 
+(deftest sandbox-primitive-returns-the-existing-id-when-the-name-and-parent-exist
+  (with-ctx [ctx]
+    (let [rlm-ctx (service-processors/build-rlm-context
+                    {:mint-offered? true
+                     :provider :openrouter
+                     :blackboard {}
+                     :declared-writes [:result]
+                     :event-store (:event-store ctx)
+                     :tenant-id (:tenant-id ctx)
+                     :cache (:cache ctx)
+                     :command-registry (:command-registry ctx)
+                     :sheet-id (random-uuid)
+                     :tick-id (random-uuid)})
+          code (str "(mint-behavior! \"minted-twice\" " (pr-str (mint-body-template)) ")")
+          first-exec (service-logic/execute-rlm-code rlm-ctx code)
+          claim-events #(count (into [] (es/read (:event-store ctx)
+                                                 {:tenant-id (:tenant-id ctx)
+                                                  :types #{:living-description/claim-deltas-recorded
+                                                           :classification/behavioral-subtree-minted}})))
+          recorded (claim-events)
+          second-exec (service-logic/execute-rlm-code rlm-ctx code)]
+      (is (nil? (:error first-exec)))
+      (is (nil? (:error second-exec)) (str "a mint of a behavior that exists does not fail: " (:error second-exec)))
+      (is (= (:raw-result first-exec) (:raw-result second-exec))
+          "the second mint returns the id of the behavior that exists")
+      (is (= recorded (claim-events)) "and records nothing"))))
+
+
 (deftest sandbox-primitive-forwards-parent-kwarg
   (with-ctx [ctx]
     (let [parent-id (random-uuid)
           rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)
@@ -153,7 +184,7 @@
           (str "Expected no error; got: " (:error exec)))
       (let [audit-event (last (into [] (es/read (:event-store ctx)
                                                 {:tenant-id (:tenant-id ctx)
-                                                 :types #{:ontology/behavioral-subtree-minted}})))]
+                                                 :types #{:classification/behavioral-subtree-minted}})))]
         (testing ":parent kwarg becomes :parent-behavior on the audit event"
           (is (= (str parent-id) (str (:parent-behavior audit-event)))
               "Parent ID forwarded — agent can mint under an existing behavior"))))))
@@ -161,7 +192,8 @@
 
 (deftest sandbox-primitive-without-command-context-throws
   (let [rlm-ctx (service-processors/build-rlm-context
-                  {:provider :openrouter
+                  {:mint-offered? true
+                   :provider :openrouter
                    :blackboard {}
                    :declared-writes [:result]})
         code (str "(mint-behavior! \"will-fail\" "
@@ -181,7 +213,8 @@
     (let [sheet-id (random-uuid)
           tick-id (random-uuid)
           rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)
@@ -216,7 +249,7 @@
       (testing "no mint event landed in the store"
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/behavioral-subtree-minted}}))]
+                                        :types #{:classification/behavioral-subtree-minted}}))]
           (is (zero? (count events))
               "No behavioral-subtree-minted event should land when the body fails schema validation"))))))
 
@@ -226,7 +259,8 @@
     (let [sheet-id (random-uuid)
           tick-id (random-uuid)
           rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)
@@ -258,7 +292,8 @@
 (deftest sandbox-get-description-returns-nil-for-unknown-target
   (with-ctx [ctx]
     (let [rlm-ctx (service-processors/build-rlm-context
-                    {:provider :openrouter
+                    {:mint-offered? true
+                     :provider :openrouter
                      :blackboard {}
                      :declared-writes [:result]
                      :event-store (:event-store ctx)

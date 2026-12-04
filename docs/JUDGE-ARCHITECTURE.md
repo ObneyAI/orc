@@ -43,7 +43,7 @@ Assessments still execute as soon as they are requested. Capacity limits, worker
 
 ### Attaching a judge enables it
 
-An attachment is already a deliberate per-node choice. A second switch would recreate the bug where an attached judge silently does nothing. (The Living Description flag gates only the five default judges of `:repl-researcher` nodes.)
+An attachment is already a deliberate per-node choice. A second switch would recreate the bug where an attached judge silently does nothing. (The learning-judges switch gates the five default judges of `:repl-researcher` nodes. It is also the tenant's learning setting: while it is off, no judge result counts toward a description.)
 
 ### The rubric is data, with three separate parts
 
@@ -138,7 +138,7 @@ Each guarantee is exercised by a test in `components/evaluation-service/test/ai/
 | A judge runs as a workflow, with the rubric and the evidence on its blackboard | `judges_are_behaviours_test` |
 | One assessment per subject, judge and revision; redelivery requests nothing | `assessment_lifecycle_test` |
 | Three executions of a node are three assessments | `assessment_lifecycle_test` |
-| An attached judge runs with the Living Description flag off | `assessment_lifecycle_test` |
+| An attached judge runs with the learning-judges switch off | `assessment_lifecycle_test` |
 | A score-only or monitoring judge never emits the learning record | `assessment_lifecycle_test` |
 | An exact tie is ungradable, never a score | `judges_are_behaviours_test` |
 | Work done for an assessment is never auto-assessed | `assessment_origin_test` |
@@ -166,7 +166,7 @@ The cheapest route. Keep the built-in behaviour and evidence lists and replace t
 
 ### A custom workflow
 
-When you need your own evaluation (a deterministic rule, several steps, external tools), write a workflow and name it with `:type :custom` and `:sheet-id`. It reads the evidence by declaring blackboard keys and writes a `:band` (with a rubric) or a `:score`:
+When you need your own evaluation (a deterministic rule, several steps, external tools), write a workflow and name it with `:type :custom` and `:sheet-id`. It reads the evidence by declaring blackboard keys and writes a `:band` (with a rubric) or a `:score`: Declare each evidence key with `evaluation/host-values` (a map of host values) or `evaluation/host-value-schema` (one host value): nil, string, integer, double, boolean, keyword, uuid, and vectors and maps of those. The runtime coerces the evidence into that domain, and `:any` schemas are refused.
 
 ```clojure
 ;; docs-example: custom-judge
@@ -181,8 +181,8 @@ When you need your own evaluation (a deterministic rule, several steps, external
 (def label-judge-workflow
   (sheet/workflow "docs-label-judge"
     (sheet/blackboard
-     {:host-inputs [:map-of :keyword [:any {:description "Values the assessed node read"}]]
-      :host-outputs [:map-of :keyword [:any {:description "Values the assessed node wrote"}]]
+     {:host-inputs (evaluation/host-values "Values the assessed node read")
+      :host-outputs (evaluation/host-values "Values the assessed node wrote")
       :host-instruction [:string {:description "The assessed node's instruction"}]
       :rubric [:map [:bands [:map-of :int :string]]
                [:criterion {:optional true} :string]

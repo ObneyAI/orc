@@ -1,0 +1,59 @@
+{:golden :r-inject/structural-fresh-mint,
+ :seam ai.obney.orc.orc-service.core.todo-processors/apply-r05-classifier-context,
+ :why
+ "(b) A fresh-mint payload: no high-confidence structural match, so the structural section is the abstract-pattern-level sentence, plus a behavioural fresh-mint marker beside a normal behavioural entry.",
+ :inputs
+ {:node
+  {:id #uuid "00000000-0000-4000-8000-000000000002",
+   :type :repl-researcher,
+   :name "golden-node",
+   :instruction "Task: do something out of distribution.",
+   :context
+   {:tree-id #uuid "00000000-0000-4000-8000-000000000110",
+    :r05-classifier
+    {:structural
+     {:assigned-tree-id #uuid "00000000-0000-4000-8000-000000000110",
+      :confidence 0.0,
+      :was-fresh-mint? true,
+      :reasoning "Top candidate did not pass confidence threshold; minting fresh task class.",
+      :top-candidates [],
+      :rerank-fallback? false},
+     :behavioral
+     {:behaviors
+      [{:behavior-id #uuid "00000000-0000-4000-8000-000000000200",
+        :confidence 0.9,
+        :was-fresh-mint? false,
+        :reasoning "Analysis fits.",
+        :rerank-source :reranker}
+       {:behavior-id #uuid "00000000-0000-4000-8000-000000000210",
+        :confidence 0.0,
+        :was-fresh-mint? true,
+        :reasoning "No candidate above threshold; minting fresh",
+        :rerank-source :reranker}],
+      :rerank-fallback? false}}}},
+  :ctx {},
+  :descriptions
+  [{:granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000200",
+    :body
+    {:capabilities ["compare items against criteria"],
+     :strengths
+     [{:trait "criteria-first prompting",
+       :good-when "criteria are explicit",
+       :confidence 0.82,
+       :evidence-count 4}],
+     :weaknesses [],
+     :representative-uses ["contract clause risk scoring"],
+     :avoid-when [],
+     :version 3,
+     :consolidated-from-event-count 4,
+     :summary "Analysis reasons over already-extracted items to produce structured findings."}}]},
+ :output
+ {:arm :treatment,
+  :instruction
+  "## Suggested patterns from corpus\n\nThese are concrete EXAMPLES retrieved from the seed corpus based on classification of your task. Each example includes:\n  - WHY the candidate fits (reranker reasoning)\n  - The pattern's prose summary (seed `:summary`)\n  - Capabilities it provides\n  - Proven STRENGTHS — traits observed to work, each with a worked-example DSL snippet you can adapt\n  - Observed WEAKNESSES — failure modes others hit, with the recommended fix\n  - Representative uses where this pattern has shipped\n\nYou always have FOUR moves, and the references below are EVIDENCE for choosing — not a mandate:\n  - ADOPT — use a reference as-is when it is an EXACT fit.\n  - ADAPT — keep a reference's pattern, override the specifics, when it mostly fits.\n  - SPECIALIZE — mint a CHILD of the nearest reference (`mint-behavior!` with `:parent <that behavior-id>`) when the top hit is a BROAD shape rather than an exact fit; the child keeps the proven shape, pins your domain, and accrues evidence under the parent. This is the RECOMMENDED move when a match cleared threshold only on shape.\n  - MINT — mint a fresh behavior (`:parent nil`) when the task is genuinely novel and no reference is a true parent.\nA match clearing threshold does NOT mean adopt/adapt is your only option — weigh each reference's strengths AND its `:avoid-when` against THIS task, then pick the right move. Your job is the RIGHT tree for THIS task; the corpus is evidence, not gospel.\n\n### Structural patterns\nNo high-confidence structural match was returned by the classifier. Design at the abstract pattern level — the structural shape is the primary signal you have. The behavioral suggestions below reflect what the task ACCOMPLISHES.\n\n### Behavioral competencies (top 2 from corpus retrieval)\n1. Behavioral: Analysis (confidence: 0.90)\n   Why this fits: Analysis fits.\n\n   Guidance (seed `:summary`):\n   Analysis reasons over already-extracted items to produce structured findings.\n\nCapabilities:\n  - compare items against criteria\n\nStrengths (proven traits — these patterns have been observed to work; mimic where they fit, adapt as needed):\n  - **Trait:** criteria-first prompting (confidence 0.82, evidence-count 4)\n    - Good when: criteria are explicit\n\nRepresentative uses (concrete tasks this pattern has shipped on):\n  - contract clause risk scoring\n\n   Adopt / adapt / SPECIALIZE / mint-adjacent — use the evidence above, not the score alone:\n   - ADOPT this pattern as-is if it is an EXACT fit for your task.\n   - ADAPT it (keep the shape, override the specifics) if it mostly fits.\n   - SPECIALIZE — if this is a BROAD fit rather than an exact one (its `:summary`/strengths describe a more general shape than your task, or its `:avoid-when` flags your context), mint a domain-specialized CHILD of THIS behavior. The child keeps the parent's proven shape but pins your domain, gets a STABLE derived id, and ACCRUES evidence under the parent (it is retrievable on subsequent classify-behaviors calls):\n\n       (mint-behavior! \"<short-kebab-name>\"\n                       {:capabilities [\"<concrete action verb + object>\"]\n                        :strengths [{:trait \"<what works AND why>\"\n                                     :good-when \"<context guard>\"\n                                     :recommended-pattern \"<concrete DSL snippet>\"\n                                     :confidence 0.7\n                                     :evidence-count 1}]\n                        :weaknesses [{:trait \"<what fails AND why>\"\n                                      :avoid-when \"<context guard>\"\n                                      :recommended-alternative \"<concrete fix>\"\n                                      :confidence 0.7\n                                      :evidence-count 1}]\n                        :representative-uses [\"<concrete task this child shipped on>\"]\n                        :avoid-when [\"<concrete anti-context>\"]\n                        :summary \"<2-3 sentences naming the domain + load-bearing trait + when to prefer this over the parent>\"\n                        :version 1\n                        :consolidated-from-event-count 0}\n                       :parent 00000000-0000-4000-8000-000000000200)\n\n   - MINT-ADJACENT — if your task is related-but-DISTINCT (not a child of this behavior), mint an adjacent behavior the same way with `:parent nil` (or under whichever listed reference is the true nearest parent).\n   :strengths/:weaknesses are VECTORS OF MAPS (principle-shaped: :trait + context-guard + concrete recommended action + :confidence + :evidence-count) — a vector of bare strings fails schema validation; the rejection is returned in iteration history for correction.\n\n2. Behavioral suggestion (no candidate above threshold)\n   BEHAVIORALLY-NOVEL TASK SIGNAL: classify-behaviors returned no candidate above threshold for this task — none of the existing corpus behaviors matched the task semantics by retrieval+rerank score. This is a SIGNAL the task may exercise a behavioral pattern the corpus does not yet capture.\n\n   The existing behavioral categories in the corpus are: research, extraction, analysis, synthesis, ideation, design, critique, validation, code-building, transformation, classification, investigation.\n\n   Before designing your tree, in your :reasoning output, state EITHER:\n     (a) which existing category fits this task (e.g., \"this is a design task — produces a single committed plan from constraints\"), OR\n     (b) why the task is genuinely novel relative to all 12 (name the behavioral pattern your tree will exercise that isn't captured above).\n\n   If (b) — the task IS behaviorally novel AND your tree exercises a generalizable pattern future tasks could reuse — contribute it via:\n\n       (mint-behavior! \"<short-kebab-name>\"\n                       {:capabilities [\"<concrete action verb + object — 1 per capability>\"\n                                       \"<another concrete capability>\"]\n                        :strengths [{:trait \"<what works AND why\"\n                                     :good-when \"<context guard — when this trait fires>\"\n                                     :recommended-pattern \"<concrete DSL snippet showing the shape>\"\n                                     :confidence 0.7\n                                     :evidence-count 1}]\n                        :weaknesses [{:trait \"<what fails AND why>\"\n                                      :avoid-when \"<context guard — when this trait fires>\"\n                                      :recommended-alternative \"<concrete fix or alternative\"\n                                      :confidence 0.7\n                                      :evidence-count 1}]\n                        :representative-uses [\"<concrete task this pattern shipped on>\"\n                                              \"<another concrete task>\"]\n                        :avoid-when [\"<concrete anti-context>\"]\n                        :summary \"<2-3 sentences naming the domain + the load-bearing trait + when to prefer this over existing categories>\"\n                        :version 1\n                        :consolidated-from-event-count 0}\n                       :parent nil)\n\n   SPECIALIZE vs ROOT-MINT: `:parent nil` mints a NEW root behavior. If, instead, one of the nearest references listed above is a broad-but-related parent (it shares the task's shape even though it fell below threshold), prefer specializing a CHILD of it — pass that reference's behavior-id as `:parent <id>` so the new behavior accrues evidence under the proven parent rather than scattering as an unrelated root.\n\n   CRITICAL: :strengths and :weaknesses are VECTORS OF MAPS, not vectors of strings. Each entry is principle-shaped — :trait + context-guard + concrete recommended action + confidence + evidence-count. A vector of bare strings fails schema validation; the rejection is returned in iteration history for correction. Look at any existing seed body in the corpus retrieval above to see the expected shape.\n\n   The minted behavior will be retrievable on subsequent classify-behaviors calls — your contribution persists in the corpus for future tasks. Without minting, a genuinely novel pattern is LOST when this task completes.\n\n   If (a) — the task fits an existing category by your judgement — no mint is needed; designing the tree using known patterns is the right call.\n\n\n---\nTask: do something out of distribution.",
+  :injected-candidates
+  [{:axis :behavioral,
+    :candidate-id "00000000-0000-4000-8000-000000000200",
+    :version 3,
+    :score 0.9}]}}

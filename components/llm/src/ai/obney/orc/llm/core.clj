@@ -312,8 +312,43 @@
             children)]
       (into (cond-> [kind] props (conj props)) narrowed))))
 
+(defn- json-text-scalar
+  "The text a durable scalar that JSON cannot write renders as, or nil when the
+   scalar needs no text. These are the classes ORC's durable-value check admits
+   that `clojure.data.json` refuses: java.time.OffsetDateTime (ISO-8601 text),
+   java.net.URI, Character, a flagless regex Pattern (its source) and a
+   non-finite Float or Double (NaN, Infinity, -Infinity). `str` gives each its
+   canonical text, so the rendering is deterministic."
+  [value]
+  (when (or (instance? java.time.OffsetDateTime value)
+            (instance? java.net.URI value)
+            (instance? Character value)
+            (instance? java.util.regex.Pattern value)
+            (and (instance? Float value) (not (Float/isFinite value)))
+            (and (instance? Double value) (not (Double/isFinite value))))
+    (str value)))
+
+(defn- json-writable-input
+  "One input value with every scalar inside a collection that JSON cannot write
+   replaced by its text. Keys and collection shapes are kept (a list stays a
+   list), so the lossless
+   input identity sees the same structure; a top-level scalar is left alone
+   because the request renders it with `str`. SIO's input identity serializes
+   collections with `clojure.data.json`, so this runs before it."
+  [value]
+  (letfn [(walk [v]
+            (cond
+              (map? v) (reduce-kv (fn [m k child] (assoc m k (walk child))) (empty v) v)
+              (set? v) (into (empty v) (map walk) v)
+              (list? v) (apply list (map walk v))
+              (or (sequential? v) (seq? v)) (mapv walk v)
+              (coll? v) v
+              :else (or (json-text-scalar v) v)))]
+    (if (coll? value) (walk value) value)))
+
 (defn- prepare-request-inputs [fields inputs]
-  (let [{:keys [native-values] :as view} (input-identity/prepare-inputs fields inputs)]
+  (let [inputs (some-> inputs (update-vals json-writable-input))
+        {:keys [native-values] :as view} (input-identity/prepare-inputs fields inputs)]
     (update view :inputs
             (fn [prepared]
               (mapv (fn [{:keys [name type] :as field}]
@@ -321,6 +356,23 @@
                         (update field :spec request-input-contract [(get native-values name)])
                         field))
                     prepared)))))
+
+(defn unrepresentable-input
+  "Why the model call cannot carry `value` as one input of declared `schema`, or
+   nil when it can. The rule is the model call's own: `prepare-request-inputs`,
+   the lossless input identity every call applies to its inputs, so a map keyed
+   by a uuid, a number or a vector, or two spellings of one key, are refused
+   here exactly as the call would refuse them. Returns {:reason :path} for such
+   a value; any other failure propagates."
+  [schema value]
+  (try
+    (prepare-request-inputs [{:name :input :spec schema}] {:input value})
+    nil
+    (catch clojure.lang.ExceptionInfo e
+      (let [data (ex-data e)]
+        (if (= :unsupported-input-identity (:failure-kind data))
+          (select-keys data [:reason :path])
+          (throw e))))))
 
 (defn- input-value-text
   "Render native text inputs once, after the guide has inspected their values.

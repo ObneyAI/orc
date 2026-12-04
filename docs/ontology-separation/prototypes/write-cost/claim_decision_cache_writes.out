@@ -1,0 +1,20 @@
+put! arg keys: (:k :v)
+decision 1 cache writes: 5 | bytes written: 7554
+     7446 bytes  key ontology-projections/:ontology.graph/state/e14f4b994ca581512f46cd0c39cf642701f3f222a8b569a
+     27 bytes  key :living-description/descriptions-1-d8ffca4b
+     27 bytes  key ontology-projections/:ontology.graph/metadata/e14f4b994ca581512f46cd0c39cf642701f3f222a8b5
+     27 bytes  key ontology-projections/:ontology.graph/state/e14f4b994ca581512f46cd0c39cf642701f3f222a8b569a
+decision 10 cache writes: 1 | bytes written: 8148
+     8148 bytes  key ontology-projections/:ontology.graph/concepts-by-key/a2fe38dcd3d68e3de6fa5d0d4f4f484ea53ad
+decision 11 cache writes: 1 | bytes written: 9003
+     9003 bytes  key ontology-projections/:ontology.graph/concepts-by-key/47463984c01dbaa2dea8522fd5d17a0523832
+decision 20 cache writes: 1 | bytes written: 16734
+     16734 bytes  key ontology-projections/:ontology.graph/concepts-by-key/848ab651b68feea325632bc8feece7ea75177
+decision 30 cache writes: 1 | bytes written: 25324
+     25324 bytes  key ontology-projections/:ontology.graph/concepts-by-key/dfcdcb65939cdfdb72f63e788ef27b08f956b
+decision 40 cache writes: 1 | bytes written: 33916
+     33916 bytes  key ontology-projections/:ontology.graph/concepts-by-key/2c4a159509c51fc02628acb17635fb3a685cc
+decision 50 cache writes: 1 | bytes written: 42506
+     42506 bytes  key ontology-projections/:ontology.graph/concepts-by-key/3e2e44cc4a26e09b7effc7e44ec5917474427
+decision 60 cache writes: 1 | bytes written: 51096
+     51096 bytes  key ontology-projections/:ontology.graph/concepts-by-key/61bd4e197fca3e5165ee2016eff965f99fde4

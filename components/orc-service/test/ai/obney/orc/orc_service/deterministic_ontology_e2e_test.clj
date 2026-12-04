@@ -1,6 +1,7 @@
 (ns ai.obney.orc.orc-service.deterministic-ontology-e2e-test
   "Deterministic end-to-end coverage for ontology and self-learning flows."
-  (:require [clojure.string :as str]
+  (:require [ai.obney.ontology.interface :as ontology-lib]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.grain.command-processor-v2.interface :as cp]
@@ -9,16 +10,15 @@
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.core.commands]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy]
             [ai.obney.orc.ontology.core.read-models]
-            [ai.obney.orc.ontology.core.todo-processors]
-            [ai.obney.orc.ontology.core.queries :as ontology-queries]
-            [ai.obney.orc.colbert.interface]
-            [ai.obney.orc.colbert.interface.schemas]
-            [ai.obney.orc.colbert.core.logic :as colbert-ops]
+            [ai.obney.orc.ontology.core.todo-processors :as ontology-processors]
+            [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
-            [ai.obney.orc.orc-service.test-helpers :as h]
-            [ai.obney.orc.ontology.core.todo-processors :as ontology-processors]))
+            [ai.obney.orc.orc-service.test-helpers :as h]))
 
 (defn- command! [ctx command-name body]
   (cp/process-command
@@ -31,6 +31,19 @@
 (defn- events-of-type [ctx event-type]
   (into [] (es/read (:event-store ctx)
                     {:tenant-id (:tenant-id ctx) :types #{event-type}})))
+
+(defn- behavior-uri
+  "A behavior's target in the learning ontology."
+  [id]
+  (logic/learning-target-uri :tree-fingerprint id))
+
+(defn- broader-link?
+  "Whether the learning ontology states `child` as skos:broader-linked to `parent`."
+  [ctx child parent]
+  (some #(and (= (behavior-uri child) (:source-uri %))
+              (= "skos:broader" (:predicate %))
+              (= (behavior-uri parent) (:target-uri %)))
+        (ontology-lib/get-relationships ctx learning/learning-ontology-id)))
 
 (defn- derived-mint-id [name parent]
   (java.util.UUID/nameUUIDFromBytes
@@ -46,47 +59,11 @@
    :version 1
    :consolidated-from-event-count 1})
 
-(defn- index-stub [calls]
-  (fn [_ctx opts]
-    (swap! calls conj opts)
-    (let [documents (vec (:collection opts))
-          index-id (random-uuid)]
-      {:index-id index-id
-       :index-path (str "/tmp/det-e2e-index-" index-id)
-       :num-passages (count documents)
-       :duration-ms 1
-       :document-ids (or (:document-ids opts) (mapv str (range (count documents))))
-       :document-metadatas (or (:document-metadatas opts) [])
-       :document-count (count documents)
-       :model-name (or (:model-name opts) "colbert-ir/colbertv2.0")
-       :index-name (:index-name opts)
-       :config {:split-documents? true :max-document-length 256 :use-faiss? false}})))
-
-(defn- inject-index-created! [ctx]
-  (es/append (:event-store ctx)
-             {:tenant-id (:tenant-id ctx)
-              :events [(es/->event
-                        {:type :colbert/index-created :tags #{}
-                         :body {:index-id (random-uuid)
-                                :index-name "ontology-descriptions"
-                                :index-path "/tmp/det-e2e-existing"
-                                :documents [] :document-ids []
-                                :document-count 0 :passage-count 0
-                                :model-name "colbert-ir/colbertv2.0"
-                                :config {:split-documents? true
-                                         :max-document-length 256
-                                         :use-faiss? false}
-                                :created-at "2026-08-06T00:00:00Z"}})]}))
-
-(defn- record-description! [ctx target-id body]
-  (command! ctx :ontology/record-node-type-description
-            {:target-id target-id :body body}))
-
 (defn- classify!
   ([ctx sheet-id tick-id class-id]
    (classify! ctx sheet-id tick-id (random-uuid) class-id nil))
   ([ctx sheet-id tick-id node-id class-id behavioral-subtrees]
-   (command! ctx :ontology/assign-task-class
+   (command! ctx :classification/assign-task-class
              (cond-> {:source-sheet-id sheet-id :source-tick-id tick-id
                       :source-node-id node-id :assigned-tree-id class-id
                       :confidence 0.95 :top-candidates [] :reasoning "deterministic"
@@ -110,7 +87,7 @@
                            (into [])
                            last
                            :event/id)]
-    (command! ctx :ontology/record-tree-class-occurrence
+    (command! ctx :harvest/record-tree-class-occurrence
               {:source-sheet-id sheet-id :source-tick-id tick-id
                :source-node-id node-id
                :source-completion-event-id completion-id
@@ -146,6 +123,12 @@
                 :total-usage {:total-tokens 0} :tree-fingerprint fingerprint
                 :status :success :duration-ms 1}))))
 
+(defn- learning-ontology-event?
+  "Whether an event is one of the ontology library's graph events, which a learning
+   decision now writes in the same append as ORC's decision event."
+  [event]
+  (contains? ontology-lib/graph-event-types (:event/type event)))
+
 (deftest det-e2e-081-seed-bootstrap
   (testing "baseline bootstrap has stable identities and graph edges across reruns"
     (h/with-async-test-context [ctx]
@@ -159,109 +142,35 @@
                             behavioral-subtree-children)]
         (is (= expected (count first-results)))
         (is (h/settle-until!
-             #(every? (fn [[child id]]
-                        (contains?
-                         (:broader
-                          (ontology/get-concept-by-uri
-                           ctx (str "behavioral-subtree:" id)))
-                         (str "behavioral-subtree:" (:parent-behavior child))))
+             #(every? (fn [[child id]] (broader-link? ctx id (:parent-behavior child)))
                       (map vector behavioral-subtree-children child-ids))))
         (doseq [[child id] (map vector behavioral-subtree-children child-ids)]
-          (let [concept (ontology/get-concept-by-uri
-                         ctx (str "behavioral-subtree:" id))]
-            (is (contains? (:broader concept)
-                           (str "behavioral-subtree:" (:parent-behavior child))))))
+          (is (broader-link? ctx id (:parent-behavior child))))
         (let [second-results (ontology/seed-baseline-corpus! ctx)
               representative (first tree-classes)]
-          (is (= expected (count second-results)))
-          (is (h/settle-until!
-               #(= 2 (count (ontology/get-description-history
-                             ctx :tree-class (:target-id representative))))))
-          (is (= (:body representative)
-                 (ontology/get-description ctx :tree-class
-                                           (:target-id representative))))
+          (is (zero? (count second-results))
+              "a second run records nothing: every seed, a child included, holds claims")
+          (is (= 1 (count (ontology/get-description-history
+                           ctx :tree-class (:target-id representative)))))
+          (let [described (ontology/get-description ctx :tree-class (:target-id representative))]
+            (is (= (:summary (:body representative)) (:summary described)))
+            (is (= (:parent-tree-id (:body representative)) (:parent-tree-id described)))
+            (is (= (set (map :trait (:strengths (:body representative))))
+                   (set (map :trait (:strengths described))))))
           (doseq [[child id] (map vector behavioral-subtree-children child-ids)]
-            (is (= 2 (count (ontology/get-description-history
-                             ctx :tree-fingerprint id))))))))))
-
-(deftest det-e2e-082-record-strength-flow
-  (testing "strength command reaches the event, profile, retrieval, and injected context"
-    (h/with-async-test-context [ctx]
-      (let [tree-id (random-uuid)
-            trace-id (random-uuid)
-            result (command! ctx :ontology/record-tree-strength
-                             {:tree-id tree-id
-                              :pattern-uri "success:CarefulExtraction"
-                              :confidence 0.91
-                              :evidence-trace-ids [trace-id]
-                              :avg-score 0.88
-                              :context-conditions {:document-kind "invoice"}
-                              :action-taken {:type "validate" :reason "prevent drift"}
-                              :domain-type "document-processing"
-                              :expected-outcome "typed fields"})]
-        (is (not (h/is-anomaly? result)))
-        (is (= :ontology/tree-strength-recorded
-               (:event/type (first (:command-result/events result)))))
-        (is (h/settle-until! #(= 1 (count (:strengths
-                                           (ontology/get-tree-profile ctx tree-id))))))
-        (let [profile (ontology/get-tree-profile ctx tree-id)
-              strength (first (:strengths profile))
-              context (ontology/build-actionable-context
-                       ctx tree-id "problem:InvoiceExtraction")]
-          (is (= "success:CarefulExtraction" (:pattern strength)))
-          (is (= {:document-kind "invoice"} (:context-conditions strength)))
-          (is (= {:type "validate" :reason "prevent drift"}
-                 (:action-taken strength)))
-          (is (:has-patterns? context))
-          (is (= 1 (:strength-count context)))
-          (is (str/includes? (:formatted-context context) "validate"))
-          (is (str/includes? (:formatted-context context) "document-kind=invoice")))))))
-
-(deftest det-e2e-083-record-weakness-flow
-  (testing "weakness command preserves trigger/context and failure classification through injection"
-    (h/with-async-test-context [ctx]
-      (let [tree-id (random-uuid)
-            result (command! ctx :ontology/record-tree-weakness
-                             {:tree-id tree-id
-                              :failure-uri "failure:Grounding"
-                              :subtype-uri "failure:UnsupportedClaim"
-                              :frequency 0.75
-                              :severity :high
-                              :triggers ["missing citation" "ambiguous source"]
-                              :evidence-trace-ids [(random-uuid)]
-                              :failure-context {:source-count 0}
-                              :attempted-action {:type "answer" :reason "rushed"}
-                              :domain-type "research"})]
-        (is (not (h/is-anomaly? result)))
-        (is (= :ontology/tree-weakness-recorded
-               (:event/type (first (:command-result/events result)))))
-        (is (h/settle-until! #(= 1 (count (:weaknesses
-                                           (ontology/get-tree-profile ctx tree-id))))))
-        (let [weakness (first (:weaknesses (ontology/get-tree-profile ctx tree-id)))
-              context (ontology/build-actionable-context ctx tree-id "problem:Research")]
-          (is (= "failure:Grounding" (:failure weakness)))
-          (is (= "failure:UnsupportedClaim" (:subtype weakness)))
-          (is (= ["missing citation" "ambiguous source"] (:triggers weakness)))
-          (is (= {:source-count 0} (:failure-context weakness)))
-          (is (:has-patterns? context))
-          (is (= 1 (:weakness-count context)))
-          (is (str/includes? (:formatted-context context) "Patterns to Avoid"))
-          (is (str/includes? (:formatted-context context) "75%")))))))
+            (is (= 1 (count (ontology/get-description-history
+                             ctx :tree-fingerprint id)))
+                "a child's claims are recorded once")))))))
 
 (deftest det-e2e-084-ontology-isolation
   (testing "the same concept URI remains independently queryable in two ontologies"
     (h/with-async-test-context [ctx]
-      (let [ontology-a (random-uuid)
-            ontology-b (random-uuid)
+      (let [create! (fn [label] (:ontology-id (ontology-lib/create-ontology! ctx {:name label :scope :custom})))
+            ontology-a (create! "Isolation A")
+            ontology-b (create! "Isolation B")
             uri "concept:SharedName"
             parent-uri "concept:SharedParent"]
-        (doseq [[ontology-id name] [[ontology-a "Isolation A"]
-                                    [ontology-b "Isolation B"]]]
-          (let [created (ontology/create-ontology!
-                         ctx {:command/id ontology-id
-                              :name name
-                              :scope :custom})]
-            (is (= ontology-id (:ontology-id created)))))
+        (is (and (uuid? ontology-a) (uuid? ontology-b) (not= ontology-a ontology-b)))
         (command! ctx :ontology/create-concept
                   {:ontology-id ontology-a :uri uri :label "A"
                    :description "belongs to A" :scope :problem})
@@ -279,23 +188,23 @@
                    :source-uri uri :target-uri parent-uri
                    :predicate "skos:broader"})
         (is (h/settle-until! #(= "belongs to B"
-                                  (:description (ontology/get-concept-by-uri
+                                  (:description (ontology-lib/get-concept-by-uri
                                                   ctx ontology-b uri)))))
-        (is (nil? (ontology/get-concept-by-uri ctx uri))
-            "an unscoped lookup must not guess when a URI is ambiguous")
-        (is (= 4 (count (ontology/get-concepts ctx))))
+        (is (= 2 (count (filter #(= uri (:uri %)) (ontology-lib/get-concepts ctx))))
+            "the URI is ambiguous without an ontology id")
+        (is (= 4 (count (ontology-lib/get-concepts ctx))))
         (is (= [{:ontology-id ontology-a :description "belongs to A"}]
                (mapv #(select-keys % [:ontology-id :description])
                      (filter #(= uri (:uri %))
-                             (ontology/get-concepts ctx {:ontology-id ontology-a})))))
+                             (ontology-lib/get-concepts ctx {:ontology-id ontology-a})))))
         (is (= [{:ontology-id ontology-b :description "belongs to B"}]
                (mapv #(select-keys % [:ontology-id :description])
                      (filter #(= uri (:uri %))
-                             (ontology/get-concepts ctx {:ontology-id ontology-b})))))
+                             (ontology-lib/get-concepts ctx {:ontology-id ontology-b})))))
         (is (h/settle-until!
-             #(contains? (:broader (ontology/get-concept-by-uri ctx ontology-a uri))
+             #(contains? (:broader (ontology-lib/get-concept-by-uri ctx ontology-a uri))
                          parent-uri)))
-        (is (not (contains? (:broader (ontology/get-concept-by-uri ctx ontology-b uri))
+        (is (not (contains? (:broader (ontology-lib/get-concept-by-uri ctx ontology-b uri))
                             parent-uri))
             "a relationship in ontology A must not mutate ontology B")))))
 
@@ -305,29 +214,22 @@
       (let [string-id "det-e2e-085"
             canonical (java.util.UUID/nameUUIDFromBytes (.getBytes string-id "UTF-8"))]
         (is (= canonical
-               (:ontology-id
-                (ontology/create-ontology!
-                 ctx {:command/id canonical
-                      :name "Canonical identity"
-                      :scope :custom}))))
+               (:ontology-id (ontology-lib/create-ontology! ctx {:ontology-id string-id
+                                                                 :name "Canonical identity" :scope :custom})))
+            "a string ontology id that is not a UUID selects its name-based UUID")
         (command! ctx :ontology/create-concept
                   {:ontology-id canonical :uri "concept:Canonical"
                    :label "canonical" :description "one identity" :scope :problem})
-        (is (h/settle-until! #(some? (ontology/get-concept-by-uri
-                                      ctx "concept:Canonical"))))
-        (is (= (ontology/get-concepts ctx {:ontology-id canonical})
-               (ontology/get-concepts ctx {:ontology-id string-id})))))))
+        (is (h/settle-until! #(some? (ontology-lib/get-concept-by-uri
+                                      ctx canonical "concept:Canonical"))))
+        (is (= (ontology-lib/get-concepts ctx {:ontology-id canonical})
+               (ontology-lib/get-concepts ctx {:ontology-id string-id})))))))
 
 (deftest det-e2e-086-concept-graph-export
   (testing "a seeded and extended graph exports stable valid Turtle relationships"
     (h/with-async-test-context [ctx]
-      (let [ontology-id (random-uuid)]
-        (is (= ontology-id
-               (:ontology-id
-                (ontology/create-ontology!
-                 ctx {:command/id ontology-id
-                      :name "Export graph"
-                      :scope :custom}))))
+      (let [ontology-id (:ontology-id (ontology-lib/create-ontology! ctx {:name "Export graph" :scope :custom}))]
+        (is (uuid? ontology-id))
         (command! ctx :ontology/create-concept
                   {:ontology-id ontology-id :uri "problem:Parent"
                    :label "Parent" :description "root" :scope :problem})
@@ -335,21 +237,14 @@
                   {:ontology-id ontology-id :uri "problem:Child"
                    :label "Child" :description "leaf" :scope :problem
                    :broader ["problem:Parent"]})
-        (is (h/settle-until! #(= 2 (count (ontology/get-concepts
+        (is (h/settle-until! #(= 2 (count (ontology-lib/get-concepts
                                            ctx {:ontology-id ontology-id})))))
-        (let [first-export (ontology/export-turtle
-                            ctx {:ontology-id ontology-id
-                                 :include-profiles? false
-                                 :include-experiences? false})
-              second-export (ontology/export-turtle
-                             ctx {:ontology-id ontology-id
-                                  :include-profiles? false
-                                  :include-experiences? false})]
+        (let [first-export (:ttl-output (ontology-lib/export-snapshot ctx ontology-id))
+              second-export (:ttl-output (ontology-lib/export-snapshot ctx ontology-id))]
           (is (= first-export second-export))
-          (is (ontology/validate-turtle first-export))
           (is (str/includes? first-export "problem:Parent"))
           (is (str/includes? first-export "problem:Child"))
-          (is (str/includes? first-export "skos:broader")))))))
+          (is (str/includes? first-export "<http://www.w3.org/2004/02/skos/core#broader>")))))))
 
 (deftest det-e2e-087-behavioral-subtree-minting
   (testing "minting uses stable identity while retaining provenance audit events"
@@ -358,102 +253,68 @@
             parent (random-uuid)
             target-id (derived-mint-id name parent)
             body (assoc description-body :parent-behavior parent)]
-        (dotimes [_ 2]
-          (let [result (command! ctx :ontology/mint-behavioral-subtree
+        (doseq [expected [[:classification/behavioral-subtree-minted
+                           :living-description/target-metadata-set
+                           :living-description/claim-deltas-recorded]
+                          []]]
+          (let [result (command! ctx :classification/mint-behavioral-subtree
                                  {:name name :parent-behavior parent
                                   :body body :provenance :human-authored})]
             (is (not (h/is-anomaly? result)))
-            (is (= [:ontology/behavioral-subtree-minted
-                    :ontology/tree-description-updated]
-                   (mapv :event/type (:command-result/events result))))))
+            (is (= expected
+                   (mapv :event/type (remove learning-ontology-event? (:command-result/events result))))
+                "the first mint records the mint, its metadata and its claims; the same name and parent again records nothing")))
         (is (h/settle-until!
-             #(and (= 2 (count (ontology/get-description-history
+             #(and (= 1 (count (ontology/get-description-history
                                 ctx :tree-fingerprint target-id)))
-                    (contains? (:broader (ontology/get-concept-by-uri
-                                          ctx (str "behavioral-subtree:" target-id)))
-                               (str "behavioral-subtree:" parent)))))
+                   (broader-link? ctx target-id parent))))
         (let [audits (filterv #(= target-id (:target-id %))
-                              (events-of-type ctx :ontology/behavioral-subtree-minted))
-              concept (ontology/get-concept-by-uri
-                       ctx (str "behavioral-subtree:" target-id))]
-          (is (= 2 (count audits)))
+                              (events-of-type ctx :classification/behavioral-subtree-minted))]
+          (is (= 1 (count audits)))
           (is (= #{:human-authored} (set (map :provenance audits))))
           (is (= #{target-id} (set (map :target-id audits))))
           (is (= :behavioral-subtree
                  (:scope (ontology/get-description ctx :tree-fingerprint target-id))))
-          (is (contains? (:broader concept)
-                         (str "behavioral-subtree:" parent))))))))
+          (is (broader-link? ctx target-id parent)))))))
 
 (deftest det-e2e-088-description-consolidation-event-chain
-  (testing "deterministic reflection replaces current text, increments version, and receives the prior body"
+  (testing "a deterministic reflection adds its claim to the claims the prior body converted to, increments the version, and receives the prior claims"
     (h/with-async-test-context [ctx]
       (let [prior (assoc description-body :summary "prior description" :version 3)
-            reflected (assoc description-body :summary "reflected replacement")
-            captured (atom [])]
-        (record-description! ctx :code prior)
+            captured (atom [])
+            sheet-id (random-uuid)
+            tick-id (random-uuid)]
+        (legacy/append-whole-bodies! ctx [[:node-type :code prior]])
+        (ontology/cut-over! ctx)
         (is (h/settle-until! #(= prior (ontology/get-description ctx :node-type :code))))
+        (command! ctx :sheet/complete-node-execution
+                  {:sheet-id sheet-id :tick-id tick-id :node-id (random-uuid)
+                   :node-type :code :status :success :writes {} :duration-ms 100})
+        (command! ctx :evaluation/record-judge-score
+                  {:sheet-id sheet-id :node-id (random-uuid) :tick-id tick-id
+                   :judge-name "verified-work" :judge-config {} :score 0.8
+                   :feedback "The execution preserved the verified evidence and its supporting source."
+                   :dimensions []})
         (with-redefs [llm/predict
                       (fn [_ _ inputs _]
                         (swap! captured conj inputs)
-                        {:outputs (select-keys reflected
-                                              [:capabilities :strengths :weaknesses
-                                               :representative-uses :avoid-when :summary])
+                        {:outputs {:operations [{:operation :add :kind :capability :content "reflected addition"}]}
                          :usage {:total-tokens 1} :model "deterministic"})]
-          (command! ctx :ontology/request-consolidation
+          (command! ctx :living-description/request-consolidation
                     {:target-type :node-type :target-id :code :on-demand? true})
           (is (h/settle-until!
-               #(= "reflected replacement"
-                   (:summary (ontology/get-description ctx :node-type :code)))))
+               #(some #{"reflected addition"}
+                      (:capabilities (ontology/get-description ctx :node-type :code)))))
           (let [current (ontology/get-description ctx :node-type :code)
                 history (ontology/get-description-history ctx :node-type :code)
                 input (first @captured)]
-            (is (= 4 (:version current)))
-            (is (= 2 (count history)))
-            (is (= ["prior description" "reflected replacement"]
-                   (mapv (comp :summary :body) history)))
-            (is (str/includes? (str (:current-description input))
-                               "prior description"))))))))
-
-(deftest det-e2e-089-reindex-threshold
-  (testing "crossing the configured description threshold rebuilds exactly once and resets state"
-    (h/with-async-test-context [ctx {:context {:tenant-id (random-uuid)}}]
-      (inject-index-created! ctx)
-      (is (h/settle-until! #(true? (:index-built? (ontology/get-reindex-state ctx)))))
-      (is (= 10 (:reindex-threshold-events (ontology/get-reindex-config ctx))))
-      (let [calls (atom [])]
-        (with-redefs [colbert-ops/create-index! (index-stub calls)]
-          (dotimes [i 9]
-            (record-description! ctx (keyword (str "det-089-" i)) description-body))
-          (is (h/settle-until! #(= 9 (:events-since-last-rebuild
-                                      (ontology/get-reindex-state ctx)))))
-          (is (empty? @calls))
-          (record-description! ctx :det-089-crossing description-body)
-          (is (h/settle-until! #(and (= 1 (count @calls))
-                                     (= 0 (:events-since-last-rebuild
-                                           (ontology/get-reindex-state ctx))))))
-          (Thread/sleep 200)
-          (is (= 1 (count @calls))))))))
-
-(deftest det-e2e-090-immediate-mint-reindex
-  (testing "one mint forces a rebuild below the ordinary event threshold"
-    (h/with-async-test-context [ctx]
-      (inject-index-created! ctx)
-      (command! ctx :ontology/set-reindex-config
-                {:reindex-threshold-events 10 :reindex-timer-minutes 60})
-      (is (h/settle-until! #(true? (:index-built? (ontology/get-reindex-state ctx)))))
-      (let [calls (atom [])
-            name "det-e2e-090-mint"
-            target-id (derived-mint-id name nil)]
-        (with-redefs [colbert-ops/create-index! (index-stub calls)]
-          (command! ctx :ontology/mint-behavioral-subtree
-                    {:name name :body description-body :provenance :human-authored})
-          (is (h/settle-until! #(= 1 (count @calls))))
-          (is (< 1 10))
-          (is (contains? (set (map :target-id
-                                   (:document-metadatas (first @calls))))
-                         target-id))
-          (is (= 0 (:events-since-last-rebuild
-                    (ontology/get-reindex-state ctx)))))))))
+            (is (= 5 (:version current))
+                "prior 3, its conversion to claims 4, the consolidation 5: the version is derived")
+            (is (= "prior description" (:summary (:body (first history)))))
+            (is (= ["deterministic capability" "reflected addition"]
+                   (vec (sort (:capabilities (:body (last history)))))))
+            (is (str/includes? (str (:claim-set input)) "deterministic capability")
+                "the reflection receives the claims the prior body converted to")))))))
 
 (deftest det-e2e-091-harvester-threshold-crossing
   (testing "real observations mint once at the gate and replay cannot harvest twice"
@@ -469,11 +330,10 @@
                                            :first-observed-at "2026-08-01T00:00:00Z"
                                            :last-reinforced-at "2026-08-06T00:00:00Z"}]
                               :consolidated-from-event-count 10)]
-        (command! ctx :ontology/record-tree-description
-                  {:target-id parent-id
-                   :body (assoc description-body :scope :behavioral-subtree)})
-        (command! ctx :ontology/record-tree-class-description
-                  {:target-id class-id :body class-body})
+        (ontology/record-seed! ctx :tree-fingerprint
+                               {:target-id parent-id
+                                :body (assoc description-body :scope :behavioral-subtree)})
+        (ontology/record-seed! ctx :tree-class {:target-id class-id :body class-body})
         (dotimes [i 9]
           (occurrence! ctx class-id (random-uuid) "one-shape" 0.9
                        (when (zero? i)
@@ -481,7 +341,7 @@
                            :reasoning "deterministic anchor"}])))
         (Thread/sleep 200)
         (is (empty? (filter #(= class-id (:harvested-from-tree-class %))
-                            (events-of-type ctx :ontology/behavioral-subtree-minted))))
+                            (events-of-type ctx :classification/behavioral-subtree-minted))))
         (occurrence! ctx class-id (random-uuid) "one-shape" 0.9)
         (is (h/settle-until!
              #(some? (ontology/get-tree-class-judge-averages ctx class-id))))
@@ -494,13 +354,13 @@
              #(= 1 (count (filter (fn [event]
                                     (= class-id (:harvested-from-tree-class event)))
                                   (events-of-type ctx
-                                                  :ontology/behavioral-subtree-minted))))))
+                                                  :classification/behavioral-subtree-minted))))))
         (ontology-processors/maybe-harvest! ctx class-id)
         (ontology-processors/maybe-harvest! ctx class-id)
         (Thread/sleep 200)
         (is (= 1 (count (filter #(= class-id (:harvested-from-tree-class %))
                                 (events-of-type ctx
-                                                :ontology/behavioral-subtree-minted)))))))))
+                                                :classification/behavioral-subtree-minted)))))))))
 
 (deftest det-e2e-092-cross-observation-baseline
   (testing "aggregate judge baselines retain all historical outcomes across observations"

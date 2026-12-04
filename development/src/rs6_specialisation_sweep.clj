@@ -13,7 +13,8 @@
    map, the rendered block as an opaque string — never a parse of prose.
 
    Run from the launcher (see the comment block at the bottom)."
-  (:require [runner]
+  (:require [ai.obney.orc.orc-service.interface :as orc]
+            [runner]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.orc-service.core.todo-processors :as tp]
             [ai.obney.orc.ontology.test-support.c2d-ood-stress-test :as ood]
@@ -31,9 +32,7 @@
 (defn- tick-events [ctx tick-id]
   (into [] (es/read (:event-store ctx)
                     {:tenant-id (:tenant-id ctx)
-                     :types #{:ontology/task-classified
-                              :ontology/task-classification-deferred
-                              :ontology/domain-child-minted}
+                     :types (orc/name-types :classification/task-classified :classification/task-classification-deferred :classification/domain-child-minted)
                      :tags #{[:tick tick-id]}})))
 
 (defn classify-one!
@@ -61,17 +60,17 @@
         rendered-node (tp/apply-r05-classifier-context classified-node wedge-ctx)
         elapsed (- (System/currentTimeMillis) start)
         events (tick-events ctx tick-id)
-        by-type (group-by :event/type events)
-        classified (first (:ontology/task-classified by-type))
-        deferred (:ontology/task-classification-deferred by-type)
+        by-type (group-by (comp orc/canonical-name :event/type) events)
+        classified (first (:classification/task-classified by-type))
+        deferred (:classification/task-classification-deferred by-type)
         minted (when-let [child (:assigned-tree-id classified)]
                  (->> (es/read (:event-store ctx)
                                {:tenant-id (:tenant-id ctx)
-                                :types #{:ontology/domain-child-minted}
+                                :types (orc/name-types :classification/domain-child-minted)
                                 :tags #{[:description-target child]}})
                       (into [])
                       (filterv #(= tick-id (:source-tick-id %)))))
-        structural (get-in classified-node [:context :r05-classifier :structural])]
+        structural (get-in classified-node [:orc.runtime/classification :r05-classifier :structural])]
     {:slug slug
      :pass pass
      :node-id (:id node)
@@ -219,11 +218,7 @@
 (defn- sheet-events [ctx sheet-id]
   (let [all (into [] (es/read (:event-store ctx)
                               {:tenant-id (:tenant-id ctx)
-                               :types #{:ontology/task-classified
-                                        :ontology/task-classification-deferred
-                                        :ontology/domain-child-minted
-                                        :ontology/tree-class-occurrence-recorded
-                                        :ontology/claim-deltas-recorded}}))]
+                               :types (orc/name-types :classification/task-classified :classification/task-classification-deferred :classification/domain-child-minted :harvest/tree-class-occurrence-recorded :living-description/claim-deltas-recorded)}))]
     (filterv #(or (= sheet-id (:source-sheet-id %))
                   (contains? (:event/tags %) [:sheet sheet-id]))
              all)))
@@ -250,8 +245,8 @@
                                         :rlm {:auto-classify? true}})
                           sheet-id (some-> record :r-inject-trace :injection-records first :sheet-id)
                           events (when sheet-id (sheet-events ctx sheet-id))
-                          by-type (group-by :event/type events)
-                          classified (first (:ontology/task-classified by-type))
+                          by-type (group-by (comp orc/canonical-name :event/type) events)
+                          classified (first (:classification/task-classified by-type))
                           obs {:slug slug
                                :sheet-id sheet-id
                                :status (:status record)
@@ -262,13 +257,13 @@
                                                          :domain-label :domain-verdict :domain-children-considered
                                                          :domain-deferral :was-fresh-mint? :confidence])
                                :deferred (mapv #(select-keys % [:fallback-source :reasoning])
-                                               (:ontology/task-classification-deferred by-type))
+                                               (:classification/task-classification-deferred by-type))
                                :minted (mapv #(select-keys % [:parent-tree-id :child-tree-id :domain-label])
-                                             (:ontology/domain-child-minted by-type))
+                                             (:classification/domain-child-minted by-type))
                                :occurrences (mapv #(select-keys % [:assigned-tree-id :verdict])
-                                                  (:ontology/tree-class-occurrence-recorded by-type))
+                                                  (:harvest/tree-class-occurrence-recorded by-type))
                                :claims (mapv #(select-keys % [:granularity :target-identifier :evidence-event-count])
-                                             (:ontology/claim-deltas-recorded by-type))
+                                             (:living-description/claim-deltas-recorded by-type))
                                :render {:arm (-> record :r-inject-trace :arm)
                                         :candidates (-> record :r-inject-trace :candidates)
                                         :prepend-chars (-> record :r-inject-trace :prepend-chars)

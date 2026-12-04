@@ -23,10 +23,9 @@
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
-            [ai.obney.orc.ontology.core.todo-processors :as ont-tp]
             [model-registry :as mr]
-            [ai.obney.orc.colbert.interface :as colbert]
-            [ai.obney.orc.colbert.interface.schemas]
+            [ai.obney.orc.orc-dev.core :as dev]
+            [ai.obney.ontology.index-store :as index-store]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-v3.interface.schemas]
             [ai.obney.grain.event-store-postgres-v3.interface]
@@ -136,6 +135,10 @@
                           macOS's cleaner reaps unaccessed /tmp files after a
                           few days, which gutted a worktree before; see
                           `feedback_never_keep_worktrees_in_tmp`)
+   The library's host context is the one orc-dev builds (`dev/ontology-host-context`): this
+   store is its own store (a fresh store id) and its derived indexes live in
+   `<cache-dir>/ontology-indexes`. `stop-context` closes the encoder and deletes the whole
+   cache directory, nested index directories included.
    Every existing zero-arg caller keeps working unchanged."
   ([] (create-context {}))
   ([{:keys [event-store-conn tenant-id cache-dir]
@@ -146,25 +149,29 @@
         cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "bench"
                                                :map-size bench-cache-map-size}))
         tenant-id (or tenant-id (random-uuid))
-        base-ctx {:event-store event-store
-                  :cache cache
-                  :tenant-id tenant-id
-                  :command-registry (cp/global-command-registry)
-                  :query-registry (qp/global-query-registry)
-                  :llm-provider :openrouter
-                  :ontology-reranker-model (:reranker-model config)
-                  :injection-capture-rendered-block? true
-                  ::cache-dir cache-dir}
-        skip-procs #{:ontology/on-description-updated-maybe-reindex}
+        encoder (dev/description-encoder)
+        base-ctx (merge {:event-store event-store
+                         :cache cache
+                         :tenant-id tenant-id
+                         :command-registry (cp/global-command-registry)
+                         :query-registry (qp/global-query-registry)
+                         :llm-provider :openrouter
+                         :ontology-reranker-model (:reranker-model config)
+                         :injection-capture-rendered-block? true
+                         ::cache-dir cache-dir
+                         ::encoder encoder}
+                        (dev/ontology-host-context
+                         {:encoder encoder
+                          :store-id (random-uuid)
+                          :index-store (index-store/directory-index-store
+                                        (io/file cache-dir "ontology-indexes"))}))
         processors (reduce-kv
                     (fn [acc proc-name {:keys [handler-fn topics]}]
-                      (if (contains? skip-procs proc-name)
-                        acc
-                        (assoc acc proc-name
-                               (tp/start {:event-pubsub ps
-                                          :topics topics
-                                          :handler-fn handler-fn
-                                          :context base-ctx}))))
+                      (assoc acc proc-name
+                             (tp/start {:event-pubsub ps
+                                        :topics topics
+                                        :handler-fn handler-fn
+                                        :context base-ctx})))
                     {}
                     @tp/processor-registry*)]
     (assoc base-ctx :event-pubsub ps :processors processors))))
@@ -174,11 +181,10 @@
   (when-let [ps (:event-pubsub ctx)] (pubsub/stop ps))
   (when-let [cache (:cache ctx)] (kv/stop cache))
   (when-let [event-store (:event-store ctx)] (es/stop event-store))
+  (when-let [encoder (::encoder ctx)] (.close ^java.lang.AutoCloseable encoder))
   (when-let [dir (::cache-dir ctx)]
-    (let [f (java.io.File. dir)]
-      (when (.exists f)
-        (doseq [child (.listFiles f)] (.delete child))
-        (.delete f)))))
+    (doseq [^java.io.File f (reverse (file-seq (java.io.File. ^String dir)))]
+      (.delete f))))
 
 ;; =============================================================================
 ;; Document Loading
@@ -311,23 +317,6 @@
 ;; Public API
 ;; =============================================================================
 
-(defn drive-projectors!
-  "PUBLIC (RS-7): synchronously drive BOTH the C-2d-1 tree-class projector
-   AND the R05a behavioral-subtree projector over every
-   :ontology/tree-description-updated event in the store. Mirrors the
-   c2e-behavioral-live-verify orchestrator pattern. `rs7_traffic_sweep.clj`'s
-   `restore!` calls this after replaying a snapshot into a fresh context, so
-   the concept graph reflects the replayed events synchronously rather than
-   racing the live pubsub-subscribed processors."
-  [ctx]
-  (let [c2d1 #'ont-tp/on-tree-description-updated-project-concept
-        r05a #'ont-tp/on-behavioral-subtree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
-      (c2d1 (assoc ctx :event e))
-      (r05a (assoc ctx :event e)))))
-
 (defn- emit-synthetic-padding!
   "Emit N synthetic placeholder node-instance descriptions so the
    ColBERT FAISS clustering has enough documents to build. R05e learned
@@ -335,45 +324,37 @@
   [ctx n]
   (dotimes [i n]
     (let [target-id [(random-uuid) (random-uuid)]]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/record-node-instance-description
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :target-id target-id
-                :body {:capabilities ["generic placeholder"]
-                       :strengths [{:trait "synthetic padding entry"
-                                    :good-when "never used in production retrieval"
-                                    :recommended-pattern "[:noop {}]"
-                                    :confidence 0.1
-                                    :evidence-count 1
-                                    :first-observed-at "2026-05-28T00:00:00Z"
-                                    :last-reinforced-at "2026-05-28T00:00:00Z"}]
-                       :weaknesses []
-                       :representative-uses ["padding"]
-                       :avoid-when ["always"]
-                       :summary (str "Synthetic padding entry #" i
-                                     " — irrelevant filler to satisfy FAISS clustering floor.")
-                       :version 1
-                       :consolidated-from-event-count 0}})))))
+      (ontology/record-seed! ctx :node-instance
+        {:target-id target-id
+         :body {:capabilities ["generic placeholder"]
+                :strengths [{:trait "synthetic padding entry"
+                             :good-when "never used in production retrieval"
+                             :recommended-pattern "[:noop {}]"
+                             :confidence 0.1
+                             :evidence-count 1
+                             :first-observed-at "2026-05-28T00:00:00Z"
+                             :last-reinforced-at "2026-05-28T00:00:00Z"}]
+                :weaknesses []
+                :representative-uses ["padding"]
+                :avoid-when ["always"]
+                :summary (str "Synthetic padding entry #" i
+                              " — irrelevant filler to satisfy FAISS clustering floor.")
+                :version 1
+                :consolidated-from-event-count 0}}))))
 
-(defn- seed-corpus-and-build-index!
+(defn- seed-corpus!
   "Seed the description corpus (R05a's 22 + 11 + 12 = 45 seeds + 80
-   synthetic padding entries for FAISS), drive both concept-graph
-   projectors, and rebuild the ColBERT index so the wedge's
-   classify-task + classify-behaviors find candidates above threshold."
+   synthetic padding entries for FAISS). Recording a description writes the
+   learning ontology in the same command. A description search catches its index up first, so the
+   wedge's classify-task + classify-behaviors find the seeds with no
+   rebuild step."
   [ctx]
   (println "Emitting synthetic padding (80 entries for FAISS clustering floor)...")
   (emit-synthetic-padding! ctx 80)
   (println "Seeding description corpus (45 hand-authored seeds)...")
   (ontology/seed-baseline-corpus! ctx)
   (Thread/sleep 1000)
-  (println "Driving concept-graph projectors...")
-  (drive-projectors! ctx)
-  (println "Building ColBERT description index (one-time, expect 2-4 min)...")
-  (ont-tp/maybe-rebuild! ctx)
-  (Thread/sleep 1000)
-  (println "Index state:" (pr-str (ontology/get-reindex-state ctx))))
+  :seeded)
 
 (defn- tenant-has-events?
   "RS7-PS: decide 'already seeded' from the STORE'S OWN events for this
@@ -384,19 +365,18 @@
                                   {:tenant-id (:tenant-id ctx) :limit 1})))))
 
 (defn start!
-  "Initialize the benchmark system. Also seeds the description corpus and
-   builds the ColBERT index so tasks with `:rlm {:auto-classify? true}`
-   can exercise the R05 classifier path (R-Inject).
+  "Initialize the benchmark system. Also seeds the description corpus so
+   tasks with `:rlm {:auto-classify? true}` can exercise the R05 classifier
+   path (R-Inject).
 
    RS7-PS: accepts an optional options map, forwarded verbatim to
    `create-context` (`:event-store-conn` / `:tenant-id` / `:cache-dir`).
    When the connected store ALREADY holds events for the given tenant (the
    normal case on resuming a killed run against a persistent Postgres
    store), the corpus and padding documents are NOT re-seeded: instead the
-   existing events are projected (`drive-projectors!`, the same path
-   `rs7-traffic-sweep/restore!` uses) and the ColBERT index is rebuilt once
-   (`ont-tp/force-rebuild!`) so retrieval reflects the restored state. A
-   fresh/empty store (the default in-memory case, or a brand-new Postgres
+   existing events stand as they are (the learning ontology already holds
+   what they wrote); a search catches the description
+   index up to the restored state. A fresh/empty store (the default in-memory case, or a brand-new Postgres
    database) still seeds normally. Every existing zero-arg caller keeps
    working unchanged.
 
@@ -416,52 +396,12 @@
      (if (tenant-has-events? ctx)
        (do
          (println "RS7-PS: existing events found for tenant" (:tenant-id ctx)
-                   "— resuming without reseeding.")
-         (drive-projectors! ctx)
-         (println "Rebuilding ColBERT description index from restored state...")
-         (ont-tp/force-rebuild! ctx)
-         (println "Index state:" (pr-str (ontology/get-reindex-state ctx))))
-       (seed-corpus-and-build-index! ctx)))
+                   "— resuming without reseeding."))
+       (seed-corpus! ctx)))
    (println "\n" (apply str (repeat 60 "=")) "\n")
-   (println "  ORC RLM Benchmark Runner started (corpus seeded, index built)")
+   (println "  ORC RLM Benchmark Runner started (corpus seeded)")
    (println "\n" (apply str (repeat 60 "=")) "\n")
    :started))
-
-(defn start-reindex-processor!
-  "RS-7: start the `:ontology/on-description-updated-maybe-reindex`
-   processor on the ALREADY-RUNNING system (`create-context` skips it by
-   default — see its `skip-procs` comment) for the `:processor` reindex
-   policy arm, which wants the faithful async-reindex path rather than the
-   harness's synchronous `{:every-k K}` trigger. Call once, after
-   `start!`. Idempotent-ish: calling twice just re-subscribes a second
-   processor instance under the same key (the first is orphaned, not
-   stopped) — callers should call it exactly once per `start!`."
-  []
-  (let [ctx @system-state
-        _ (when-not ctx (throw (ex-info "System not started — call (runner/start!) first" {})))
-        {:keys [handler-fn topics]} (get @tp/processor-registry*
-                                         :ontology/on-description-updated-maybe-reindex)
-        proc (tp/start {:event-pubsub (:event-pubsub ctx)
-                        :topics topics
-                        :handler-fn handler-fn
-                        :context ctx})]
-    (swap! system-state update :processors assoc
-           :ontology/on-description-updated-maybe-reindex proc)
-    :started))
-
-(defn active-index-id
-  "RS-7: the :index-id of the most-recently-created 'ontology-descriptions'
-   ColBERT index, or nil if none has been built yet. Mirrors
-   ontology.interface's PRIVATE `latest-ontology-descriptions-index`
-   (duplicated here because that fn is private and this is a dev-only
-   reporting need — which index a classify call resolved against — not a
-   production retrieval path)."
-  [ctx]
-  (->> (colbert/list-indexes ctx)
-       (filter #(= "ontology-descriptions" (:index-name %)))
-       (sort-by :created-at)
-       last
-       :index-id))
 
 (defn stop!
   "Stop the benchmark system."

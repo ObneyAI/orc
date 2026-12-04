@@ -1,13 +1,17 @@
 # Bench Setup — first-run flow
 
-ColBERT (late-interaction retrieval) powers the optional `:colbert` signal in
-the ontology's hybrid search — used by BOTH the agent-facing R-Inject
-classifier AND the general-purpose evolutionary-ontology extraction pipeline
-(Cambot path). It runs **entirely on the JVM** (ADR 0002:
-`docs/adr/0002-pure-jvm-colbert-signal.md`): the `answerai-colbert-small-v1`
-encoder checkpoint on DJL OnnxRuntime + HuggingFace tokenizers, scored with
-exact MaxSim. There is no Python environment, no subprocess bridge, and no
-setup script.
+ColBERT (late-interaction retrieval) powers the description index of the
+learning ontology, which the agent-facing R-Inject classifier searches. It comes
+from the ontology library's `colbert` companion and runs **entirely on the JVM**
+(ADR 0002: `docs/adr/0002-pure-jvm-colbert-signal.md`): the
+`answerai-colbert-small-v1` encoder checkpoint on DJL OnnxRuntime + HuggingFace
+tokenizers, scored with exact MaxSim. There is no Python environment, no
+subprocess bridge, and no setup script.
+
+The bench builds the same ontology host context as orc-dev
+(`ontology-host-context` in `ai.obney.orc.orc-dev.core`): the description and family
+indexes on the companion's model, the domain-penalty model, and an index store under
+the runner's cache directory.
 
 This document walks a fresh-machine setup from clean clone through a
 successful `(bench/run! legal-issue-detection/task)`.
@@ -37,25 +41,27 @@ checkpoint:
 Prove the JVM signal end-to-end without bringing up the bench runner:
 
 ```bash
-clj -M:dev -e '(require (quote [ai.obney.orc.colbert.interface :as colbert]))
-               (println (colbert/rerank {} {:query "arbitration clause"
-                                            :documents ["binding arbitration governs disputes"
-                                                        "the weather is nice today"]
-                                            :k 2}))'
+clj -M:dev -e '(require (quote [ai.obney.ontology.colbert :as colbert])
+                       (quote [ai.obney.orc.orc-dev.core :as dev]))
+               (with-open [encoder (dev/description-encoder)]
+                 (println (colbert/score-texts (colbert/model encoder)
+                                               "arbitration clause"
+                                               ["binding arbitration governs disputes"
+                                                "the weather is nice today"])))'
 ```
 
 Expected (~5-10s cold — the one-time encoder load; milliseconds warm): two
-results, the arbitration document ranked first. On a fresh machine the first
+scores, the arbitration document scoring higher. On a fresh machine the first
 invocation logs the model download before scoring.
 
 ## 2. Using ColBERT from a downstream app (orc as a git/SHA dependency)
 
-Nothing extra. The model cache lives under the user home (not the repo), so a
-read-only gitlibs checkout works as-is. Index artifacts are written under the
-JVM working directory by default (`.orc-colbert-indexes/`); point
-`-Dcolbert.index.root=/abs/path` somewhere writable if your app's working
-directory is read-only, and `-Dcolbert.model.path` at a pre-downloaded model
-directory if the machine cannot reach the HuggingFace CDN.
+Add the library's `colbert` companion to your classpath and declare the indexes in
+your context (see `docs/COLBERT-INTEGRATION.md`). The model cache lives under the
+user home (not the repo), so a read-only gitlibs checkout works as-is. Derived
+index snapshots live in the directory of your `:ontology/index-store`; point it
+somewhere writable. Use a `:model-dir` (orc-dev reads `-Dcolbert.model.path`) for
+a pre-downloaded model directory if the machine cannot reach the HuggingFace CDN.
 
 ## 3. First-run flow
 
@@ -68,24 +74,22 @@ Expected output (annotated):
 ```
 Emitting synthetic padding (80 entries for FAISS clustering floor)...
 Seeding description corpus (45 hand-authored seeds)...
-Driving concept-graph projectors...
-Building ColBERT description index (one-time, expect seconds)...
-Index state: {:events-since-last-rebuild 0, :last-rebuild-timestamp "...", :index-built? true}
-Benchmark system ready.
+
+ ============================================================
+  ORC RLM Benchmark Runner started (corpus seeded)
+ ============================================================
 ```
 
 What to look for:
 
-- The 80 synthetic-padding entries are a holdover from the Python-era index
-  builder, which needed a minimum corpus size for its clusterer. The pure-JVM
-  index has no such floor, but the runner still emits them; they're tagged so
-  they never surface in retrieval results.
-- `:index-built? true` is the canonical "ColBERT cold-start succeeded"
-  signal. Without it, retrieval (`classify-task` / `classify-behaviors`)
-  returns 0 hits because there's nothing in the index yet.
-- Index builds are fast on the JVM: the corpus encode is the cost (seconds
-  for the seed corpus after the one-time encoder load). Subsequent
-  `(start!)` calls are similar — the encoder loads once per JVM.
+- The 80 synthetic-padding entries are tagged so they never surface in
+  retrieval results.
+- Recording a description writes the learning ontology in the same command.
+  The description index is derived from it, and the first search catches the
+  index up. There is no separate index-build step.
+- The first search pays the corpus encode (seconds for the seed corpus after
+  the one-time encoder load). Subsequent `(start!)` calls are similar — the
+  encoder loads once per JVM.
 
 ## 4. Running benches
 
@@ -155,7 +159,7 @@ After adding a seed:
 1. Edit the relevant `.edn` file directly under
    `components/ontology-service/resources/seeds/`.
 2. Restart the runner (`(r/stop!)` then `(r/start!)`). The seed emit is part
-   of `seed-corpus-and-build-index!` and runs at startup, reading from the
+   of the runner's `seed-corpus!` and runs at startup, reading from the
    updated EDN files.
 3. Verify the new seed is in the index:
    ```clojure
@@ -172,16 +176,16 @@ After adding a seed:
 |---|---|
 | `ColBERT model artifact failed size verification` | A download was truncated (network hiccup). Delete the named file under `~/.cache/orc/colbert/answerai-colbert-small-v1/` and re-run — the resolver re-fetches and re-verifies. |
 | `-Dcolbert.model.path points at ... missing required model artifacts` | The override directory is incomplete. It must contain `model.onnx`, `tokenizer.json`, and the config files (the error names exactly what's missing). |
-| `:colbert-index-artifact-unreadable` | The index directory has no `orc-colbert-index` format marker — a foreign or legacy Python-era PLAID layout. Index artifacts are derived data: rebuild via `create-index!` (the reindex processor does this automatically for the description corpus); `hybrid-search` degrades to 2 signals in the meantime. |
+| A ColBERT checkpoint fault (`ColBERT checkpoint ... failed:`) | The companion wraps any load or encode failure with the checkpoint name and the original cause. A signal failure fails the search; it does not narrow to the remaining signals. Fix the named cause (cache, `:model-dir`, memory). |
 | First run is slow / appears to hang for ~10s | One-time model download (fresh machine) and/or the one-time encoder load in this JVM. Subsequent calls are milliseconds. |
 
 ### `:r-inject-trace` is nil on a saved EDN even though task has `:rlm {:auto-classify? true}`
 
 Three possible causes:
 
-1. The runner wasn't started fresh — `(r/start!)` builds the corpus index;
+1. The runner wasn't started fresh — `(r/start!)` seeds the corpus;
    without it, classify-task has nothing to retrieve. Re-run `(r/start!)`
-   and verify `:index-built? true`.
+   and check that the seed lines print.
 2. The reranker fell back to ColBERT (low-confidence top-1). The EDN's
    `:r-inject-trace.:classifier-payload.:structural.:rerank-fallback?` would
    be `true` in that case.
@@ -216,8 +220,8 @@ expected variance band.
 ## Cross-references
 
 - `docs/adr/0002-pure-jvm-colbert-signal.md` — why the signal is pure JVM
-- `docs/COLBERT-INTEGRATION.md` — the JVM architecture (encoder checkpoint,
-  exact MaxSim, index artifact, model resolution)
-- `components/colbert-service/src/ai/obney/orc/colbert/interface.clj` — public API
+- `docs/COLBERT-INTEGRATION.md` — the companion, ORC's index definitions,
+  index freshness and model resolution
+- `companions/colbert/README.md` in the ontology library checkout — the companion's public API
 - `components/ontology-service/resources/seeds/` — shipped baseline seed corpus
 - `development/bench/r_inject_reports/` — expected-output reference EDNs

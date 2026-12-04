@@ -1,679 +1,20 @@
 (ns ai.obney.orc.ontology.core.commands
   "Commands for the event-sourced ontology."
-  (:require [com.brunobonacci.mulog :as u]
+  (:require [clojure.set :as set]
             [clojure.string :as str]
+            [ai.obney.orc.orc-service.interface :as names]
+            [ai.obney.ontology.grain :as grain]
+            [ai.obney.ontology.interface :as lib]
+            [ai.obney.orc.ontology.interface.schemas :as schemas]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.time.interface :as time]
+            [clj-uuid :as uuid]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.read-models :as read-models]))
-
-;; --- Public operations ---
-
-(defn- process-ontology-command [ctx command-name params]
-  (let [command-id (or (:command/id params) (random-uuid))
-        result (cp/process-command
-                (assoc ctx :command
-                       (merge {:command/id command-id
-                               :command/timestamp (or (:command/timestamp params) (time/now))
-                               :command/name command-name}
-                              (dissoc params :command/id :command/timestamp))))]
-    (if (:cognitect.anomalies/category result)
-      result
-      (merge (:command-result/data result)
-             {:events (:command-result/events result)}))))
-
-(defn create-ontology! [ctx params]
-  (process-ontology-command ctx :ontology/create-ontology params))
-
-(defn create-concept! [ctx ontology-id concept]
-  (process-ontology-command ctx :ontology/create-concept
-                            (assoc concept :ontology-id ontology-id)))
-
-(defn update-concept!
-  ([ctx ontology-id concept-id changes]
-   (update-concept! ctx ontology-id concept-id changes nil))
-  ([ctx ontology-id concept-id changes command-meta]
-   (process-ontology-command ctx :ontology/update-concept
-                             (merge {:ontology-id ontology-id
-                                     :concept-id concept-id
-                                     :changes changes}
-                                    command-meta))))
-
-(defn create-relationship! [ctx relationship]
-  (process-ontology-command ctx :ontology/create-relationship relationship))
-
-(defn record-action-outcome
-  "Record the outcome of an action for future learning.
-
-   This is the general-purpose recording function that can be used by
-   any code executor to record outcomes. It wraps the existing ontology
-   commands with convenient defaults.
-
-   Args:
-     ctx: Context with event-store
-     outcome-map:
-       :tree-id - UUID of the behavior tree (required)
-       :domain - Domain/site where action occurred (e.g., 'rent.com')
-       :action-type - Keyword like :click, :scroll, :navigate, :fill
-       :action-target - The target of the action (selector, URL, etc.)
-       :success - Boolean indicating if action succeeded
-       :outcome-type - Keyword like :success, :failure, :bot-detection, :redirect, :timeout
-       :error-message - Optional error message
-       :redirected-to - Optional URL if redirected
-       :browser-mode - Optional :headed or :headless
-       :page-url - Optional current page URL
-
-   Returns:
-     Command result map
-
-   Example:
-     (record-action-outcome ctx
-       {:tree-id sheet-id
-        :domain \"rent.com\"
-        :action-type :click
-        :action-target \"@e123\"
-        :success false
-        :outcome-type :bot-detection
-        :redirected-to \"ratelimited.rent.com\"})"
-  [ctx {:keys [tree-id domain action-type action-target success
-               outcome-type error-message redirected-to
-               browser-mode page-url]
-        :as outcome-map}]
-
-
-  (let [process-fn #'cp/process-command
-        now-fn #'time/now
-        domain-type "browser-automation"
-
-        context-conditions (cond-> {:domain domain
-                                    :action-type (name action-type)}
-                             browser-mode (assoc :browser-mode (name browser-mode))
-                             page-url (assoc :page-url page-url))
-
-        action-desc {:type (name action-type)
-                     :target action-target
-                     :reason (str "executing " (name action-type) " on " domain)}]
-
-    (if success
-      (process-fn
-       (assoc ctx :command
-              {:command/id (random-uuid)
-               :command/timestamp (now-fn)
-               :command/name :ontology/record-tree-strength
-               :tree-id tree-id
-               :pattern-uri (str "success:" (name action-type) "-on-" domain)
-               :confidence 0.8
-               :evidence-trace-ids []
-               :avg-score 1.0
-               :context-conditions context-conditions
-               :action-taken action-desc
-               :domain-type domain-type
-               :expected-outcome (str (name action-type) " completed successfully")}))
-
-      (process-fn
-       (assoc ctx :command
-              {:command/id (random-uuid)
-               :command/timestamp (now-fn)
-               :command/name :ontology/record-tree-weakness
-               :tree-id tree-id
-               :failure-uri (str "failure:" (name (or outcome-type :action-failed)))
-               :frequency 1.0
-               :severity :medium
-               :triggers [(str "action:" (name action-type))]
-               :evidence-trace-ids []
-               :failure-context (cond-> context-conditions
-                                  redirected-to (assoc :redirected-to redirected-to)
-                                  error-message (assoc :error-message error-message)
-                                  outcome-type (assoc :outcome-type (name outcome-type)))
-               :attempted-action action-desc
-               :domain-type domain-type})))))
-
-;; --- Evolutionary builder ---
-
-(defn extract-from-all-sources
-  "Extract concepts from all registered sources.
-
-   Args:
-     ctx - Context with :event-store (needed for ORC sheet execution)
-     registered-sources - Vector of registration results
-     config - Configuration options"
-  [ctx registered-sources config]
-  (reduce (fn [{:keys [all-concepts all-relationships all-tbox all-abox events]} reg]
-            (let [{:keys [source-id loaded-content source db-path]} reg
-                  source-config (if db-path
-                                  (assoc config :db-path db-path :path (:path source))
-                                  config)
-                  extraction (logic/extract-from-source
-                               ctx
-                               source-id
-                               (:type source)
-                               loaded-content
-                               source-config)
-                  model-calls (when-let [trace-id (:trace-id extraction)]
-                                (->> (es/read
-                                      (:event-store ctx)
-                                      {:tenant-id (:tenant-id ctx)
-                                       :types #{:sheet/node-execution-completed}})
-                                     (into [])
-                                     (filter #(and (= trace-id (:tick-id %)) (:model %)))
-                                     vec))
-                  model-provenance (when (seq model-calls)
-                                     {:trace-id (:trace-id extraction)
-                                      :models (vec (distinct (map :model model-calls)))
-                                      :calls (mapv #(select-keys % [:node-id :model :usage])
-                                                   model-calls)})
-                  tagged-concepts (mapv #(if (:source-id %)
-                                           %
-                                           (assoc % :source-id source-id))
-                                        (:concepts extraction))
-
-                  tbox (:tbox extraction)
-                  abox (:abox extraction)
-
-                  base-events [(es/->event {:type :evolutionary/concepts-extracted
-                                         :tags #{[:source source-id]
-                                                 [:ontology (:ontology-id config)]}
-                                         :body {:source-id source-id
-                                                :ontology-id (:ontology-id config)
-                                                :concepts tagged-concepts
-                                                :model-provenance model-provenance
-                                                :extracted-at (str (java.time.Instant/now))}})
-                               (es/->event {:type :evolutionary/relationships-extracted
-                                         :tags #{[:source source-id]
-                                                 [:ontology (:ontology-id config)]}
-                                         :body {:source-id source-id
-                                                :ontology-id (:ontology-id config)
-                                                :relationships (:relationships extraction)
-                                                :extracted-at (str (java.time.Instant/now))}})]
-
-                  tbox-event (when (or (seq (:classes tbox))
-                                       (seq (:object-properties tbox))
-                                       (seq (:datatype-properties tbox)))
-                               (es/->event {:type :evolutionary/tbox-extracted
-                                         :tags #{[:source source-id]
-                                                 [:ontology (:ontology-id config)]}
-                                         :body {:source-id source-id
-                                                :ontology-id (:ontology-id config)
-                                                :classes (vec (:classes tbox))
-                                                :object-properties (vec (:object-properties tbox))
-                                                :datatype-properties (vec (:datatype-properties tbox))
-                                                :extracted-at (str (java.time.Instant/now))}}))
-
-                  abox-event (when (seq abox)
-                               (es/->event {:type :evolutionary/abox-extracted
-                                         :tags #{[:source source-id]
-                                                 [:ontology (:ontology-id config)]}
-                                         :body {:source-id source-id
-                                                :ontology-id (:ontology-id config)
-                                                :individuals (vec abox)
-                                                :extracted-at (str (java.time.Instant/now))}}))
-
-                  extract-events (cond-> base-events
-                                   tbox-event (conj tbox-event)
-                                   abox-event (conj abox-event))]
-
-              {:all-concepts (into all-concepts tagged-concepts)
-               :all-relationships (into all-relationships (:relationships extraction))
-               :all-tbox (merge-with into all-tbox tbox)
-               :all-abox (into all-abox abox)
-               :events (into events extract-events)}))
-          {:all-concepts [] :all-relationships [] :all-tbox {} :all-abox [] :events []}
-          (filter (complement :already-registered?) registered-sources)))
-
-;; --- Colbert indexer ---
-
-(defn emit-colbert-indexed-event!
-  "Record ColBERT index creation via command processor."
-  [ctx {:keys [ontology-id index-id index-name document-count colbert-fields]}]
-  (cp/process-command
-   (assoc ctx :command {:command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :command/name :ontology/record-colbert-index
-                        :ontology-id ontology-id
-                        :index-id index-id
-                        :index-name index-name
-                        :document-count document-count
-                        :colbert-fields (vec colbert-fields)})))
-
-;; --- Evolutionary builder ---
-
-(defn evolutionary-builder-build-from-sources
-  "Build ontology from sources in BATCH mode.
-
-   This builds a complete ontology from scratch:
-   1. Register all sources (with deduplication)
-   2. Extract concepts from each source
-   3. Resolve entities across sources (batch mode)
-   4. Merge into unified graph
-   5. Generate TTL snapshot
-   6. Create ColBERT index (optional, if :enable-colbert? true)
-
-   Args:
-     ctx - Context with :event-store
-     params - {:sources [{:path :type :content}...]
-               :config {:base-uri :similarity-threshold ...
-                        :enable-colbert? true  ;; Enable ColBERT indexing
-                        :colbert-fields [:description :tasks :skills]  ;; or nil for auto-detect
-                        :colbert-index-name \"my-index\"}}
-
-   Returns:
-     {:ontology-id uuid
-      :build-id uuid
-      :total-sources int
-      :total-concepts int
-      :total-triples int
-      :entities-resolved int
-      :ttl-output string
-      :colbert-index-id uuid  ;; if ColBERT enabled
-      :colbert-fields [...]   ;; detected/used fields
-      :events [...]}"
-  [{:keys [event-store] :as ctx} {:keys [sources config]}]
-  (let [config (merge logic/default-config config)
-        ontology-id (logic/normalize-ontology-id (or (:ontology-id config) (java.util.UUID/randomUUID)))
-        build-id (java.util.UUID/randomUUID)
-        config (assoc config :ontology-id ontology-id)
-
-        lifecycle-event (es/->event {:type :ontology/ontology-created
-                                  :tags #{[:ontology ontology-id]}
-                                  :body {:ontology-id ontology-id
-                                         :name (or (:name config) (str "Source ontology " ontology-id))
-                                         :scope :custom
-                                         :description "Ontology built from registered sources"
-                                         :base-uri (:base-uri config)
-                                         :created-at (str (java.time.Instant/now))}})
-
-        start-event (es/->event {:type :evolutionary/build-started
-                              :tags #{[:ontology ontology-id]
-                                      [:build build-id]}
-                              :body {:build-id build-id
-                                     :ontology-id ontology-id
-                                     :mode "batch"
-                                     :source-count (count sources)
-                                     :config config
-                                     :started-at (str (java.time.Instant/now))}})
-
-        start-time (System/currentTimeMillis)
-
-        existing-events (into []
-                              (es/read event-store
-                                                (cond-> {:types #{:evolutionary/source-registered}
-                                                         :tags #{[:ontology ontology-id]}}
-                                                  (:tenant-id ctx)
-                                                  (assoc :tenant-id (:tenant-id ctx)))))
-        read-models (logic/build-read-models existing-events)
-
-        {:keys [registered events]} (logic/register-sources read-models sources ontology-id)
-        registration-events events
-
-        {:keys [all-concepts all-relationships all-tbox all-abox events]}
-        (extract-from-all-sources ctx registered config)
-        extraction-events events
-
-        resolution-result (logic/resolve-within-batch
-                            all-concepts
-                            {:similarity-threshold (:similarity-threshold config)
-                             :emit-owl-sameAs? (:emit-owl-sameAs? config)})
-        resolution-event (logic/emit-entities-resolved-event
-                           ontology-id :batch resolution-result)
-
-        source-ids (mapv :source-id registered)
-        evolution-result (logic/evolve-graph!
-                           {:ontology-id ontology-id
-                            :source-ids source-ids
-                            :extracted-concepts all-concepts
-                            :extracted-relationships all-relationships
-                            :resolution-result resolution-result})
-        evolution-events (:events evolution-result)
-
-        snapshot-result (logic/generate-owl-ttl-snapshot
-                          {:tbox all-tbox
-                           :abox all-abox
-                           :concepts (:concepts (:graph evolution-result))
-                           :relationships (:relationships (:graph evolution-result))}
-                          {:base-uri (:base-uri config)
-                           :include-metadata? (:include-metadata? config)})
-        snapshot-event (logic/emit-ttl-snapshot-event
-                         ontology-id snapshot-result :turtle)
-
-        colbert-result (when (:enable-colbert? config)
-                         (try
-                           (logic/index-concepts! ctx
-                             all-concepts
-                             {:index-name (or (:colbert-index-name config)
-                                              (str "ontology-" (subs (str ontology-id) 0 8)))
-                              :colbert-fields (:colbert-fields config)
-                              :auto-detect-colbert-fields (:auto-detect-colbert-fields? config)})
-                           (catch Exception e
-                             (println "[WARNING] ColBERT indexing failed:" (.getMessage e))
-                             nil)))
-
-        _ (when colbert-result
-            (emit-colbert-indexed-event! ctx
-              {:ontology-id ontology-id
-               :index-id (:index-id colbert-result)
-               :index-name (:index-name colbert-result)
-               :document-count (:document-count colbert-result)
-               :colbert-fields (:colbert-fields colbert-result)}))
-
-        embedding-result (when (:enable-embeddings? config)
-                           (try
-                             (u/log :ai.obney.orc.ontology.core.evolutionary-builder/embedding-concepts-start
-                                     :concept-count (count all-concepts)
-                                     :ontology-id ontology-id)
-                             (logic/embed-concepts-batch!
-                               all-concepts
-                               {:embedding-fields (or (:embedding-fields config)
-                                                      (:colbert-fields colbert-result))
-                                :auto-detect? (:auto-detect-embedding-fields? config)
-                                :ctx ctx})
-                             (catch Exception e
-                               (u/log :ai.obney.orc.ontology.core.evolutionary-builder/embedding-failed :error (.getMessage e))
-                               nil)))
-
-        embedding-summary-event (when (and embedding-result
-                                           (pos? (:embedded-count embedding-result 0)))
-                                  (es/->event {:type :evolutionary/concepts-embedded
-                                            :tags #{[:ontology ontology-id]
-                                                    [:build build-id]}
-                                            :body {:ontology-id ontology-id
-                                                   :build-id build-id
-                                                   :embedded-count (:embedded-count embedding-result)
-                                                   :embedding-fields (or (:fields-used embedding-result) [])
-                                                   :model-id (:model-id embedding-result)
-                                                   :embedded-at (str (java.time.Instant/now))}}))
-
-        embedding-concept-events (when (and embedding-result (seq (:embeddings embedding-result)))
-                                   (let [fields-used (:fields-used embedding-result)
-                                         model-id (:model-id embedding-result)
-                                         embedded-at (str (java.time.Instant/now))]
-                                     (mapv (fn [{:keys [uri embedding text-embedded]}]
-                                             (es/->event {:type :ontology/concept-embedded
-                                                       :tags #{[:ontology ontology-id]
-                                                               [:concept uri]}
-                                                       :body {:uri uri
-                                                              :ontology-id ontology-id
-                                                              :embedding (mapv double embedding)
-                                                              :text-embedded text-embedded
-                                                              :field-source (str/join "+" (map name fields-used))
-                                                              :model-id model-id
-                                                              :embedded-at embedded-at}}))
-                                           (:embeddings embedding-result))))
-
-        duration-ms (- (System/currentTimeMillis) start-time)
-        completion-event (es/->event {:type :evolutionary/build-completed
-                                   :tags #{[:ontology ontology-id]
-                                           [:build build-id]}
-                                   :body {:build-id build-id
-                                          :ontology-id ontology-id
-                                          :total-sources (count source-ids)
-                                          :total-concepts (count (:concepts (:graph evolution-result)))
-                                          :total-triples (:triple-count snapshot-result)
-                                          :entities-resolved (+ (:exact-matches resolution-result)
-                                                                (:semantic-matches resolution-result))
-                                          :colbert-index-id (:index-id colbert-result)
-                                          :embedded-count (:embedded-count embedding-result)
-                                          :duration-ms duration-ms
-                                          :completed-at (str (java.time.Instant/now))}})
-
-        all-events (concat [lifecycle-event start-event]
-                           registration-events
-                           extraction-events
-                           [resolution-event]
-                           evolution-events
-                           [snapshot-event]
-                           (when embedding-summary-event [embedding-summary-event])
-                           (or embedding-concept-events [])
-                           [completion-event])]
-
-    {:ontology-id ontology-id
-     :build-id build-id
-     :total-sources (count source-ids)
-     :total-concepts (count (:concepts (:graph evolution-result)))
-     :total-triples (:triple-count snapshot-result)
-     :entities-resolved (+ (:exact-matches resolution-result)
-                           (:semantic-matches resolution-result))
-     :resolution-stats {:exact-matches (:exact-matches resolution-result)
-                        :semantic-matches (:semantic-matches resolution-result)
-                        :unmatched (count (:unmatched resolution-result))}
-     :schema-extensions (:schema-extensions evolution-result)
-     :ttl-output (:ttl-string snapshot-result)
-     :colbert-index-id (:index-id colbert-result)
-     :colbert-fields (:colbert-fields colbert-result)
-     :embedding-result embedding-result
-     :duration-ms duration-ms
-     :events all-events}))
-
-;; --- Public operations ---
-
-(defn build-ontology-from-sources
-  "Build ontology from multiple sources using the evolutionary pipeline.
-
-   This is the main entry point for batch ontology construction.
-
-   Args:
-     ctx: Context with :event-store
-     params:
-       :sources - Vector of source maps:
-         [{:path \"data.csv\" :type \"csv\"}
-          {:path \"database.db\" :type \"sql\"}
-          {:content \"text...\" :type \"text\"}]
-       :config - Configuration:
-         :base-uri - Ontology namespace (default: http://ontology.local/)
-         :similarity-threshold - Entity resolution threshold (default: 0.85)
-         :enable-colbert? - Enable ColBERT indexing (default: true)
-         :enable-embeddings? - Enable embedding generation (default: true)
-
-   Supported source types:
-     - \"csv\" - CSV files (provide :entity-column, :entity-type in config)
-     - \"text\" - Text documents (provide :domain in config)
-     - \"sql\"/\"sqlite\"/\"db\" - SQLite databases
-     - \"json\" - JSON files/data (provide :domain in config for better extraction)
-     - \"rdf\" - Deterministic N-Triples RDF imports
-
-   Returns:
-     {:ontology-id uuid
-      :build-id uuid
-      :total-sources int
-      :total-concepts int
-      :total-triples int
-      :ttl-output string
-      :events [...]}
-
-   Example:
-     (build-ontology-from-sources ctx
-       {:sources [{:path \"/data/programs.csv\" :type \"csv\"}
-                  {:path \"/data/ipeds.db\" :type \"sql\"}]
-        :config {:base-uri \"http://education.ai/\"
-                 :entity-column \"name\"
-                 :entity-type \"Program\"}})"
-  [ctx params]
-
-  (#'evolutionary-builder-build-from-sources ctx params))
-
-;; --- Evolutionary builder ---
-
-(defn evolutionary-builder-evolve
-  "Evolve existing ontology with new sources (INCREMENTAL mode).
-
-   This extends an existing ontology:
-   1. Load existing state from events
-   2. Register new sources (skip already processed)
-   3. Extract with TBox context from existing ontology
-   4. Resolve entities (incremental - prefer existing URIs)
-   5. Merge into existing graph
-   6. Generate new TTL snapshot
-
-   Args:
-     ctx - Context with :event-store
-     params - {:ontology-id uuid
-               :sources [{:path :type :content}...]
-               :config {...}}
-
-   Returns: Same as build-from-sources"
-  [{:keys [event-store] :as ctx} {:keys [ontology-id sources config]}]
-  (let [config (merge logic/default-config config)
-        ontology-id (logic/normalize-ontology-id ontology-id)
-        build-id (java.util.UUID/randomUUID)
-        config (assoc config :ontology-id ontology-id)
-
-        existing-events (into []
-                              (es/read event-store
-                                                (cond-> {:types #{:ontology/ontology-created
-                                                                  :ontology/concept-created
-                                                                  :ontology/relationship-created
-                                                                  :evolutionary/source-registered
-                                                                  :evolutionary/concepts-extracted
-                                                                  :evolutionary/relationships-extracted
-                                                                  :evolutionary/entities-resolved}
-                                                         :tags #{[:ontology ontology-id]}}
-                                                  (:tenant-id ctx)
-                                                  (assoc :tenant-id (:tenant-id ctx)))))
-
-        read-models (logic/build-read-models existing-events)
-
-        existing-concept-events (filter #(contains? #{:ontology/concept-created
-                                                      :evolutionary/concepts-extracted}
-                                                    (:event/type %))
-                                        existing-events)
-        existing-concepts (->> existing-concept-events
-                               (mapcat #(if (= :ontology/concept-created (:event/type %))
-                                          [(cond-> {:uri (:uri %)
-                                                    :label (:label %)
-                                                    :definition (:description %)
-                                                    :entity-type (name (:scope %))
-                                                    :concept-id (:concept-id %)
-                                                    :provenance (:provenance %)}
-                                             (:created-at %) (assoc :created-at (:created-at %)))]
-                                          (or (get-in % [:body :concepts])
-                                              (:concepts %))))
-                               vec)
-        existing-uris (set (map :uri existing-concepts))
-        existing-relationships (->> existing-events
-                                    (filter #(contains? #{:ontology/relationship-created
-                                                         :evolutionary/relationships-extracted}
-                                                       (:event/type %)))
-                                    (mapcat #(if (= :ontology/relationship-created (:event/type %))
-                                               [{:subject (:source-uri %)
-                                                 :predicate (:predicate %)
-                                                 :object (:target-uri %)}]
-                                               (or (get-in % [:body :relationships])
-                                                   (:relationships %))))
-                                    vec)
-
-        start-event (es/->event {:type :evolutionary/build-started
-                              :tags #{[:ontology ontology-id]
-                                      [:build build-id]}
-                              :body {:build-id build-id
-                                     :ontology-id ontology-id
-                                     :mode "incremental"
-                                     :source-count (count sources)
-                                     :config config
-                                     :started-at (str (java.time.Instant/now))}})
-
-        start-time (System/currentTimeMillis)
-
-        {:keys [registered events]} (logic/register-sources read-models sources ontology-id)
-        registration-events events
-
-        new-sources (filter (complement :already-registered?) registered)
-
-        {:keys [all-concepts all-relationships all-tbox all-abox events]}
-        (extract-from-all-sources ctx new-sources config)
-        extraction-events events
-
-        resolution-result (logic/resolve-incremental
-                            all-concepts
-                            existing-concepts
-                            existing-uris
-                            {:similarity-threshold (:similarity-threshold config)
-                             :prefer-existing-uris? true})
-        resolution-event (logic/emit-entities-resolved-event
-                           ontology-id :incremental resolution-result)
-
-        existing-graph-events (into []
-                                    (es/read event-store
-                                                      (cond-> {:types #{:evolutionary/graph-merged}
-                                                               :tags #{[:ontology ontology-id]}}
-                                                        (:tenant-id ctx)
-                                                        (assoc :tenant-id (:tenant-id ctx)))))
-        existing-graph {:concepts (into {} (map (juxt :uri identity) existing-concepts))
-                        :relationships existing-relationships}
-
-        source-ids (mapv :source-id new-sources)
-        evolution-result (logic/evolve-graph!
-                           {:ontology-id ontology-id
-                            :source-ids source-ids
-                            :extracted-concepts all-concepts
-                            :extracted-relationships all-relationships
-                            :resolution-result resolution-result
-                            :existing-graph existing-graph})
-        evolution-events (:events evolution-result)
-
-        snapshot-result (logic/generate-owl-ttl-snapshot
-                          {:tbox all-tbox
-                           :abox all-abox
-                           :concepts (:concepts (:graph evolution-result))
-                           :relationships (:relationships (:graph evolution-result))}
-                          {:base-uri (:base-uri config)
-                           :include-metadata? (:include-metadata? config)})
-        snapshot-event (logic/emit-ttl-snapshot-event
-                         ontology-id snapshot-result :turtle)
-
-        duration-ms (- (System/currentTimeMillis) start-time)
-        completion-event (es/->event {:type :evolutionary/build-completed
-                                   :tags #{[:ontology ontology-id]
-                                           [:build build-id]}
-                                   :body {:build-id build-id
-                                          :ontology-id ontology-id
-                                          :total-sources (+ (count (:source-registry read-models))
-                                                            (count new-sources))
-                                          :total-concepts (count (:concepts (:graph evolution-result)))
-                                          :total-triples (:triple-count snapshot-result)
-                                          :entities-resolved (+ (:exact-matches resolution-result)
-                                                                (:semantic-matches resolution-result))
-                                          :duration-ms duration-ms
-                                          :completed-at (str (java.time.Instant/now))}})
-
-        all-events (concat [start-event]
-                           registration-events
-                           extraction-events
-                           [resolution-event]
-                           evolution-events
-                           [snapshot-event completion-event])]
-
-    {:ontology-id ontology-id
-     :build-id build-id
-     :total-sources (+ (count (:source-registry read-models)) (count new-sources))
-     :new-sources-processed (count new-sources)
-     :total-concepts (count (:concepts (:graph evolution-result)))
-     :total-triples (:triple-count snapshot-result)
-     :entities-resolved (+ (:exact-matches resolution-result)
-                           (:semantic-matches resolution-result))
-     :ttl-output (:ttl-string snapshot-result)
-     :duration-ms duration-ms
-     :events all-events}))
-
-;; --- Public operations ---
-
-(defn evolve-ontology
-  "Evolve existing ontology with new sources (incremental mode).
-
-   Extends an existing ontology without rebuilding from scratch.
-
-   Args:
-     ctx: Context with :event-store
-     params:
-       :ontology-id - UUID of existing ontology
-       :sources - Vector of new sources to add
-       :config - Configuration options
-
-   Returns:
-     Same as build-ontology-from-sources"
-  [ctx params]
-
-  (#'evolutionary-builder-evolve ctx params))
 
 ;; --- Todo processors ---
 
@@ -682,101 +23,6 @@
   [context command]
   (cp/process-command
     (assoc context :command command)))
-
-;; --- Seeds ---
-
-(defn- emit-seed!
-  "Dispatch the appropriate :ontology/record-*-description command for a
-   single seed at the given granularity."
-  [ctx granularity {:keys [target-id body]}]
-  (let [cmd-name (case granularity
-                   :node-type        :ontology/record-node-type-description
-                   :node-instance    :ontology/record-node-instance-description
-                   :tree-fingerprint :ontology/record-tree-description
-                   :tree-class       :ontology/record-tree-class-description)]
-    (cp/process-command
-      (assoc ctx :command {:command/name cmd-name
-                           :command/id (random-uuid)
-                           :command/timestamp (time/now)
-                           :target-id target-id
-                           :body body}))))
-
-(defn- emit-behavioral-child!
-  "E3 (ADR 0014): emit one DURABLE coding subbehavior via the
-   :ontology/mint-behavioral-subtree command. The command owns identity —
-   it derives the STABLE id nameUUIDFromBytes(\"mint:\" + name + \":\" +
-   parent-behavior), so callers pass :name + :parent-behavior + :body, NOT
-   a :target-id. Re-emitting the same (name, parent) lands at the same
-   concept (accrues, never scatters). :provenance is :human-authored —
-   these are curated bootstrap seeds, not runtime volitional mints."
-  [ctx {:keys [name parent-behavior body]}]
-  (cp/process-command
-    (assoc ctx :command {:command/name :ontology/mint-behavioral-subtree
-                         :command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :name name
-                         :parent-behavior parent-behavior
-                         :body body
-                         :provenance :human-authored})))
-
-(defn seed-baseline-corpus!
-  "Emit every baseline seed shipped with the ontology component into the
-   caller's event store. Returns a vec of command-results.
-
-   Three granularities are emitted:
-     :node-type        — 10 entries from node-types.edn
-     :tree-fingerprint — 23 structural seeds + 12 behavioral seeds
-                         (behavioral bodies carry :scope :behavioral-subtree
-                         which routes them to the behavioral-subtree
-                         reactive processor)
-     :tree-class       — same 23 structural seeds dual-emitted under
-                         :tree-class scope so the R-Inject prepend
-                         assembler's read path (which keys by tree-class)
-                         finds them from bootstrap onward.
-
-   E3 (ADR 0014): the durable coding SUBBEHAVIORS (children) from
-   behavioral-subtree-children.edn are then emitted via the
-   :ontology/mint-behavioral-subtree command (stable derived id +
-   :parent-behavior -> skos:broader), AFTER the abstract behavioral
-   parents so the parent concepts exist when the broader edge is drawn.
-
-   Idempotent semantics inherit from the underlying :ontology/record-*
-   commands — re-emitting the same target-id appends a new
-   :tree-description-updated event with the same body, and the read-model
-   projects the latest as `:current` while preserving `:history`."
-  [ctx]
-  (let [node-types (logic/read-seeds "seeds/node-types.edn")
-        tree-classes (logic/read-seeds "seeds/tree-classes.edn")
-        behaviorals (logic/read-seeds "seeds/behavioral-subtrees.edn")
-        behavioral-children (logic/read-seeds "seeds/behavioral-subtree-children.edn")]
-    (vec
-      (concat
-        (mapv #(emit-seed! ctx :node-type %) node-types)
-        (mapv #(emit-seed! ctx :tree-fingerprint %) tree-classes)
-        (mapv #(emit-seed! ctx :tree-class %) tree-classes)
-        (mapv #(emit-seed! ctx :tree-fingerprint %) behaviorals)
-        (mapv #(emit-behavioral-child! ctx %) behavioral-children)))))
-
-;; --- Commands ---
-
-(defn concept-by-id [ctx ontology-id concept-id]
-  (some #(when (and (= ontology-id (:ontology-id %))
-                    (= concept-id (:id %))) %)
-        (read-models/get-concepts ctx {:ontology-id ontology-id})))
-
-(defn missing-broader-uri [ctx ontology-id broader]
-  (some #(when-not (read-models/get-concept-by-uri ctx ontology-id %) %) broader))
-
-(defn broader-reaches?
-  [ctx ontology-id start-uri target-uri]
-  (loop [pending [start-uri] seen #{}]
-    (if-let [uri (peek pending)]
-      (cond
-        (= uri target-uri) true
-        (contains? seen uri) (recur (pop pending) seen)
-        :else (let [parents (:broader (read-models/get-concept-by-uri ctx ontology-id uri))]
-                (recur (into (pop pending) parents) (conj seen uri))))
-      false)))
 
 (defn evidence-grounded?
   "The spec's `evidence_is_grounded(delta)` precondition — CC-1's seam,
@@ -795,1160 +41,657 @@
   [ctx delta]
   (:grounded? (queries/evidence-verdict ctx delta)))
 
-(defn recorded-claim-delta-count
-  "The target's CURRENT claim-set version, computed exactly as the append
-   CAS computes it: the number of claim-delta events carrying this target's
-   tag.
+(defn tenant-head
+  "The id of the tenant's latest event, or nil for an empty history: one row, whatever the
+   history holds. Read BEFORE the state a guard protects, so the state is at least as new as
+   the position, as the ontology library reads its own."
+  [{:keys [event-store tenant-id]}]
+  (:event/id (first (into [] (es/read event-store {:tenant-id tenant-id :reverse? true :limit 1})))))
 
-   Read from the STORE rather than the descriptions projection on purpose.
-   The projection is one fold away from the log and could lag, and a
-   staleness verdict that disagrees with the CAS would either refuse a
-   valid consolidation or emit a refusal for a write that then succeeded.
-   Same query, same answer."
-  [{:keys [event-store tenant-id]} target-uuid]
-  (count (into [] (es/read event-store
-                           {:types #{:ontology/claim-deltas-recorded}
-                            :tags #{[:claim-target target-uuid]}
-                            :tenant-id tenant-id}))))
+(defn anchor-guard
+  "`guard` bounded to the events after `head`, with its meaning unchanged. A guard without
+   `:after` covers all history, and a merged guard reads the widest read of its parts, so one
+   such guard widens the whole append's read to the tenant. Here the guard's own events up to
+   and including `head` (its tags bound that read to one target, tick or crossing) are read
+   once, now, and its predicate sees them followed by the events after `head`: the same
+   events it saw before, now read once at the position they were read at. A guard that has an
+   `:after`, a bound, an order, a limit or parts of its own is returned as it is."
+  [{:keys [event-store tenant-id]} head guard]
+  (if (or (nil? head) (some guard [:after :as-of :limit :reverse? :guards]))
+    guard
+    (let [prior (into [] (es/read event-store (-> (select-keys guard [:types :tags])
+                                                  (assoc :tenant-id tenant-id :as-of head))))
+          predicate (:predicate-fn guard)]
+      (assoc guard :after head :predicate-fn (fn [after] (predicate (into prior after)))))))
 
-;; --- Evolutionary ontology operations ---
+(defn merge-anchored-guards
+  "Merge guards into the one guard of an append, every one of them bounded to the events
+   after the tenant's head as it is now (see `anchor-guard`), so the merged read is the
+   events since that position and not the tenant's history. Returns an anomaly on an invalid
+   guard, as `grain/merge-guards` does."
+  [ctx & guards]
+  (let [head (when (some (complement :after) (mapcat #(or (:guards %) [%]) guards))
+               (tenant-head ctx))]
+    (apply grain/merge-guards (map #(anchor-guard ctx head %) guards))))
 
-(defn evolutionary-build-from-sources
-  "Build ontology from sources in BATCH mode.
-
-   Builds a complete ontology from scratch:
-   1. Registers all sources (with SHA-256 deduplication)
-   2. Extracts concepts from each source
-   3. Resolves entities across sources
-   4. Merges into unified graph
-   5. Generates TTL snapshot
-
-   Args:
-     ctx - Context map with :event-store
-     params:
-       :sources - Vector of source specs:
-         [{:path \"file.csv\" :type \"csv\"}
-          {:content \"text content\" :type \"text\"}
-          {:path \"data.json\" :type \"json\"}]
-       :config - Optional configuration:
-         :base-uri - Base URI for generated entities (default: \"http://ontology.local/\")
-         :similarity-threshold - Min similarity for semantic matching (default: 0.85)
-         :emit-owl-sameAs? - Generate owl:sameAs triples (default: true)
-         :include-metadata? - Include metadata in TTL (default: true)
-
-   Returns:
-     {:ontology-id uuid
-      :build-id uuid
-      :total-sources int
-      :total-concepts int
-      :total-triples int
-      :entities-resolved int
-      :resolution-stats {:exact-matches :semantic-matches :unmatched}
-      :schema-extensions {:new-classes [...] :new-properties [...]}
-      :ttl-output string
-      :duration-ms int
-      :events [...]} - Events to persist
-
-   Example:
-     (build-from-sources ctx
-       {:sources [{:path \"occupations.csv\" :type \"csv\"}
-                  {:path \"programs.csv\" :type \"csv\"}]
-        :config {:base-uri \"http://bryc.ai/ontology#\"
-                 :similarity-threshold 0.85}})"
-  [ctx params]
-  (let [result (cp/process-command
-                (assoc ctx :command
-                  (merge {:command/id (random-uuid)
-                          :command/timestamp (time/now)
-                          :command/name :ontology/build-from-sources}
-                         params)))]
-    (if (:cognitect.anomalies/category result)
-      result
-      (merge (:command/result result)
-             {:events (:command-result/events result)}))))
-
-(defn evolutionary-evolve
-  "Evolve existing ontology with new sources (INCREMENTAL mode).
-
-   Extends an existing ontology:
-   1. Loads existing state from events
-   2. Registers new sources (skips duplicates via hash)
-   3. Extracts with TBox context from existing ontology
-   4. Resolves entities (incremental - prefers existing URIs)
-   5. Merges into existing graph
-   6. Generates new TTL snapshot
-
-   Args:
-     ctx - Context map with :event-store
-     params:
-       :ontology-id - UUID of existing ontology
-       :sources - Vector of new source specs
-       :config - Optional configuration (same as build-from-sources)
-
-   Returns: Same as build-from-sources, plus:
-     :new-sources-processed int - Number of new (non-duplicate) sources
-
-   Example:
-     (evolve ctx
-       {:ontology-id #uuid \"12345678-...\"
-        :sources [{:path \"new-data.csv\" :type \"csv\"}]
-        :config {:similarity-threshold 0.9}})"
-  [ctx params]
-  (let [result (cp/process-command
-                (assoc ctx :command
-                  (merge {:command/id (random-uuid)
-                          :command/timestamp (time/now)
-                          :command/name :ontology/evolve}
-                         params)))]
-    (if (:cognitect.anomalies/category result)
-      result
-      (merge (:command/result result)
-             {:events (:command-result/events result)}))))
-
-(defn register-source
-  "Register a data source without extracting concepts.
-
-   Useful for pre-registering sources or checking for duplicates.
-
-   Args:
-     ctx - Context with :event-store
-     params:
-       :source-uri - Path or URI of the source
-       :source-type - Type: \"csv\", \"text\", \"json\", \"sql\", \"rdf\"
-       :content - Optional direct content (for text/json)
-       :namespace - Optional namespace prefix for URIs
-       :metadata - Optional additional metadata
-
-   Returns:
-     {:source-id string
-      :content-hash string (SHA-256)
-      :already-registered? boolean
-      :events [...]}
-
-   Example:
-     (register-source ctx
-       {:source-uri \"data.csv\"
-        :source-type \"csv\"
-        :namespace \"http://example.org/data#\"})"
-  [{:keys [event-store]} params]
-  (let [events (es/read event-store
-                                 {:types #{:evolutionary/source-registered}})
-        read-models (logic/build-read-models events)]
-    (logic/register-source! read-models params)))
-
-(defn build-from-sources-async!
-  "Start background evolutionary build. Returns build-id immediately.
-
-   Use `get-build-progress` to check status.
-   Use `await-build!` to block until completion.
-
-   Args:
-     ctx - Context map with :event-store
-     params - Same as build-from-sources
-     opts:
-       :on-progress - callback fn called with progress map (not yet implemented)
-       :on-complete - callback fn called with result on success
-       :on-error - callback fn called with exception on failure
-
-   Returns:
-     build-id (UUID) - Use to check progress or await completion
-
-   Example:
-     (def build-id (build-from-sources-async! ctx
-                     {:sources [{:content data :type \"csv\"}]
-                      :config {:base-uri \"http://example.org/\"}}
-                     {:on-complete (fn [result] (println \"Done!\" (:total-concepts result)))}))
-     (get-build-progress build-id)
-     (await-build! build-id)"
-  [ctx params & [{:keys [on-progress on-complete on-error]}]]
-  (let [build-id (java.util.UUID/randomUUID)
-        start-time (System/currentTimeMillis)]
-
-    (swap! logic/build-registry assoc build-id
-           {:status :running
-            :started-at start-time
-            :progress 0
-            :params params})
-
-    (future
-      (try
-        (println "[async-build]" build-id "Starting build...")
-        (let [result (evolutionary-build-from-sources ctx params)
-              duration-ms (- (System/currentTimeMillis) start-time)]
-          (swap! logic/build-registry assoc build-id
-                 {:status :completed
-                  :result result
-                  :duration-ms duration-ms
-                  :completed-at (System/currentTimeMillis)})
-          (println "[async-build]" build-id "Completed in" duration-ms "ms")
-          (println "[async-build]" build-id "Total concepts:" (:total-concepts result))
-          (when on-complete (on-complete result))
-          result)
-        (catch Exception e
-          (let [duration-ms (- (System/currentTimeMillis) start-time)]
-            (swap! logic/build-registry assoc build-id
-                   {:status :failed
-                    :error (.getMessage e)
-                    :exception e
-                    :duration-ms duration-ms
-                    :failed-at (System/currentTimeMillis)})
-            (println "[async-build]" build-id "FAILED after" duration-ms "ms:" (.getMessage e))
-            (when on-error (on-error e))))))
-
-    build-id))
-
-;; --- Evolutionary commands ---
-
-(cp/defcommand :ontology build-from-sources
-  "Build ontology from sources in batch mode."
+(defn ensure-learning-ontology!
+  "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with its
+   whole schema in one append the first time. When it exists nothing is written. When
+   a concurrent caller created it first, the conflict is resolved by reading it back;
+   any other failure is returned as the anomaly. Creation only: it never replays the
+   tenant's earlier history (see `learning-ontology!`)."
   [ctx]
-  (let [params (select-keys (:command ctx) [:sources :config])
-        result (evolutionary-builder-build-from-sources ctx params)
-        events (filterv :event/type (or (:events result) []))]
-    {:command-result/events events
-     :command/result (dissoc result :events)}))
+  (let [created {:ontology-id learning/learning-ontology-id}
+        category :cognitect.anomalies/category
+        present (read-models/learning-ontology-state ctx)]
+    (if (not= :absent present)
+      (if (= :present present) created present)
+      (let [prepared (grain/prepare ctx (logic/learning-ontology-operations))
+            result (if (category prepared)
+                     prepared
+                     (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx)
+                                                    :events (vec (:command-result/events prepared))
+                                                    :cas (:command-result/cas prepared)}))]
+        (cond
+          (nil? (category result)) created
+          (and (= :cognitect.anomalies/conflict (category result))
+               (= :present (read-models/learning-ontology-state ctx))) created
+          :else result)))))
 
-(cp/defcommand :ontology evolve
-  "Evolve existing ontology with new sources."
+(defn- with-workflow-class
+  "The learning operations `operations`, with the declaration of the workflow class first
+   when they write a workflow target and the tenant's learning ontology does not declare
+   the class yet. The declaration is a schema change, committed with the first write that
+   needs it, in the same prepared batch, so the class and the target appear in one append;
+   the next write finds the class declared and declares nothing."
+  [ctx operations]
+  (if (and (some logic/workflow-class-operation? operations)
+           (not (read-models/learning-class-declared? ctx learning/workflow-class)))
+    (let [[operation request] learning/workflow-class-operation]
+      (into [[operation (assoc request :ontology-id learning/learning-ontology-id)]] operations))
+    operations))
+
+(defn learning-replay!
+  "Write the state an ordered learning event log implies into the tenant's learning
+   ontology: each target's kind and description, its claims, live and retired, and the
+   links its decisions state, as today's fold derives them. Events are folded one at a time
+   and each event's changes are one batch, the difference between what the ontology holds
+   and the fold's value, so a claim keeps its recorded identity and a kind change replaces
+   its relationship in one commit. A mint event names its target's kind. Kinds and links
+   are added and never moved back or removed, and are derived at every event, so a target
+   that already holds its description still gains them. Idempotent: a target that already
+   holds a state the log reaches resumes from there, so replaying the same log again
+   appends nothing. Appends no ORC decision events. Returns `{:batches n}`, or the anomaly
+   that stopped the replay."
+  [ctx events]
+  (let [category :cognitect.anomalies/category
+        ensured (ensure-learning-ontology! ctx)]
+    (if (category ensured)
+      ensured
+      (let [steps (logic/description-steps events)
+            targets (into #{} (mapcat (comp keys :targets)) steps)
+            stored (into {} (map (fn [[granularity target-id :as target]]
+                                   [target (read-models/learning-description ctx granularity target-id)]))
+                         targets)
+            resume (logic/replay-resume-points steps stored)
+            last-named (into {} (keep (fn [{:keys [event-index event]}]
+                                        (when (and (contains? logic/metadata-events (:event/type event)) (:name event))
+                                          [(logic/decision-target event) event-index])))
+                             steps)]
+        (loop [[{:keys [event event-index touched before ledger] changed :targets} & more] steps
+               batches 0]
+          (if (nil? event-index)
+            {:batches batches}
+            (let [{operations :operations} (logic/learning-operations
+                              {:target-state #(read-models/read-target-state ctx %1 %2)
+                               :target-links #(read-models/read-target-links ctx %1 %2)}
+                              {:values touched
+                               :before before
+                               :ledger ledger
+                               :mints (into [] (comp (filter #(contains? logic/learning-fact-events (:event/type %)))
+                                                      (map #(cond-> %
+                                                              (and (contains? logic/metadata-events (:event/type %))
+                                                                   (not= event-index (get last-named (logic/decision-target %))))
+                                                              (dissoc :name))))
+                                                [event])
+                               :skip-writes (into #{}
+                                                  (keep (fn [[[granularity target-id :as target] _]]
+                                                          (when-not (and (contains? changed target)
+                                                                         (> event-index (get resume target -1)))
+                                                            (logic/learning-target-uri granularity target-id))))
+                                                  touched)})]
+              (if (empty? operations)
+                (recur more batches)
+                (let [prepared (grain/prepare ctx (with-workflow-class ctx operations))
+                      result (if (category prepared)
+                               prepared
+                               (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx)
+                                                              :events (vec (:command-result/events prepared))
+                                                              :cas (:command-result/cas prepared)}))]
+                  (if (category result)
+                    result
+                    (recur more (inc batches))))))))))))
+
+(def ^:private history-events
+  "The learning decision events a cutover replays, under every earlier name."
+  (set/union logic/description-events logic/claim-events logic/metadata-events logic/learning-mint-events))
+
+(def ^:private replayed-event
+  :living-description/learning-history-replayed)
+
+(defn- first-event
+  "The first event of the tenant matching `query`, or nil, read with `:limit 1`."
+  [{:keys [event-store tenant-id]} query]
+  (first (into [] (es/read event-store (assoc query :tenant-id tenant-id :limit 1)))))
+
+(defn- history-exists?
+  "Whether the tenant recorded a learning decision before its learning ontology was created:
+   `first-decision`, the tenant's first learning decision event, is earlier, in event-id
+   order, than the first event tagged with the learning ontology."
+  [ctx first-decision]
+  (let [created (first-event ctx {:tags #{[:ontology learning/learning-ontology-id]}})]
+    (boolean (and created (uuid/uuid< (:event/id first-decision) (:event/id created))))))
+
+(defn- written-live-targets
+  "The targets any learning event recorded after the learning ontology's creation is about.
+   A decision wrote each of them folded from its whole history."
+  [ctx events]
+  (let [created (first-event ctx {:tags #{[:ontology learning/learning-ontology-id]}})]
+    (into #{}
+          (comp (filter #(uuid/uuid< (:event/id created) (:event/id %)))
+                (mapcat logic/touched-targets))
+          events)))
+
+(defn- replay-history-once!
+  "One pass of the replay: replay the tenant's learning events, minus those about a target a
+   decision wrote after the ontology's creation, then append the cutover marker under a guard
+   that no marker exists. A conflict on the marker means another process finished first.
+   Returns `{:batches n}` or the anomaly that stopped it."
   [ctx]
-  (let [params (select-keys (:command ctx) [:ontology-id :sources :config])]
-    (if-not (read-models/ontology-exists? ctx (:ontology-id params))
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message (str "Ontology not found: " (:ontology-id params))}
-      (let [result (evolutionary-builder-evolve ctx params)
-            events (vec (or (:events result) []))]
-        {:command-result/events events
-         :command/result (dissoc result :events)}))))
+  (let [category :cognitect.anomalies/category
+        marker-tag [:learning-history learning/learning-ontology-id]
+        events (into [] (es/read (:event-store ctx)
+                                 {:tenant-id (:tenant-id ctx)
+                                  :types (set/union history-events logic/lifecycle-events)}))
+        live (written-live-targets ctx events)
+        replayed (learning-replay! ctx (filterv #(not-any? live (logic/touched-targets %)) events))]
+    (if (category replayed)
+      replayed
+      (let [result (es/append (:event-store ctx)
+                              {:tenant-id (:tenant-id ctx)
+                               :events [(es/->event {:type replayed-event
+                                                     :tags #{marker-tag}
+                                                     :body {:through-event-id (:event/id (last events))
+                                                            :batches (:batches replayed)
+                                                            :replayed-at (logic/now-str)}})]
+                               :cas {:types #{replayed-event}
+                                     :tags #{marker-tag}
+                                     :predicate-fn logic/no-events?}})]
+        (if (or (nil? (category result))
+                (= :cognitect.anomalies/conflict (category result)))
+          {:batches (:batches replayed)}
+          result)))))
 
-(cp/defcommand :ontology record-colbert-index
-  "Record that a ColBERT index was created for an ontology."
-  [{{:keys [ontology-id index-id index-name document-count colbert-fields]} :command}]
-  {:command-result/events
-   [(es/->event
-     {:type :evolutionary/colbert-indexed
-      :tags #{[:ontology ontology-id] [:colbert-index index-id]}
-      :body {:ontology-id ontology-id
-             :index-id index-id
-             :index-name index-name
-             :document-count document-count
-             :colbert-fields (vec colbert-fields)
-             :indexed-at (str (time/now))}})]})
+(defn- replay-history!
+  "Replay the tenant's learning history and record the cutover marker, resuming a cutover that
+   meets another one in progress rather than failing. When a pass stops on a CAS conflict,
+   because a concurrent cutover or decision wrote to the same ontology first, the marker is
+   checked again: if another process finished, the cutover is done and this call returns the
+   batches it appended itself so far; otherwise the history is read again and replayed again,
+   the replay being idempotent, up to `logic/claim-delta-retry-attempts` passes. Any other
+   anomaly returns at once, and a conflict on the last pass is returned. Returns `{:batches n}`
+   or the anomaly that stopped it."
+  [ctx]
+  (let [marker-query {:types #{replayed-event}
+                      :tags #{[:learning-history learning/learning-ontology-id]}}]
+    (loop [attempt 1 appended 0]
+      (let [result (replay-history-once! ctx)
+            total (+ appended (or (:batches result) 0))]
+        (cond
+          (not= :cognitect.anomalies/conflict (:cognitect.anomalies/category result))
+          (if (:cognitect.anomalies/category result) result {:batches total})
 
-;; --- Commands ---
+          (first-event ctx marker-query) {:batches total}
 
-(cp/defcommand :ontology create-ontology
-  "Create an initially empty custom ontology."
-  {:authorized? logic/commands-tenant-scoped?}
-  [{{:keys [name scope description base-uri] command-id :command/id} :command
-    :as ctx}]
-  (if-let [existing (and command-id (read-models/get-ontology ctx command-id))]
-    {:command-result/events []
-     :command-result/data {:ontology-id (:ontology-id existing)}}
-    (if-not (logic/nonblank? name)
-    (logic/anomaly :cognitect.anomalies/incorrect "Ontology name must be nonblank")
-    (let [ontology-id (or command-id (logic/generate-uuid))
-          now (logic/now-str)]
-      {:command-result/events
-       [(es/->event
-         {:type :ontology/ontology-created
-          :tags #{[:ontology ontology-id]}
-          :body (cond-> {:ontology-id ontology-id
-                         :name name
-                         :scope scope
-                         :created-at now}
-                  description (assoc :description description)
-                  base-uri (assoc :base-uri base-uri))})]
-       :command-result/data {:ontology-id ontology-id}}))))
+          (< attempt logic/claim-delta-retry-attempts) (recur (inc attempt) total)
 
-(cp/defcommand :ontology initialize-static-ontology
-  "Initialize the static ontology by emitting concept-created events.
-   Optional :scope to only initialize specific ontology layer."
-  [{{:keys [scope]} :command
-    :keys [event-store]}]
-  (let [ontology-id (logic/generate-uuid)
-        concepts (if scope
-                   (logic/get-concepts-by-scope scope)
-                   (logic/get-all-static-concepts))
-        relationships (logic/get-all-static-relationships)
-        now (logic/now-str)
+          :else result)))))
 
-        ontology-event (es/->event
-                        {:type :ontology/ontology-created
-                         :tags #{[:ontology ontology-id]}
-                         :body {:ontology-id ontology-id
-                                :name (case scope
-                                        :failure "Failure Ontology"
-                                        :success "Success Ontology"
-                                        :problem "Problem Domain Ontology"
-                                        "ObneyAI Workshop Ontology")
-                                :scope (or scope :all)
-                                :description "Three-layer ontology system: Failure, Success, Problem Domain"
-                                :base-uri "http://obney.ai/workshop/ontology/"
-                                :created-at now}})
-
-        concept-events (mapv (fn [concept]
-                               (let [concept-id (logic/generate-uuid)]
-                                 (es/->event
-                                  {:type :ontology/concept-created
-                                   :tags #{[:ontology ontology-id]
-                                           [:concept concept-id]}
-                                   :body {:ontology-id ontology-id
-                                          :concept-id concept-id
-                                          :uri (:uri concept)
-                                          :label (:label concept)
-                                          :description (:description concept)
-                                          :scope (:scope concept)
-                                          :broader (:broader concept)
-                                          :indicators (:indicators concept)
-                                          :created-at now}})))
-                             concepts)
-
-        relationship-events (mapv (fn [rel]
-                                    (es/->event
-                                     {:type :ontology/relationship-created
-                                      :tags #{[:ontology ontology-id]}
-                                      :body {:relationship-id (logic/generate-uuid)
-                                             :source-uri (:source rel)
-                                             :target-uri (:target rel)
-                                             :predicate (:predicate rel)
-                                             :created-at now}}))
-                                  relationships)]
-
-    {:command-result/events (vec (concat [ontology-event]
-                                         concept-events
-                                         relationship-events))}))
-
-(cp/defcommand :ontology record-tree-strength
-  "Record that a tree demonstrates a particular success pattern.
-
-   Domain-agnostic fields:
-   - context-conditions: Map of any conditions at decision time (replaces state-conditions)
-   - action-taken: Map describing the action that led to success
-   - domain-type: String identifier like \"drone-control\", \"legal-review\", \"sales-outreach\"
-   - expected-outcome: String describing what success looks like"
-  [{{:keys [tree-id pattern-uri confidence evidence-trace-ids avg-score
-            context-conditions state-conditions
-            action-taken domain-type expected-outcome]} :command
-    :keys [event-store]}]
-  (let [now (logic/now-str)
-        conditions (or context-conditions state-conditions)]
-    {:command-result/events
-     [(es/->event
-       {:type :ontology/tree-strength-recorded
-        :tags #{[:tree tree-id]}
-        :body (cond-> {:tree-id tree-id
-                       :pattern-uri pattern-uri
-                       :confidence confidence
-                       :evidence-trace-ids (vec evidence-trace-ids)
-                       :avg-score avg-score
-                       :recorded-at now}
-                conditions (assoc :context-conditions conditions
-                                  :state-conditions conditions)
-                action-taken (assoc :action-taken action-taken)
-                domain-type (assoc :domain-type domain-type)
-                expected-outcome (assoc :expected-outcome expected-outcome))})]}))
-
-(cp/defcommand :ontology record-tree-weakness
-  "Record that a tree exhibits a particular failure pattern.
-
-   Domain-agnostic fields:
-   - failure-context: Map of conditions when failure occurred (replaces failure-conditions)
-   - attempted-action: Map describing the action that was attempted
-   - domain-type: String identifier like \"drone-control\", \"legal-review\", \"sales-outreach\""
-  [{{:keys [tree-id failure-uri subtype-uri frequency severity triggers evidence-trace-ids
-            failure-context failure-conditions
-            attempted-action domain-type]} :command
-    :keys [event-store]}]
-  (let [now (logic/now-str)
-        severity-kw (if (keyword? severity) severity (keyword severity))
-        context (or failure-context failure-conditions)]
-    {:command-result/events
-     [(es/->event
-       {:type :ontology/tree-weakness-recorded
-        :tags #{[:tree tree-id]}
-        :body (cond-> {:tree-id tree-id
-                       :failure-uri failure-uri
-                       :frequency frequency
-                       :severity severity-kw
-                       :triggers (vec triggers)
-                       :evidence-trace-ids (vec evidence-trace-ids)
-                       :recorded-at now}
-                subtype-uri (assoc :subtype-uri subtype-uri)
-                context (assoc :failure-context context
-                               :failure-conditions context)
-                attempted-action (assoc :attempted-action attempted-action)
-                domain-type (assoc :domain-type domain-type))})]}))
-
-(cp/defcommand :ontology record-problem-mapping
-  "Record that a tree solves a particular problem type."
-  [{{:keys [tree-id problem-uri success-rate execution-count]} :command
-    :keys [event-store] :as ctx}]
-  (let [now (logic/now-str)
-        existing-profile (read-models/get-tree-profile ctx tree-id)
-        existing-mapping (some #(when (= problem-uri (:problem-uri %)) %)
-                               (:solves existing-profile))]
-    (if existing-mapping
-      {:command-result/events
-       [(es/->event
-         {:type :ontology/tree-problem-mapping-updated
-          :tags #{[:tree tree-id]}
-          :body {:tree-id tree-id
-                 :problem-uri problem-uri
-                 :success-rate success-rate
-                 :execution-count execution-count
-                 :updated-at now}})]}
-      {:command-result/events
-       [(es/->event
-         {:type :ontology/tree-problem-mapping-created
-          :tags #{[:tree tree-id]}
-          :body {:tree-id tree-id
-                 :problem-uri problem-uri
-                 :success-rate success-rate
-                 :execution-count execution-count
-                 :recorded-at now}})]})))
-
-(cp/defcommand :ontology add-domain-knowledge
-  "Add domain knowledge learned from tree execution."
-  [{{:keys [tree-id node-id description based-on-failure-traces impact-score]} :command
-    :keys [event-store]}]
-  (let [now (logic/now-str)
-        knowledge-id (logic/generate-uuid)]
-    {:command-result/events
-     [(es/->event
-       {:type :ontology/domain-knowledge-added
-        :tags #{[:tree tree-id]
-                (when node-id [:node node-id])}
-        :body {:knowledge-id knowledge-id
-               :tree-id tree-id
-               :node-id node-id
-               :description description
-               :based-on-failure-traces (vec based-on-failure-traces)
-               :impact-score impact-score
-               :added-at now}})]}))
-
-(cp/defcommand :ontology record-node-pattern
-  "Record a pattern learned from node execution."
-  [{{:keys [node-id sheet-id node-type pattern-type effective? pattern-description
-            metrics evidence-trace-ids]} :command
-    :keys [event-store]}]
-  (let [now (logic/now-str)
-        node-type-kw (if (keyword? node-type) node-type (keyword node-type))
-        pattern-type-kw (if (keyword? pattern-type) pattern-type (keyword pattern-type))]
-    {:command-result/events
-     [(es/->event
-       {:type :ontology/node-pattern-learned
-        :tags #{[:node node-id]
-                [:sheet sheet-id]}
-        :body {:node-id node-id
-               :sheet-id sheet-id
-               :node-type node-type-kw
-               :pattern-type pattern-type-kw
-               :effective? effective?
-               :pattern-description pattern-description
-               :metrics metrics
-               :evidence-trace-ids (vec evidence-trace-ids)
-               :learned-at now}})]}))
-
-(cp/defcommand :ontology classify-evaluation
-  "Classify an evaluation result and optionally auto-record tree weaknesses.
-
-   Takes evaluation results from the evaluation component and:
-   1. Classifies failures using the failure ontology
-   2. Optionally records weaknesses on the tree profile
-
-   Args:
-   - trace-id: The trace that was evaluated
-   - sheet-id: The sheet (tree) that was executed
-   - node-id: The specific node that was evaluated
-   - evaluation-result: {:score :dimensions [{:name :score :feedback}]}
-   - auto-record?: If true, emit tree-weakness-recorded events"
-  [{{:keys [trace-id sheet-id node-id evaluation-result auto-record?]} :command
-    :keys [event-store]}]
-  (let [classification (logic/classifier-classify-evaluation evaluation-result)
-        now (logic/now-str)
-
-        weakness-events (when (and auto-record? (seq (:failures classification)))
-                          (mapv (fn [{:keys [uri base-uri subtype-uri confidence evidence dimension]}]
-                                  (es/->event
-                                   {:type :ontology/tree-weakness-recorded
-                                    :tags #{[:tree sheet-id]
-                                            [:trace trace-id]}
-                                    :body {:tree-id sheet-id
-                                           :failure-uri base-uri
-                                           :subtype-uri subtype-uri
-                                           :frequency confidence
-                                           :severity (logic/estimate-severity
-                                                      {:uri uri
-                                                       :confidence confidence
-                                                       :dimension-score (some #(when (= dimension (:name %))
-                                                                                  (:score %))
-                                                                              (:dimensions evaluation-result))})
-                                           :triggers (logic/extract-triggers [{:evidence evidence}])
-                                           :evidence-trace-ids [trace-id]
-                                           :recorded-at now}}))
-                                (:failures classification)))]
-
-    {:command-result/data {:classification classification
-                           :auto-recorded? (boolean auto-record?)
-                           :recorded-weaknesses (count (or weakness-events []))}
-     :command-result/events (or weakness-events [])}))
-
-(cp/defcommand :ontology create-concept
-  "Create a new concept in the ontology."
-  {:authorized? logic/commands-tenant-scoped?}
-  [{{:keys [ontology-id uri label description scope broader indicators provenance]
-     command-name :command/name command-id :command/id} :command
-    :as ctx}]
-  (cond
-    (and command-id (concept-by-id ctx ontology-id command-id))
-    {:command-result/events []
-     :command-result/data {:ontology-id ontology-id :concept-id command-id :uri uri}}
-
-    (and command-name (not (read-models/ontology-exists? ctx ontology-id)))
-    (logic/anomaly :cognitect.anomalies/not-found (str "Ontology not found: " ontology-id))
-
-    (not-every? logic/nonblank? [uri label description])
-    (logic/anomaly :cognitect.anomalies/incorrect "Concept URI, label, and description must be nonblank")
-
-    (read-models/get-concept-by-uri ctx ontology-id uri)
-    (logic/anomaly :cognitect.anomalies/conflict (str "Concept URI already exists in ontology: " uri))
-
-    (missing-broader-uri ctx ontology-id (or broader []))
-    (logic/anomaly :cognitect.anomalies/not-found "Every broader URI must exist in the same ontology")
-
-    :else
-    (let [concept-id (or command-id (logic/generate-uuid))
-          now (logic/now-str)
-          scope-kw (if (keyword? scope) scope (keyword scope))
-          provenance (or provenance {:kind :human-authored})]
-      {:command-result/events
-       [(es/->event
-         {:type :ontology/concept-created
-          :tags #{[:ontology ontology-id]
-                  [:concept concept-id]}
-          :body {:ontology-id ontology-id
-                 :concept-id concept-id
-                 :uri uri
-                 :label label
-                 :description description
-                 :scope scope-kw
-                 :broader (vec (or broader []))
-                 :indicators (vec (or indicators []))
-                 :provenance provenance
-                 :created-at now}})]
-       :command-result/data {:ontology-id ontology-id
-                             :concept-id concept-id
-                             :uri uri}})))
-
-(cp/defcommand :ontology update-concept
-  "Update the mutable descriptive fields of an existing concept."
-  {:authorized? logic/commands-tenant-scoped?}
-  [{{:keys [ontology-id concept-id changes] command-id :command/id} :command
-    :keys [event-store tenant-id] :as ctx}]
-  (let [concept (concept-by-id ctx ontology-id concept-id)
-        retried (some #(when (= command-id (:update-id %)) %)
-                      (into [] (es/read event-store
-                                       (cond-> {:types #{:ontology/concept-updated}}
-                                         tenant-id (assoc :tenant-id tenant-id)))))
-        changed (select-keys changes [:label :description :broader :indicators])]
+(defn cut-over!
+  "Replay the tenant's learning history into its learning ontology, once, before any
+   learning decision of the tenant is written, creating the ontology first when a history
+   exists and it does not. Returns `{:batches n}`, n being the replay
+   batches this call appended, or the anomaly that stopped it. A tenant with the cutover
+   marker, or with no learning decision recorded before the ontology's creation, is left as
+   it is and gains no event. Events about a target that a decision wrote after the
+   ontology's creation are not replayed, which would roll the target back. An interrupted
+   cutover leaves no marker and resumes on the next call, the replay being idempotent. The
+   marker is appended under a guard that no marker exists; a conflict means another process
+   finished first and counts as done."
+  [ctx]
+  (let [category :cognitect.anomalies/category
+        lctx (dissoc ctx :command)]
     (cond
-      retried
-      {:command-result/events []
-       :command-result/data {:ontology-id ontology-id
-                             :concept-id concept-id
-                             :uri (:uri concept)}}
-
-      (not (read-models/ontology-exists? ctx ontology-id))
-      (logic/anomaly :cognitect.anomalies/not-found (str "Ontology not found: " ontology-id))
-
-      (nil? concept)
-      (logic/anomaly :cognitect.anomalies/not-found (str "Concept not found: " concept-id))
-
-      (empty? changed)
-      (logic/anomaly :cognitect.anomalies/incorrect "At least one permitted field must change")
-
-      (or (and (contains? changed :label) (not (logic/nonblank? (:label changed))))
-          (and (contains? changed :description) (not (logic/nonblank? (:description changed)))))
-      (logic/anomaly :cognitect.anomalies/incorrect "Updated label and description must be nonblank")
-
-      (and (:broader changed)
-           (missing-broader-uri ctx ontology-id (:broader changed)))
-      (logic/anomaly :cognitect.anomalies/not-found "Every broader URI must exist in the same ontology")
-
-      (and (:broader changed)
-           (some #(broader-reaches? ctx ontology-id % (:uri concept))
-                 (:broader changed)))
-      (logic/anomaly :cognitect.anomalies/incorrect "The update would create a broader-concept cycle")
-
-      (= changed (select-keys concept (keys changed)))
-      (logic/anomaly :cognitect.anomalies/conflict "The requested update does not change the concept")
-
+      (first-event lctx {:types #{replayed-event}
+                         :tags #{[:learning-history learning/learning-ontology-id]}}) {:batches 0}
       :else
-      (let [now (logic/now-str)]
-        {:command-result/events
-         [(es/->event {:type :ontology/concept-updated
-                    :tags #{[:ontology ontology-id] [:concept concept-id]}
-                    :body {:update-id command-id
-                           :ontology-id ontology-id
-                           :concept-id concept-id
-                           :changes changed
-                           :updated-at now}})]
-         :command-result/data {:ontology-id ontology-id
-                               :concept-id concept-id
-                               :uri (:uri concept)}}))))
+      (let [first-decision (first-event lctx {:types history-events})
+            ensured (when first-decision (ensure-learning-ontology! lctx))]
+        (cond
+          (nil? first-decision) {:batches 0}
+          (category ensured) ensured
+          (not (history-exists? lctx first-decision)) {:batches 0}
+          :else (replay-history! lctx))))))
 
-(cp/defcommand :ontology create-relationship
-  "Create a relationship between two concepts."
-  {:authorized? logic/commands-tenant-scoped?}
-  [{{:keys [source-ontology-id target-ontology-id source-uri target-uri predicate metadata]
-     command-name :command/name command-id :command/id} :command
-    :keys [event-store tenant-id] :as ctx}]
-  (let [source (read-models/get-concept-by-uri ctx source-ontology-id source-uri)
-        target (read-models/get-concept-by-uri ctx target-ontology-id target-uri)
-        relationship-events (into []
-                                  (es/read event-store
-                                           (cond-> {:types #{:ontology/relationship-created}}
-                                             tenant-id (assoc :tenant-id tenant-id))))
-        retried (some #(when (= command-id (:relationship-id %)) %) relationship-events)
-        projected-duplicate? (contains? (get source
-                                             (case predicate
-                                               "skos:broader" :broader
-                                               "skos:narrower" :narrower
-                                               "skos:related" :related
-                                               "behavior:composes-into" :composes-into
-                                               :related)
-                                             #{})
-                                        target-uri)
-        duplicate? (some #(and (= source-ontology-id (:source-ontology-id %))
-                               (= target-ontology-id (:target-ontology-id %))
-                               (= source-uri (:source-uri %))
-                               (= target-uri (:target-uri %))
-                               (= predicate (:predicate %)))
-                         relationship-events)]
+(defn- record-converted-claims!
+  "Record the claims a whole body converts to, by `record-claim-deltas` under the target's
+   claim-set version. The command's identifier is a function of the target and its timestamp
+   of the body's dates, so every process derives the same claim identifiers."
+  [ctx granularity target-id deltas]
+  (run-command! ctx
+                {:command/name :living-description/record-claim-deltas
+                 :command/id (logic/stable-uuid-from (str "whole-body-conversion:" granularity ":" target-id))
+                 :command/timestamp (logic/conversion-timestamp deltas)
+                 :granularity granularity
+                 :target-identifier target-id
+                 :deltas deltas
+                 :evidence-event-count 0
+                 :claim-set-version (read-models/get-claim-set-version ctx granularity target-id)}))
+
+(defn convert-whole-body!
+  "Convert the whole body a target holds to claims, once. Returns nil when the target holds
+   no whole body to convert: it has no knowledge fields (a target that holds only graph
+   metadata is not legacy), or it already holds claims. Otherwise the result of the claim
+   decision. A tree-class seed the baseline corpus recorded and nobody has changed converts
+   as authored knowledge and is given the name R-Inject shows for it; any other body
+   converts as the legacy corpus. The body's graph keys are already in the target's
+   description, which the claim assembly carries forward, and the summary it was authored
+   with is set beside them as its `:authored-summary`, which stays its summary (and so
+   the text of the description index) until learned claims accrue."
+  [ctx granularity target-id]
+  (let [lctx (dissoc ctx :command :consolidation-request-id)
+        body (read-models/learning-current-description lctx granularity target-id)]
+    (when (and (logic/legacy-knowledge? body)
+               (not (read-models/learning-claim-backed? lctx granularity target-id)))
+      (let [seed (logic/seed-body target-id)
+            authored? (and (some? seed) (= seed body))
+            deltas (logic/legacy-body->claim-deltas body (if authored? :authored :legacy-corpus))
+            seed-name (when authored? (names/derive-seed-name (:summary body)))]
+        (when (seq deltas)
+          (run-command! lctx (cond-> {:command/name :living-description/set-target-metadata
+                                      :command/id (random-uuid)
+                                      :command/timestamp (time/now)
+                                      :granularity granularity :target-identifier target-id
+                                      :metadata {:authored-summary (:summary body)}}
+                               seed-name (assoc :name seed-name)))
+          (record-converted-claims! lctx granularity target-id deltas))))))
+
+(defn seed-target!
+  "Record one seed as authored claims: its graph keys, the name R-Inject shows for it and its
+   authored summary, by `set-target-metadata`, then its knowledge by `record-claim-deltas`. A
+   seed that already holds claims records nothing, and so does a seed that states no knowledge
+   once its metadata is recorded. A seed a tenant recorded as a whole body converts."
+  [ctx granularity {:keys [target-id body]}]
+  (let [lctx (dissoc ctx :command)
+        current (read-models/learning-current-description lctx granularity target-id)]
     (cond
-      retried
-      {:command-result/events []
-       :command-result/data {:relationship-id command-id
-                             :source-ontology-id (:source-ontology-id retried)
-                             :target-ontology-id (:target-ontology-id retried)
-                             :source-uri (:source-uri retried)
-                             :target-uri (:target-uri retried)
-                             :predicate (:predicate retried)}}
-
-      (and command-name (not (read-models/ontology-exists? ctx source-ontology-id)))
-      (logic/anomaly :cognitect.anomalies/not-found (str "Source ontology not found: " source-ontology-id))
-      (and command-name (not (read-models/ontology-exists? ctx target-ontology-id)))
-      (logic/anomaly :cognitect.anomalies/not-found (str "Target ontology not found: " target-ontology-id))
-      (nil? source) (logic/anomaly :cognitect.anomalies/not-found (str "Source concept not found: " source-uri))
-      (nil? target) (logic/anomaly :cognitect.anomalies/not-found (str "Target concept not found: " target-uri))
-      (not (logic/nonblank? predicate)) (logic/anomaly :cognitect.anomalies/incorrect "Relationship predicate must be nonblank")
-      (not (contains? logic/supported-relationship-predicates predicate))
-      (logic/anomaly :cognitect.anomalies/incorrect (str "Unsupported relationship predicate: " predicate))
-      (and (not= source-ontology-id target-ontology-id)
-           (not= "behavior:composes-into" predicate))
-      (logic/anomaly :cognitect.anomalies/incorrect "Cross-ontology relationships require an explicitly supported predicate")
-      (and (= source-ontology-id target-ontology-id) (= source-uri target-uri))
-      (logic/anomaly :cognitect.anomalies/incorrect "Self relationships are not supported")
-      (and (= source-ontology-id target-ontology-id)
-           (= predicate "skos:broader")
-           (broader-reaches? ctx source-ontology-id target-uri source-uri))
-      (logic/anomaly :cognitect.anomalies/incorrect "The relationship would create a broader-concept cycle")
-      (and (= source-ontology-id target-ontology-id)
-           (= predicate "skos:narrower")
-           (broader-reaches? ctx source-ontology-id source-uri target-uri))
-      (logic/anomaly :cognitect.anomalies/incorrect "The relationship would create a broader-concept cycle")
-      (or duplicate? projected-duplicate?)
-      (logic/anomaly :cognitect.anomalies/conflict "Relationship already exists")
+      (read-models/learning-claim-backed? lctx granularity target-id) nil
+      (logic/legacy-knowledge? current) (convert-whole-body! lctx granularity target-id)
       :else
-      (let [relationship-id (or command-id (logic/generate-uuid))
-            now (logic/now-str)]
-        {:command-result/events
-         [(es/->event
-           {:type :ontology/relationship-created
-            :tags (cond-> #{[:relationship relationship-id]
-                            [:ontology source-ontology-id]}
-                    (not= source-ontology-id target-ontology-id)
-                    (conj [:ontology target-ontology-id]))
-            :body (cond-> {:relationship-id relationship-id
-                           :source-ontology-id source-ontology-id
-                           :target-ontology-id target-ontology-id
-                           :source-uri source-uri
-                           :target-uri target-uri
-                           :predicate predicate
-                           :created-at now}
-                    metadata (assoc :metadata metadata))})]
-         :command-result/data {:relationship-id relationship-id
-                               :source-ontology-id source-ontology-id
-                               :target-ontology-id target-ontology-id
-                               :source-uri source-uri
-                               :target-uri target-uri
-                               :predicate predicate}}))))
+      (let [metadata (assoc (select-keys body schemas/target-metadata-keys) :authored-summary (:summary body))
+            seed-name (names/derive-seed-name (:summary body))
+            deltas (logic/legacy-body->claim-deltas body :authored)]
+        (when-not (and (empty? deltas) (= metadata (select-keys current (keys metadata))))
+          (let [set-metadata (run-command! lctx (cond-> {:command/name :living-description/set-target-metadata
+                                                         :command/id (random-uuid)
+                                                         :command/timestamp (time/now)
+                                                         :granularity granularity :target-identifier target-id
+                                                         :metadata metadata}
+                                                  seed-name (assoc :name seed-name)))]
+            (if (or (:cognitect.anomalies/category set-metadata) (empty? deltas))
+              set-metadata
+              (record-converted-claims! lctx granularity target-id deltas))))))))
 
-(cp/defcommand :ontology mint-domain-child
-  "RS-3 + CV-A item 5: birth a domain child under a tree-class parent
-   through ONE command — the child's tree-class concept (labelled with the
-   judged domain label) and its skos:broader edge to the parent, plus the
-   audit-trail :ontology/domain-child-minted event. Dispatched by the wedge
-   BEFORE the CV-1 signature claim and BEFORE :ontology/assign-task-class,
-   so the concept and edge exist before anything references the child.
+(defn record-seed!
+  "Record a seed a host authors, `{:target-id ... :body <description-body>}`, at `granularity`,
+   as `seed-target!` records a baseline seed. A body that is not a description body is
+   refused as `incorrect` and records nothing."
+  [ctx granularity seed]
+  (or (logic/seed-refusal granularity seed)
+      (seed-target! ctx granularity seed)))
 
-   CV-A: an OPTIONAL `:birth-description` string — sent only for a genuine
-   tenant-wide family birth, never the legacy per-parent sibling mint —
-   becomes the child concept's `:description` (in place of the generic
-   placeholder) AND is embedded synchronously into the SAME event batch as
-   an `:ontology/concept-embedded` event
-   (`DomainFamilyDescribesItselfFromBirth`: \"its concept is embedded at
-   birth\"). Embedding here, rather than as a second dispatched command,
-   is deliberate: a checkpointed campaign prepares every staged effect from
-   ONE pre-commit snapshot, so a separate embed command could never read
-   back a concept THIS SAME commit is creating (empirically confirmed — a
-   staged `:ontology/embed-concept` effect threw \"Concept not found\")."
+(def ^:private converted-event :living-description/whole-bodies-converted)
+
+(defn- convert-whole-body-resuming!
+  "`convert-whole-body!` for a conversion that may meet another process's conversion of the
+   same target. When the conversion stops on a CAS conflict, because the other process
+   recorded the target's claims first, the target is read again: if it now holds claims the
+   conversion is done, otherwise it is converted again from fresh state (a conversion being
+   idempotent), up to `logic/claim-delta-retry-attempts` passes. Any other anomaly returns at
+   once, and a conflict on the last pass is returned."
+  [ctx granularity target-id]
+  (let [category :cognitect.anomalies/category]
+    (loop [attempt 1]
+      (let [result (convert-whole-body! ctx granularity target-id)]
+        (cond
+          (not= :cognitect.anomalies/conflict (category result)) result
+          (read-models/learning-claim-backed? (dissoc ctx :command) granularity target-id) nil
+          (< attempt logic/claim-delta-retry-attempts) (recur (inc attempt))
+          :else result)))))
+
+(defn convert-whole-bodies!
+  "Convert every whole body of the tenant's targets of `granularity` to claims, once per
+   tenant, after the history replay. Returns `{:converted n}`, or the anomaly that stopped
+   it. A tenant whose learning ontology does not exist yet, or that carries the conversion
+   marker, is left as it is. The marker is appended under a guard that no marker exists, so
+   a conversion that is interrupted records none and resumes on the next call, each target's
+   conversion being idempotent; a conflict on the marker means another process finished
+   first and counts as done."
+  ([ctx] (convert-whole-bodies! ctx :tree-class))
+  ([ctx granularity]
+  (let [category :cognitect.anomalies/category
+        lctx (dissoc ctx :command)
+        tag (logic/conversion-marker-tag granularity)]
+    (cond
+      (not= :present (read-models/learning-ontology-state lctx)) {:converted 0}
+      (first-event lctx {:types #{converted-event} :tags #{tag}}) {:converted 0}
+      :else
+      (let [concepts (lib/get-concepts lctx {:ontology-id learning/learning-ontology-id
+                                             :class (get learning/learning-target-classes granularity)})]
+        (if (category concepts)
+          concepts
+          (let [targets (into [] (comp (filter #(let [attributes (:attributes %)]
+                                                   (and (not (:claim-backed? attributes))
+                                                        (logic/legacy-knowledge? (:living-description attributes)))))
+                                       (map #(logic/learning-target-ref (:uri %))))
+                              concepts)
+                results (mapv (fn [[g id]] (convert-whole-body-resuming! lctx g id)) targets)
+                failure (some #(when (category %) %) results)]
+            (if failure
+              failure
+              (let [result (es/append (:event-store lctx)
+                                      {:tenant-id (:tenant-id lctx)
+                                       :events [(es/->event {:type converted-event
+                                                             :tags #{tag}
+                                                             :body {:granularity granularity
+                                                                    :converted (count targets)
+                                                                    :converted-at (logic/now-str)}})]
+                                       :cas {:types #{converted-event}
+                                             :tags #{tag}
+                                             :predicate-fn logic/no-events?}})]
+                (if (or (nil? (category result)) (= :cognitect.anomalies/conflict (category result)))
+                  {:converted (count targets)}
+                  result))))))))))
+
+(def converted-granularities
+  "The granularities whose whole bodies convert to claims, each once per tenant with a marker
+   of its own."
+  [:tree-class :node-type :node-instance :tree-fingerprint :workflow])
+
+(defn cut-over-and-convert!
+  "Bring the tenant's learning history up to date before a read of it: replay it into the
+   learning ontology (`cut-over!`), then convert the whole bodies of its tree classes, node
+   types, node instances, tree fingerprints (behaviors included) and workflows' tree
+   summaries to claims, each granularity once (`convert-whole-bodies!`). Returns the replay's `{:batches n}`, or the
+   anomaly that stopped either step."
+  [ctx]
+  (let [category :cognitect.anomalies/category
+        cut (cut-over! ctx)]
+    (if (category cut)
+      cut
+      (if-let [failed (some #(let [converted (convert-whole-bodies! ctx %)]
+                               (when (category converted) converted))
+                            converted-granularities)]
+        failed
+        cut))))
+
+;; --- Seeds ---
+
+(defn- emit-behavioral-child!
+  "E3 (ADR 0014): record one DURABLE coding subbehavior through the
+   :classification/mint-behavioral-subtree command, which records it as authored claims, its
+   graph metadata and its name in one append. The command owns identity: it derives the STABLE
+   id (`logic/minted-behavior-id`), so callers pass :name + :parent-behavior + :body, NOT a
+   :target-id. Seeding it again lands at the same concept and records nothing, whether the
+   behavior holds claims or a whole body its cutover converts. :provenance is :human-authored:
+   these are curated bootstrap seeds, not runtime volitional mints."
+  [ctx {:keys [name parent-behavior body]}]
+  (let [result (cp/process-command
+                 (assoc ctx :command {:command/name :classification/mint-behavioral-subtree
+                                      :command/id (random-uuid)
+                                      :command/timestamp (time/now)
+                                      :name name
+                                      :parent-behavior parent-behavior
+                                      :body body
+                                      :provenance :human-authored}))]
+    (when (or (:cognitect.anomalies/category result) (seq (:command-result/events result)))
+      result)))
+
+(defn seed-baseline-corpus!
+  "Record every baseline seed shipped with the ontology component into the caller's event
+   store. Returns a vec of the results of the decisions it recorded.
+
+   Every seed but a child behavior is recorded as authored claims (`seed-target!`): its graph
+   keys and the name R-Inject shows for it, then its knowledge. A seed that already holds
+   claims records nothing, and a seed a tenant recorded as a whole body converts. A child
+   behavior is recorded as authored claims by its mint.
+     :node-type        — 10 entries from node-types.edn
+     :tree-fingerprint — 23 structural seeds + 12 behavioral seeds
+                         (behavioral bodies carry :scope :behavioral-subtree,
+                         which makes the target a behavior)
+     :tree-class       — the same 23 structural seeds, so the prepend assembler's
+                         read path (which keys by tree-class) finds them from
+                         bootstrap onward.
+
+   E3 (ADR 0014): the durable coding SUBBEHAVIORS (children) from
+   behavioral-subtree-children.edn are then minted via the
+   :classification/mint-behavioral-subtree command (stable derived id +
+   :parent-behavior -> skos:broader), AFTER the abstract behavioral
+   parents so the parent concepts exist when the broader edge is drawn. A mint records a
+   child as authored claims with its graph metadata and name, and a child that exists, whether
+   it holds claims or a whole body its cutover converts, is not minted again."
+  [ctx]
+  (let [node-types (logic/read-seeds "seeds/node-types.edn")
+        tree-classes (logic/read-seeds "seeds/tree-classes.edn")
+        behaviorals (logic/read-seeds "seeds/behavioral-subtrees.edn")
+        behavioral-children (logic/read-seeds "seeds/behavioral-subtree-children.edn")]
+    (vec
+      (concat
+        (keep #(seed-target! ctx :node-type %) node-types)
+        (keep #(seed-target! ctx :tree-fingerprint %) tree-classes)
+        (keep #(seed-target! ctx :tree-class %) tree-classes)
+        (keep #(seed-target! ctx :tree-fingerprint %) behaviorals)
+        (keep #(emit-behavioral-child! ctx %) behavioral-children)))))
+
+(defn learning-ontology!
+  "Return `{:ontology-id uuid}` of the tenant's learning ontology, creating it with its
+   whole schema in one append the first time and then cutting the tenant over, so the
+   history an earlier ORC recorded is replayed before any learning decision reads or writes
+   the ontology. When it exists and the tenant is cut over nothing is written. Any failure
+   of the creation or the cutover is returned as the anomaly."
+  [ctx]
+  (let [ensured (ensure-learning-ontology! ctx)]
+    (if (:cognitect.anomalies/category ensured)
+      ensured
+      (let [cut (cut-over! ctx)]
+        (if (:cognitect.anomalies/category cut) cut ensured)))))
+
+(defn- tagged-events
+  "The learning events recorded under the tags of one target, before any filter on which
+   target they are about."
+  [{:keys [event-store tenant-id]} [granularity target-id]]
+  (let [types (set/union logic/description-events logic/claim-events logic/metadata-events logic/lifecycle-events)]
+    (for [tag (logic/learning-target-tags granularity target-id)
+          event (into [] (es/read event-store {:types types :tags #{tag} :tenant-id tenant-id}))]
+      event)))
+
+(defn- misnamed-target
+  "The first of `targets` that is named otherwise than its learning history names it, or
+   nil. Two spellings of an identifier, a UUID and its text, give one URI and the same tags,
+   but the fold keys a target by the identifier as recorded. A target is misnamed when the
+   events under its tags are not empty and none of them is about it exactly. A target with
+   no events under its tags cannot be checked and is accepted."
+  [ctx targets]
+  (first (filter (fn [target]
+                   (let [events (tagged-events ctx target)]
+                     (and (seq events)
+                          (not-any? #(some #{target} (logic/touched-targets %)) events))))
+                 targets)))
+
+(defn- target-events
+  "The learning events already recorded about `targets`, in order, each read through the
+   tags its own target's events carry and never by scanning the tenant."
+  [ctx targets]
+  (let [wanted (set targets)]
+    (->> (mapcat #(tagged-events ctx %) wanted)
+         (filter #(some wanted (logic/touched-targets %)))
+         (into {} (map (juxt :event/id identity)))
+         vals
+         (sort-by :event/id)
+         vec)))
+
+(defn learning-writes
+  "The learning-ontology writes of a batch of events, prepared once: for every learning
+   decision among `events` (a wholesale description body, a batch of claim deltas, the
+   minting of a domain family or a behavior), in order, the targets with their kind, their
+   claims and the links the decisions state, as one prepared batch. Returns
+   `{:command-result/events [...] :command-result/cas guard}`; the events and the guard are
+   empty and nil when nothing in the batch changes the learning ontology. The decisions are
+   applied one after another, each from the fold and the ledger the learning ledger read model
+   holds with the decisions before it applied, so a batch counts changes as a replay does;
+   nothing is read back from the stored claims. An anomaly from the library is returned as it
+   is. A caller that commits several decisions in one append prepares them here together, so a
+   target they all touch is created once."
+  [ctx events]
+  (let [category :cognitect.anomalies/category
+        decisions (filterv logic/learning-decision-event? events)
+        nothing {:command-result/events []}]
+    (if (empty? decisions)
+      nothing
+      (let [lctx (dissoc ctx :command)
+            ensured (learning-ontology! lctx)]
+        (if (category ensured)
+          ensured
+          (let [steps (logic/learning-fold (rmp/project lctx :living-description/learning-ledger) decisions)
+                {:keys [operations]}
+                (reduce (fn [{:keys [carried operations]} {:keys [event values before ledger]}]
+                          (let [step (logic/learning-operations
+                                      {:target-state #(read-models/read-target-state lctx %1 %2)
+                                       :target-links #(read-models/read-target-links lctx %1 %2)}
+                                      {:values values
+                                       :before before
+                                       :ledger ledger
+                                       :carried carried
+                                       :mints (filterv #(contains? logic/learning-fact-events (:event/type %)) [event])
+                                       :skip-writes #{}})]
+                            {:carried (:carried step)
+                             :operations (into operations (:operations step))}))
+                        {:carried nil :operations []}
+                        steps)]
+            (if (empty? operations)
+              nothing
+              (let [prepared (grain/prepare lctx (with-workflow-class lctx operations))]
+                (if (category prepared)
+                  prepared
+                  (select-keys prepared [:command-result/events :command-result/cas]))))))))))
+
+(defn- learning-decision
+  "Add the learning-ontology writes of a command's decision to its result, so ORC's
+   decision event, the changes to the learning ontology and the re-derived Living
+   Description commit in one append under one guard. The command's own guard, when it has
+   one, is merged with the prepared guard. A result with no decision event, a refused
+   decision, and a decision that changes nothing in the learning ontology pass through
+   unchanged. An anomaly from the library is returned as the result. A command that runs
+   inside a classification commit (`:defer-learning-writes`) leaves its writes to the
+   commit, which prepares those of all its decisions at once."
+  [ctx result]
+  (if (or (:defer-learning-writes ctx) (:ontology/refused result))
+    result
+    (let [category :cognitect.anomalies/category
+          prepared (learning-writes ctx (:command-result/events result))]
+      (cond
+        (category prepared) prepared
+        (empty? (:command-result/events prepared)) result
+        :else (-> result
+                  (update :command-result/events into (:command-result/events prepared))
+                  (assoc :command-result/cas
+                         (if-let [own (:command-result/cas result)]
+                           (merge-anchored-guards ctx own (:command-result/cas prepared))
+                           (:command-result/cas prepared))))))))
+
+(defn- all-guards
+  "`guards` as one guard: the guard itself when there is one, those that are given merged, each
+   bounded to the events after the tenant's head as it is now, when there are several."
+  [ctx & guards]
+  (let [given (remove nil? guards)]
+    (if (next given) (apply merge-anchored-guards ctx given) (first given))))
+
+(cp/defcommand :classification mint-domain-child
+  "Mint one domain family: its decision event, and the family's target, kind, label, birth
+   description and parent link in the learning ontology, born together. The learning
+   ontology's own writes are the de-duplication fence: when they would change nothing, because
+   the family already exists as a domain family under its parent, the mint emits nothing,
+   whatever label and birth description it carries: the family keeps those it was born with. Outside a classification commit the writes and their guard ride on the result;
+   inside one (`:defer-learning-writes`) only the decision is emitted and the commit prepares
+   the writes under its own guard. No managed graph is written."
   [{{:keys [parent-tree-id child-tree-id domain-label birth-description
-            source-sheet-id source-tick-id source-node-id]} :command
-    :as ctx}]
-  (let [parent-uri (logic/commands-tree-class-uri parent-tree-id)
-        child-uri (logic/commands-tree-class-uri child-tree-id)
-        now (logic/now-str)
-        parent-concept (read-models/get-concept-by-uri ctx logic/commands-tree-class-ontology-id parent-uri)
-        child-concept (read-models/get-concept-by-uri ctx logic/commands-tree-class-ontology-id child-uri)
-        already-linked? (contains? (:broader child-concept) parent-uri)
-        child-concept-id (random-uuid)
-        parent-concept-event
-        (when-not parent-concept
-          (es/->event
-           {:type :ontology/concept-created
-            :tags #{[:ontology logic/commands-tree-class-ontology-id] [:concept (random-uuid)]}
-            :body {:ontology-id logic/commands-tree-class-ontology-id
-                   :concept-id (random-uuid)
-                   :uri parent-uri
-                   :label (str parent-tree-id)
-                   :description (str "Tree-class concept for " parent-tree-id)
-                   :scope :tree-class
-                   :broader []
-                   :indicators []
-                   :provenance {:kind :system-static}
-                   :created-at now}}))
-        child-is-new? (not child-concept)
-        child-concept-event
-        (when child-is-new?
-          (es/->event
-           {:type :ontology/concept-created
-            :tags #{[:ontology logic/commands-tree-class-ontology-id] [:concept child-concept-id]}
-            :body {:ontology-id logic/commands-tree-class-ontology-id
-                   :concept-id child-concept-id
-                   :uri child-uri
-                   :label domain-label
-                   :description (or birth-description
-                                    (str "Domain child of " parent-tree-id))
-                   :scope :tree-class
-                   :broader [parent-uri]
-                   :indicators []
-                   :provenance {:kind :agent-authored}
-                   :created-at now}}))
-        relationship-event
-        (when-not already-linked?
-          (es/->event
-           {:type :ontology/relationship-created
-            :tags #{[:relationship (random-uuid)] [:ontology logic/commands-tree-class-ontology-id]}
-            :body {:relationship-id (random-uuid)
-                   :source-ontology-id logic/commands-tree-class-ontology-id
-                   :target-ontology-id logic/commands-tree-class-ontology-id
-                   :source-uri child-uri
-                   :target-uri parent-uri
-                   :predicate "skos:broader"
-                   :created-at now}}))
-        embed-event
-        (when (and child-is-new? (seq birth-description))
-          (let [embedding-vec (logic/embedding-embed-text birth-description)]
-            (when-not embedding-vec
-              (throw (ex-info "Failed to generate the domain family's birth embedding"
-                              {:child-tree-id child-tree-id :uri child-uri
-                               :requirement :birth-embedding})))
-            (do
-              (es/->event
-               {:type :ontology/concept-embedded
-                :tags #{[:concept child-concept-id]}
-                :body {:concept-id child-concept-id
-                       :uri child-uri
-                       :ontology-id logic/commands-tree-class-ontology-id
-                       :scope :tree-class
-                       :text-embedded birth-description
-                       :field-source "birth-description"
-                       :embedding embedding-vec
-                       :model-id logic/default-model-id
-                       :embedded-at now}}))))
-        already-minted? (and (some? child-concept) already-linked?)]
-    (if already-minted?
-      {:command-result/events []}
-      {:command-result/events
-       (into [] (remove nil?)
-             [parent-concept-event
-              child-concept-event
-              relationship-event
-              embed-event
-              (es/->event
-               {:type :ontology/domain-child-minted
-                :tags #{[:tree-class-child child-tree-id]
-                        [:description-target child-tree-id]}
-                :body (cond-> {:parent-tree-id parent-tree-id
-                               :child-tree-id child-tree-id
-                               :domain-label domain-label
-                               :minted-at now}
-                        source-sheet-id (assoc :source-sheet-id source-sheet-id)
-                        source-tick-id (assoc :source-tick-id source-tick-id)
-                        source-node-id (assoc :source-node-id source-node-id))})])
-       :command-result/data {:parent-tree-id parent-tree-id
-                             :child-tree-id child-tree-id
-                             :domain-label domain-label}})))
+            source-sheet-id source-tick-id source-node-id]} :command :as ctx}]
+  (let [now (logic/now-str)
+        decision (es/->event
+                  {:type :classification/domain-child-minted
+                   :tags #{[:tree-class-child child-tree-id] [:description-target child-tree-id]}
+                   :body (cond-> {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
+                                  :domain-label domain-label :minted-at now}
+                           (seq birth-description) (assoc :birth-description birth-description)
+                           source-sheet-id (assoc :source-sheet-id source-sheet-id)
+                           source-tick-id (assoc :source-tick-id source-tick-id)
+                           source-node-id (assoc :source-node-id source-node-id))})
+        writes (learning-writes ctx [decision])]
+    (cond
+      (:cognitect.anomalies/category writes) writes
+      (empty? (:command-result/events writes)) {:command-result/events []}
+      :else (learning-decision
+             ctx
+             {:command-result/events [decision]
+              :command-result/data {:parent-tree-id parent-tree-id :child-tree-id child-tree-id
+                                    :domain-label domain-label}}))))
 
-(cp/defcommand :ontology propose-failure-subtype
-  "Propose a new failure subtype discovered from analysis."
-  [{{:keys [parent-uri proposed-uri label description evidence-count]} :command
-    :keys [event-store]}]
-  (let [discovery-id (logic/generate-uuid)
-        now (logic/now-str)]
-    {:command-result/events
-     [(es/->event
-       {:type :ontology/failure-subtype-discovered
-        :tags #{[:discovery discovery-id]}
-        :body {:discovery-id discovery-id
-               :parent-uri parent-uri
-               :proposed-uri proposed-uri
-               :label label
-               :description description
-               :evidence-count evidence-count
-               :discovered-at now
-               :status :proposed}})]}))
-
-(cp/defcommand :ontology configure-embedding-model
-  "Configure an embedding model for a specific ontology scope.
-
-   This allows different scopes (failure, success, problem) to use
-   different embedding models optimized for their content."
-  [{{:keys [scope model-id dimensions]} :command
-    :keys [event-store]}]
-  (let [ontology-id (logic/generate-uuid)
-        now (logic/now-str)
-        scope-kw (if (keyword? scope) scope (keyword scope))
-        dims (or dimensions logic/default-dimensions)]
-    {:command-result/events
-     [(es/->event
-       {:type :ontology/embedding-model-configured
-        :tags #{[:ontology ontology-id]}
-        :body {:ontology-id ontology-id
-               :scope scope-kw
-               :model-id model-id
-               :dimensions dims
-               :configured-at now}})]}))
-
-(cp/defcommand :ontology embed-concept
-  "Generate and store embedding for a concept.
-
-   Args:
-   - uri: The concept URI to embed
-   - fields: Optional set of fields to include (:label :description :indicators :triggers)"
-  [{{:keys [uri fields]} :command
-    :keys [event-store] :as ctx}]
-  (let [
-        concept (or (logic/static-ontology-get-concept-by-uri uri)
-                    (read-models/get-concept-by-uri ctx uri))
-        _ (when-not concept
-            (throw (ex-info "Concept not found" {:uri uri
-                                                 :cognitect.anomalies/category :cognitect.anomalies/not-found})))
-
-        fields-set (or (when fields (set fields)) #{:label :description})
-        text (logic/embedding-concept->embedding-text concept fields-set)
-
-        embedding-vec (logic/embedding-embed-text text)
-        _ (when-not embedding-vec
-            (throw (ex-info "Failed to generate embedding" {:uri uri
-                                                            :cognitect.anomalies/category :cognitect.anomalies/fault})))
-
-        concept-id (or (:id concept) (logic/generate-uuid))
-        now (logic/now-str)]
-    {:command-result/data {:uri uri
-                            :dimensions (count embedding-vec)
-                            :text-embedded text}
-     :command-result/events
-     [(es/->event
-       {:type :ontology/concept-embedded
-        :tags #{[:concept concept-id]}
-        :body {:concept-id concept-id
-               :uri uri
-               :ontology-id (:ontology-id concept)
-               :scope (:scope concept)
-               :text-embedded text
-               :field-source (name (first fields-set))
-               :embedding embedding-vec
-               :model-id logic/default-model-id
-               :embedded-at now}})]}))
-
-(cp/defcommand :ontology embed-concepts-batch
-  "Embed multiple concepts in batch.
-
-   Args:
-   - scope: Optional scope to filter concepts (:failure :success :problem)
-   - uris: Optional specific URIs to embed (otherwise all in scope)
-   - fields: Optional set of fields to include"
-  [{{:keys [scope uris fields]} :command
-    :keys [event-store] :as ctx}]
-  (let [
-        concepts (cond
-                   (seq uris)
-                   (keep #(or (logic/static-ontology-get-concept-by-uri %)
-                              (read-models/get-concept-by-uri ctx %))
-                         uris)
-
-                   scope
-                   (logic/get-concepts-by-scope scope)
-
-                   :else
-                   (logic/get-all-static-concepts))
-
-        fields-set (or (when fields (set fields)) #{:label :description})
-        now (logic/now-str)
-
-        events (reduce
-                 (fn [acc concept]
-                   (let [text (logic/embedding-concept->embedding-text concept fields-set)
-                         embedding-vec (logic/embedding-embed-text text)
-                         concept-id (or (:id concept) (logic/generate-uuid))]
-                     (if embedding-vec
-                       (conj acc
-                             (es/->event
-                              {:type :ontology/concept-embedded
-                               :tags #{[:concept concept-id]}
-                               :body {:concept-id concept-id
-                                      :uri (:uri concept)
-                                      :ontology-id (:ontology-id concept)
-                                      :scope (:scope concept)
-                                      :text-embedded text
-                                      :field-source (name (first fields-set))
-                                      :embedding embedding-vec
-                                      :model-id logic/default-model-id
-                                      :embedded-at now}}))
-                       acc)))
-                 []
-                 concepts)]
-
-    {:command-result/data {:embedded-count (count events)
-                            :total-concepts (count concepts)}
-     :command-result/events events}))
-
-(cp/defcommand :ontology embed-tree-profile
-  "Generate and store embedding for a tree profile summary."
-  [{{:keys [tree-id]} :command
-    :keys [event-store] :as ctx}]
-  (let [profile (read-models/get-tree-profile ctx tree-id)
-        _ (when-not profile
-            (throw (ex-info "Tree profile not found" {:tree-id tree-id
-                                                      :cognitect.anomalies/category :cognitect.anomalies/not-found})))
-
-        text (logic/tree-profile->embedding-text profile)
-        embedding-vec (logic/embedding-embed-text text)
-        _ (when-not embedding-vec
-            (throw (ex-info "Failed to generate embedding" {:tree-id tree-id
-                                                            :cognitect.anomalies/category :cognitect.anomalies/fault})))
-        now (logic/now-str)]
-
-    {:command-result/data {:tree-id tree-id
-                            :dimensions (count embedding-vec)
-                            :text-embedded text}
-     :command-result/events
-     [(es/->event
-       {:type :ontology/tree-profile-embedded
-        :tags #{[:tree tree-id]}
-        :body {:tree-id tree-id
-               :text-embedded text
-               :embedding embedding-vec
-               :model-id logic/default-model-id
-               :embedded-at now}})]}))
-
-(cp/defcommand :ontology embed-evaluation-feedback
-  "Generate and store embedding for evaluation feedback.
-
-   Useful for finding similar evaluation feedback across traces."
-  [{{:keys [trace-id dimension feedback failure-uri]} :command
-    :keys [event-store]}]
-  (let [text (logic/evaluation-feedback->embedding-text feedback dimension)
-        embedding-vec (logic/embedding-embed-text text)
-        _ (when-not embedding-vec
-            (throw (ex-info "Failed to generate embedding" {:trace-id trace-id
-                                                            :cognitect.anomalies/category :cognitect.anomalies/fault})))
-        now (logic/now-str)]
-
-    {:command-result/data {:trace-id trace-id
-                            :dimension dimension
-                            :dimensions (count embedding-vec)}
-     :command-result/events
-     [(es/->event
-       {:type :ontology/evaluation-embedded
-        :tags #{[:trace trace-id]}
-        :body {:trace-id trace-id
-               :dimension dimension
-               :feedback feedback
-               :embedding embedding-vec
-               :failure-uri failure-uri
-               :model-id logic/default-model-id
-               :embedded-at now}})]}))
-
-(cp/defcommand :ontology extract-learned-rules
-  "Extract condition-action rules from successful episodes.
-
-   Domain-agnostic: Works with any domain by accepting domain-type and domain-description.
-
-   Analyzes tree-strength-recorded events with rich context to extract
-   reusable condition-action rules that can be injected into future LLM prompts.
-
-   Args:
-   - tree-id: UUID of the tree to analyze
-   - problem-type: Problem type URI being solved
-   - min-episodes: Minimum episodes required (default 5)
-   - domain-type: Domain identifier, e.g. 'drone-control', 'legal-review'
-   - domain-description: Human-readable context for LLM"
-  [{{:keys [tree-id problem-type min-episodes domain-type domain-description]} :command
-    :keys [event-store] :as ctx}]
-  (let [result (queries/extract-rules ctx tree-id
-                 {:domain-type (or domain-type "unknown")
-                  :domain-description (or domain-description "General task execution")
-                  :min-episodes (or min-episodes 5)})]
-
-    (if (:skipped result)
-      {:command-result/data result}
-
-      (let [now (logic/now-str)
-            events (mapv (fn [rule]
-                           (es/->event
-                             {:type :ontology/learned-rule-extracted
-                              :tags #{[:tree tree-id]}
-                              :body {:rule-id (logic/generate-uuid)
-                                     :tree-id tree-id
-                                     :rule {:condition (or (:conditions rule) {})
-                                            :action (or (:action rule) {})
-                                            :confidence (or (:confidence rule) 0.8)
-                                            :success-rate (or (:success-rate rule) 0.9)
-                                            :evidence-episodes []}
-                                     :problem-type problem-type
-                                     :domain-type (:domain-type result)
-                                     :extracted-at now}}))
-                         (:rules result))]
-
-        {:command-result/data {:extracted (count events)
-                                :analyzed-episodes (:analyzed-episodes result)
-                                :domain-type (:domain-type result)
-                                :tree-id tree-id}
-         :command-result/events events}))))
-
-(cp/defcommand :ontology record-node-type-description
-  "Record (or update) the description for a node-type — a cross-sheet
-   aggregation across every node of this :type. Emits the
-   :ontology/node-type-description-updated event."
-  [{{:keys [target-id body model-provenance request-id]} :command}]
-  {:command-result/events
-   [(es/->event
-     {:type :ontology/node-type-description-updated
-      :tags #{[:description-target (logic/stable-uuid-from (str "node-type:" target-id))]}
-      :body (cond-> {:target-type :node-type
-                     :target-id target-id
-                     :body body
-                     :recorded-at (logic/now-str)
-                     :model-provenance model-provenance}
-              (some? request-id) (assoc :request-id request-id))})]})
-
-(cp/defcommand :ontology record-node-instance-description
-  "Record (or update) the description for a specific node instance —
-   keyed by [sheet-id node-id]. Emits the
-   :ontology/node-instance-description-updated event."
-  [{{:keys [target-id body model-provenance request-id]} :command}]
-  (let [[sheet-id node-id] target-id]
-    {:command-result/events
-     [(es/->event
-       {:type :ontology/node-instance-description-updated
-        :tags #{[:sheet sheet-id]
-                [:node node-id]
-                [:description-target (logic/stable-uuid-from
-                                       (str "node-instance:" sheet-id ":" node-id))]}
-        :body (cond-> {:target-type :node-instance
-                       :target-id target-id
-                       :body body
-                       :recorded-at (logic/now-str)
-                       :model-provenance model-provenance}
-                (some? request-id) (assoc :request-id request-id))})]}))
-
-(cp/defcommand :ontology record-tree-description
-  "Record (or update) the description for a tree-fingerprint —
-   identifying all trees with the same canonical structure. Emits the
-   :ontology/tree-description-updated event."
-  [{{:keys [target-id body model-provenance request-id]} :command}]
-  {:command-result/events
-   [(es/->event
-     {:type :ontology/tree-description-updated
-      :tags #{[:description-target (logic/stable-uuid-from
-                                     (str "tree-fingerprint:" target-id))]}
-      :body (cond-> {:target-type :tree-fingerprint
-                     :target-id target-id
-                     :body body
-                     :recorded-at (logic/now-str)
-                     :model-provenance model-provenance}
-              (some? request-id) (assoc :request-id request-id))})]})
-
-(cp/defcommand :ontology record-tree-class-description
-  "C-Loop-1: record (or update) the description for a tree-class —
-   the substrate R-Inject's classifier reads via get-description.
-   Distinct from :tree-fingerprint, which keys on canonical-S-expr
-   SHAs of observed trees; :tree-class keys on the stable seed UUID
-   (or fresh-mint root UUID) the classifier assigns. Emits the same
-   :ontology/tree-description-updated event with :target-type :tree-class."
-  [{{:keys [target-id body model-provenance request-id]} :command}]
-  {:command-result/events
-   [(es/->event
-     {:type :ontology/tree-description-updated
-      :tags #{[:description-target (logic/stable-uuid-from
-                                     (str "tree-class:" target-id))]}
-      :body (cond-> {:target-type :tree-class
-                     :target-id target-id
-                     :body body
-                     :recorded-at (logic/now-str)
-                     :model-provenance model-provenance}
-              (some? request-id) (assoc :request-id request-id))})]})
-
-(cp/defcommand :ontology record-workflow-description
-  "LD-3: record (or update) the TREE SUMMARY of a tracked workflow — keyed by
-   the workflow's sheet id. Emits :ontology/tree-description-updated with
-   :target-type :workflow, like a tree class's description, so the descriptions
-   read model, the re-index state and the consolidation ledger fold it as they do
-   every description."
-  [{{:keys [target-id body model-provenance request-id]} :command}]
-  {:command-result/events
-   [(es/->event
-     {:type :ontology/tree-description-updated
-      :tags #{[:sheet target-id]
-              [:description-target (logic/stable-uuid-from
-                                     (str "workflow:" target-id))]}
-      :body (cond-> {:target-type :workflow
-                     :target-id target-id
-                     :body body
-                     :recorded-at (logic/now-str)
-                     :model-provenance model-provenance}
-              (some? request-id) (assoc :request-id request-id))})]})
-
-(cp/defcommand :ontology record-claim-deltas
+(cp/defcommand :living-description record-claim-deltas
   "CC-1: record a consolidation's proposed claim deltas against a target's
-   claim set. Emits :ontology/claim-deltas-recorded.
+   claim set. Emits :living-description/claim-deltas-recorded.
 
    Appends under CAS on the claim-set version. The version IS the count of
-   claim-delta events already recorded for this target, so the predicate
-   compares the caller's `:claim-set-version` against that count inside the
-   store's own transaction: a consolidation computed against a stale
-   version writes nothing, rather than racing a concurrent consolidation
-   and last-write-winning.
+   claim-set events (claim deltas, merges, deletions) recorded for this
+   target, which the descriptions read model holds; the handler compares the
+   caller's `:claim-set-version` against it. The tenant's latest event is
+   read FIRST, so the version is at least as new as that position, and the
+   append's guard is \"no claim-set event for this target after it\". A
+   consolidation computed against a stale version writes nothing, and one
+   that goes stale between the read and the append loses at the store, rather
+   than racing a concurrent consolidation and last-write-winning. Both cost
+   what one decision costs, however much history the target has.
+
+   The guard is sound because of two facts. First, event ids follow commit
+   order within a tenant: the store assigns them inside the append's own
+   serialisation, after the tenant's last committed id, so an event committed
+   after the head read here has a greater id and the guard's `:after` sees it,
+   and none is ever assigned an id at or below the head after it was read.
+   Second, the version read is fresh at call time: `get-claim-set-version`
+   asks the projection with an L1 TTL of 0 whatever the model is registered
+   with, so it has folded every event up to the head. If it could miss an
+   event at or before the head, a stale decision would pass the version check
+   and the guard would not see that event either.
+
+   `:metadata` states graph keys (`schemas/target-metadata-keys`) a first consolidation infers.
+   They are a `target-metadata-set` decision recorded first, in the same append as the claim
+   decision, under its guard: a refused or fully excluded decision leaves no keys behind.
 
    CC-4 adds the two things that make a REJECTED write observable, since
    both are the same concern and both live on this seam:
 
    1. The stale-refusal FACT — the spec's `ClaimDeltasRefused`. The
-      handler compares the caller's version against the store's own count
-      first and emits `:ontology/claim-deltas-refused` (carrying BOTH
+      handler compares the caller's version against the target's current version
+      first and emits `:living-description/claim-deltas-refused` (carrying BOTH
       versions) instead of recording. The CAS stays as the authority for
       a consolidation that goes stale between that read and the append:
       that one still loses at the store with ::anom/conflict, and emits
@@ -1958,7 +701,7 @@
    2. The evidence guard — the spec's `evidence_is_grounded` precondition
       (see `evidence-grounded?`), applied PER DELTA. A batch keeps its
       grounded deltas and drops only the ungrounded ones, each recorded
-      as `:ontology/promotion-evidence-excluded` and readable through
+      as `:living-description/promotion-evidence-excluded` and readable through
       `get-excluded-evidence`. Rejecting the whole batch (what the
       inert-seam version of this handler did) would be the same
       protection-induced starvation the `claim_exists` decision below
@@ -1979,14 +722,16 @@
    claim-set version) are enforced here, where they belong."
   [{{:keys [granularity target-identifier deltas
             evidence-event-count claim-set-version model-provenance
-            request-id]} :command
+            request-id metadata]} :command
     :as ctx}]
-  (let [target-uuid (logic/claim-target-uuid granularity target-identifier)
-        current-version (recorded-claim-delta-count ctx target-uuid)]
+  (let [target-identifier (logic/canonical-target-identifier granularity target-identifier)
+        target-uuid (logic/claim-target-uuid granularity target-identifier)
+        head (tenant-head ctx)
+        current-version (read-models/get-claim-set-version ctx granularity target-identifier)]
     (if (not= claim-set-version current-version)
       {:command-result/events
        [(es/->event
-          {:type :ontology/claim-deltas-refused
+          {:type :living-description/claim-deltas-refused
            :tags #{[:claim-target target-uuid]}
            :body (cond-> {:granularity granularity
                           :target-identifier target-identifier
@@ -1999,14 +744,14 @@
        :ontology/refused {:reason :stale-claim-set
                           :attempted-version claim-set-version
                           :current-version current-version}}
-      (let [verdicts (mapv #(queries/evidence-verdict ctx %) deltas)
+      (let [verdicts (mapv #(queries/evidence-verdict (assoc ctx :evidence-target [granularity target-identifier]) %) deltas)
             paired (mapv vector deltas verdicts)
             kept (mapv first (filterv (comp :grounded? second) paired))
             dropped (filterv (comp not :grounded? second) paired)
             exclusion-events
             (mapv (fn [[delta verdict]]
                     (es/->event
-                      {:type :ontology/promotion-evidence-excluded
+                      {:type :living-description/promotion-evidence-excluded
                        :tags #{[:claim-target target-uuid]}
                        :body (cond-> {:granularity granularity
                                       :target-identifier target-identifier
@@ -2021,41 +766,161 @@
                   dropped)]
         (if (empty? kept)
           {:command-result/events exclusion-events}
+          (learning-decision ctx
           {:command-result/events
-           (into [(es/->event
-                    {:type :ontology/claim-deltas-recorded
-                     :tags #{[:claim-target target-uuid]}
-                     :body (cond-> {:granularity granularity
-                                    :target-identifier target-identifier
-                                    :deltas kept
-                                    :evidence-event-count (or evidence-event-count 0)
-                                    :claim-set-version claim-set-version
-                                    :recorded-at (logic/now-str)}
-                             (some? model-provenance)
-                             (assoc :model-provenance model-provenance)
-                             (some? request-id)
-                             (assoc :request-id request-id))})]
-                 exclusion-events)
-           :command-result/cas
-           {:types #{:ontology/claim-deltas-recorded}
-            :tags #{[:claim-target target-uuid]}
-            :predicate-fn (fn [existing]
-                            (= claim-set-version (count (into [] existing))))}})))))
+           (into (cond-> []
+                   (seq metadata) (conj (logic/target-metadata-set-event granularity target-identifier metadata nil)))
+                 (into [(logic/claim-deltas-recorded-event
+                          {:granularity granularity :target-identifier target-identifier :deltas kept
+                           :evidence-event-count evidence-event-count :claim-set-version claim-set-version
+                           :model-provenance model-provenance :request-id request-id
+                           :command-id (get-in ctx [:command :command/id])
+                           :command-timestamp (get-in ctx [:command :command/timestamp])})]
+                       exclusion-events))
+           :command-result/cas (logic/claim-set-guard target-uuid head)}))))))
 
-(cp/defcommand :ontology record-consolidation-failure
+(cp/defcommand :living-description record-tree-enrichment-considered
+  "O8: record that the enrichment of a tree class from one Phase-2 tree has
+   been decided, whatever the decision was. Emits
+   :living-description/tree-enrichment-considered, tagged `[:enriched-tick tick-id]`
+   with the Phase-2 tree's tick, so a researcher that has just completed that tree
+   can wait for the decision before it reads descriptions again."
+  [{{:keys [tick-id class-id]} :command}]
+  {:command-result/events
+   [(es/->event
+      {:type :living-description/tree-enrichment-considered
+       :tags #{[:enriched-tick tick-id]}
+       :body {:tick-id tick-id
+              :class-id class-id
+              :considered-at (logic/now-str)}})]})
+
+(cp/defcommand :living-description merge-targets
+  "ORC's decision to merge a description target into another of the same granularity, in
+   one commit. Emits :living-description/targets-merged carrying the merged-away target's
+   fold value, so the survivor's events alone reproduce the merge, then the library's
+   merge of the two concepts and the operations that bring the survivor's claims, their
+   positions and its description to the merged fold value, prepared together under one
+   guard. A target that merges into itself is `incorrect`, and a target absent from the
+   learning ontology is `not-found`; neither appends anything. A library anomaly is the
+   result."
+  [{{:keys [granularity source-identifier survivor-identifier]} :command :as ctx}]
+  (let [lctx (dissoc ctx :command)
+        ensured (cut-over! lctx)
+        source-target [granularity source-identifier]
+        survivor-target [granularity survivor-identifier]
+        source (when-not (or (:cognitect.anomalies/category ensured) (= source-identifier survivor-identifier))
+                 (read-models/read-representation lctx granularity source-identifier))
+        survivor (when source (read-models/read-representation lctx granularity survivor-identifier))]
+    (cond
+      (:cognitect.anomalies/category ensured) ensured
+
+      (= source-identifier survivor-identifier)
+      {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+       :cognitect.anomalies/message "A description target cannot merge into itself"
+       :granularity granularity :target-identifier source-identifier}
+
+      (nil? source)
+      {:cognitect.anomalies/category :cognitect.anomalies/not-found
+       :cognitect.anomalies/message "The target to merge is not in the learning ontology"
+       :granularity granularity :target-identifier source-identifier}
+
+      (nil? survivor)
+      {:cognitect.anomalies/category :cognitect.anomalies/not-found
+       :cognitect.anomalies/message "The surviving target is not in the learning ontology"
+       :granularity granularity :target-identifier survivor-identifier}
+
+      (misnamed-target lctx [source-target survivor-target])
+      (logic/misnamed-anomaly (misnamed-target lctx [source-target survivor-target]))
+
+      :else
+      (let [prior (target-events lctx [source-target survivor-target])
+            event (es/->event
+                    {:type :living-description/targets-merged
+                     :tags (into #{} (mapcat #(apply logic/learning-target-tags %))
+                                 [source-target survivor-target])
+                     :body {:granularity granularity
+                            :source-identifier source-identifier
+                            :survivor-identifier survivor-identifier
+                            :source-value (get (logic/target-values prior [source-target]) source-target)
+                            :recorded-at (logic/now-str)}})
+            merged (get (logic/decision-values prior [event]) survivor-target)
+            operations (into [[:merge-concepts {:ontology-id learning/learning-ontology-id
+                                                :concept-id (get-in source [:target :concept-id])
+                                                :target-concept-id (get-in survivor [:target :concept-id])}]]
+                             (logic/representation-operations (logic/merged-representation source survivor)
+                                                              granularity survivor-identifier merged))]
+        (logic/lifecycle-result event (grain/prepare lctx operations))))))
+
+(cp/defcommand :living-description delete-target
+  "ORC's decision to delete a description target with every claim it holds, in one commit.
+   Emits :living-description/target-deleted, then the library's deletion of each claim
+   concept, live and retired, and last of the target itself, prepared together under one
+   guard, so no step leaves a claim without its target. A target absent from the learning
+   ontology is `not-found` and appends nothing. A library anomaly is the result."
+  [{{:keys [granularity target-identifier]} :command :as ctx}]
+  (let [lctx (dissoc ctx :command)
+        ensured (cut-over! lctx)
+        stored (when-not (:cognitect.anomalies/category ensured)
+                 (read-models/read-representation lctx granularity target-identifier))]
+    (cond
+      (:cognitect.anomalies/category ensured) ensured
+
+      (nil? stored)
+      {:cognitect.anomalies/category :cognitect.anomalies/not-found
+       :cognitect.anomalies/message "The target to delete is not in the learning ontology"
+       :granularity granularity :target-identifier target-identifier}
+
+      (misnamed-target lctx [[granularity target-identifier]])
+      (logic/misnamed-anomaly [granularity target-identifier])
+
+      :else
+      (let [event (es/->event
+                    {:type :living-description/target-deleted
+                     :tags (set (logic/learning-target-tags granularity target-identifier))
+                     :body {:granularity granularity
+                            :target-identifier target-identifier
+                            :recorded-at (logic/now-str)}})
+            delete (fn [concept-id] [:delete-concept {:ontology-id learning/learning-ontology-id
+                                                      :concept-id concept-id}])
+            operations (conj (mapv (comp delete :concept-id) (:claims stored))
+                             (delete (get-in stored [:target :concept-id])))]
+        (logic/lifecycle-result event (grain/prepare lctx operations))))))
+
+(cp/defcommand :living-description set-target-metadata
+  "ORC's decision about a target's place in the graph and its name, in one commit. `:metadata`
+   states any of the graph keys (`schemas/target-metadata-keys`): what makes the target a
+   behavior, its parent tree class or behavior, the shells it composes into, the behaviors an
+   observed tree is composed of, its domain label. `:name` is the label of its concept. Emits
+   :living-description/target-metadata-set, then the learning-ontology writes of the
+   decision, prepared together under one guard like every learning decision. The metadata
+   folds into the target's current description, so the kinds and links the learning ontology
+   derives from it are those it derives from a body that carries the same keys, and a claim
+   assembly carries it forward. The decision states no claim and leaves the claim-set version
+   as it is. A decision that states nothing is `incorrect`."
+  [{{:keys [granularity target-identifier metadata name]} :command :as ctx}]
+  (let [target-identifier (logic/canonical-target-identifier granularity target-identifier)]
+    (if (and (empty? metadata) (nil? name))
+      {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+       :cognitect.anomalies/message "A metadata decision states a graph key or a name"
+       :granularity granularity :target-identifier target-identifier}
+      (learning-decision ctx
+       {:command-result/events
+        [(logic/target-metadata-set-event granularity target-identifier metadata name)]}))))
+
+(cp/defcommand :living-description record-consolidation-failure
   "CC-28, the spec's FailureIsVisible: record a reflection call that never
    answered — provider rejection, timeout, exhausted retries, unparseable
    output, caller interruption (SIO-4b). Emits
-   :ontology/description-consolidation-failed.
+   :living-description/consolidation-failed.
 
    ONE command per terminal attempt-set; :attempts carries the count. The
-   consolidator dispatches it from BOTH reflection paths (claim and legacy
-   body). The recent-consolidations read-model folds the event so failures
+   consolidator dispatches it for every target, a workflow's tree summary
+   included. The recent-consolidations read-model folds the event so failures
    consume the same hourly budget successes do (FailuresConsumeBudget)."
   [{{:keys [granularity target-identifier reason error attempts request-id]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/description-consolidation-failed
+     {:type :living-description/consolidation-failed
       :tags #{[:description-target (logic/description-target-uuid granularity target-identifier)]}
       :body (cond-> {:granularity granularity
                      :target-identifier target-identifier
@@ -2065,7 +930,7 @@
               (some? error) (assoc :error error)
               (some? request-id) (assoc :request-id request-id))})]})
 
-(cp/defcommand :ontology record-relevant-learning-event
+(cp/defcommand :living-description record-relevant-learning-event
   "Record that a source event counts toward a description target, once per
    source event and target: the append is fenced by a CAS on the source event's
    own recorded events, so a source event delivered again (or to concurrent
@@ -2073,7 +938,7 @@
    count of any target is auditable from the store."
   [{{:keys [target-type target-id source-event-id]} :command}]
   (let [event (es/->event
-                {:type :ontology/relevant-learning-event-recorded
+                {:type :living-description/relevant-learning-event-recorded
                  :tags #{[:description-target (logic/relevant-learning-target-uuid target-type target-id)]
                          [:learning-source source-event-id]}
                  :body {:target-type target-type
@@ -2082,28 +947,28 @@
                         :recorded-at (logic/now-str)}})]
     {:command-result/events [event]
      :command-result/cas
-     {:types #{:ontology/relevant-learning-event-recorded}
+     {:types #{:living-description/relevant-learning-event-recorded}
       :tags #{[:learning-source source-event-id]}
       :predicate-fn (fn [existing]
                       (not-any? #(and (= target-type (:target-type %))
                                       (= target-id (:target-id %)))
                                 (into [] existing)))}}))
 
-(cp/defcommand :ontology record-consolidation-skip
+(cp/defcommand :living-description record-consolidation-skip
   "PR-2 (EveryConsolidationRequestYieldsAnOutcome): record a deliberate
    non-write as a durable ANSWER — the budget gate's skip
    (:budget-exhausted, carrying the gate's two numbers), the
    :learning-off skip of a threshold request handled while the learning
    setting is off, and the
    zero-proposal success (:no-operations-proposed, inspection ruling / spec
-   tend e8c15571). Emits :ontology/consolidation-skipped — its own event
+   tend e8c15571). Emits :living-description/consolidation-skipped — its own event
    type, deliberately NOT a failure record: FailuresConsumeBudget folds
    failure events into the hourly budget, and a budget skip that consumed
    no LLM attempt must not extend the very exhaustion that caused it."
   [{{:keys [target-type target-id reason budget recent-count request-id]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/consolidation-skipped
+     {:type :living-description/consolidation-skipped
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str (name target-type) ":" target-id))]}
       :body (cond-> {:target-type target-type
@@ -2114,8 +979,8 @@
               (some? recent-count) (assoc :recent-count recent-count)
               (some? request-id) (assoc :request-id request-id))})]})
 
-(cp/defcommand :ontology request-consolidation
-  "Emit an :ontology/consolidation-requested event for the given target.
+(cp/defcommand :living-description request-consolidation
+  "Emit an :living-description/consolidation-requested event for the given target.
 
    Two paths:
 
@@ -2125,11 +990,18 @@
    2. Threshold-driven (:on-demand? false / unset) — uses Grain CAS to
       enforce exactly-once-per-threshold-crossing semantics:
 
-         * Reads the target's lifetime :total source-event count and
+         * Reads the target's lifetime :total relevant-event count and
            configured threshold from read-models.
          * Derives crossing-number = (quot total threshold) — stable
            across all concurrent handlers within the same threshold
-           window of source events.
+           window of source events. A request the budget gate skipped
+           gave its count back, and the number of such give-backs joins
+           the crossing's identity, so the count that crossed the
+           threshold again is a new crossing rather than the skipped one. The identity names the counter it
+           counts (`relevant-learning-counters`): the crossings of the
+           counter this one replaced (every completion and occurrence)
+           are recorded under their own identity, so a store that holds
+           them still requests at the first threshold of relevant events.
          * Tags the event with [:crossing <stable-uuid-from-crossing>]
            and CAS-guards on that tag being absent. The first concurrent
            handler's append succeeds; subsequent handlers' appends get
@@ -2148,12 +1020,15 @@
                                       ctx target-type target-id)
                               threshold (read-models/get-consolidation-threshold
                                           ctx target-type)
-                              crossing-num (quot total threshold)]
+                              crossing-num (quot total threshold)
+                              give-backs (read-models/get-consolidation-give-backs
+                                           ctx target-type target-id)]
                           (logic/stable-uuid-from
                             (str (name target-type) ":" target-id
-                                 ":crossing-" crossing-num))))
+                                 ":relevant-learning-counters:crossing-" crossing-num
+                                 (when (pos? give-backs) (str ":give-backs-" give-backs))))))
         event (es/->event
-                (cond-> {:type :ontology/consolidation-requested
+                (cond-> {:type :living-description/consolidation-requested
                          :tags (cond-> #{[:description-target target-uuid]}
                                  crossing-uuid (conj [:crossing crossing-uuid]))
                          :body {:target-type target-type
@@ -2163,53 +1038,37 @@
     (cond-> {:command-result/events [event]}
       threshold-driven?
       (assoc :command-result/cas
-             {:types #{:ontology/consolidation-requested}
+             {:types (names/name-types :living-description/consolidation-requested)
               :tags #{[:crossing crossing-uuid]}
               :predicate-fn (fn [existing] (empty? (into [] existing)))}))))
 
-(cp/defcommand :ontology set-consolidation-threshold
+(cp/defcommand :living-description set-consolidation-threshold
   "Set the consolidation threshold for a target-type. Emits
-   :ontology/consolidation-threshold-set; the threshold-config read-model
+   :living-description/consolidation-threshold-set; the threshold-config read-model
    projects this for runtime threshold lookup."
   [{{:keys [target-type threshold]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/consolidation-threshold-set
+     {:type :living-description/consolidation-threshold-set
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str "threshold:" (name target-type)))]}
       :body {:target-type target-type
              :threshold threshold
              :set-at (logic/now-str)}})]})
 
-(cp/defcommand :ontology set-living-description-enabled
-  "Set the tenant's learning setting (default off). While it is on, the
-   relevant events of a REPL researcher and the feedback of a learning judge
-   are recorded as relevant learning events, threshold crossings request
-   consolidations, and a REPL researcher carries the default judges. While it is
-   off nothing is recorded, a threshold request already queued ends in a
-   :learning-off skip, and an on-demand request is still honoured. Attached
-   judges run in either state, and description retrieval is enabled
-   independently of this setting."
-  [{{:keys [enabled?]} :command}]
-  {:command-result/events
-   [(es/->event
-     {:type :ontology/living-description-enabled-set
-      :tags #{[:description-target (logic/stable-uuid-from "living-description-enabled-config")]}
-      :body {:enabled? enabled?
-             :set-at (logic/now-str)}})]})
-
-(cp/defcommand :ontology set-tree-tracking
+(cp/defcommand :living-description set-tree-tracking
   "LD-3: switch tree tracking on or off for one workflow (default off). While
    it is on, and the learning setting is on, each change of one of the
    workflow's node summaries counts toward its tree summary. Switching to the
    state it is already in records nothing, so the switch is idempotent; the
-   state is per tenant and replayed from :ontology/tree-tracking-set events."
+   state is per tenant and replayed from :living-description/tree-tracking-set
+   events."
   [{{:keys [sheet-id enabled?]} :command :as ctx}]
   (if (= (boolean enabled?) (read-models/get-tree-tracking? ctx sheet-id))
     {:command-result/events []}
     {:command-result/events
      [(es/->event
-       {:type :ontology/tree-tracking-set
+       {:type :living-description/tree-tracking-set
         :tags #{[:sheet sheet-id]
                 [:description-target (logic/stable-uuid-from
                                        (str "tree-tracking:" sheet-id))]}
@@ -2217,65 +1076,65 @@
                :enabled? (boolean enabled?)
                :set-at (logic/now-str)}})]}))
 
-(cp/defcommand :ontology set-consolidation-budget
+(cp/defcommand :living-description set-consolidation-budget
   "C-2a-3c: set the hourly consolidation budget for a target-type.
-   Emits :ontology/consolidation-budget-set; the budget-config read-model
+   Emits :living-description/consolidation-budget-set; the budget-config read-model
    projects this for runtime budget lookup. Default 100/hour applies
    when no override has been set."
   [{{:keys [target-type budget]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/consolidation-budget-set
+     {:type :living-description/consolidation-budget-set
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str "budget:" (name target-type)))]}
       :body {:target-type target-type
              :budget budget
              :set-at (logic/now-str)}})]})
 
-(cp/defcommand :ontology set-evidence-token-budget
+(cp/defcommand :living-description set-evidence-token-budget
   "PR-1 (ADR 0030): set the consolidator's evidence token budget — the
    predicted-prompt-token bound the newest-first evidence window selection
    respects (spec invariant BoundedReflectionEvidence). GLOBAL, not
-   per-target-type. Emits :ontology/evidence-token-budget-set; the
+   per-target-type. Emits :living-description/evidence-token-budget-set; the
    evidence-token-budget read-model projects it for runtime lookup. The
    DERIVED default (read-models/default-evidence-token-budget) applies when
    no override has been set."
   [{{:keys [budget-tokens]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/evidence-token-budget-set
+     {:type :living-description/evidence-token-budget-set
       :tags #{[:description-target (logic/stable-uuid-from "evidence-token-budget-config")]}
       :body {:budget-tokens budget-tokens
              :set-at (logic/now-str)}})]})
 
-(cp/defcommand :ontology set-evidence-fact-share
+(cp/defcommand :living-description set-evidence-fact-share
   "Set the evidence fact share: the most of a reflection's evidence budget that
    the run facts take when facts and chosen runs together exceed it (spec
    invariant BoundedReflectionEvidence); the chosen runs are guaranteed the rest,
    and space either side leaves unused goes to the other. A number from 0 to 1,
-   GLOBAL. Emits :ontology/evidence-fact-share-set; the evidence-fact-share
+   GLOBAL. Emits :living-description/evidence-fact-share-set; the evidence-fact-share
    read-model projects it. `logic/default-evidence-fact-share` applies when none
    is set."
   [{{:keys [share]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/evidence-fact-share-set
+     {:type :living-description/evidence-fact-share-set
       :tags #{[:description-target (logic/stable-uuid-from "evidence-fact-share-config")]}
       :body {:share share
              :set-at (logic/now-str)}})]})
 
-(cp/defcommand :ontology set-learning-run-selection
+(cp/defcommand :living-description set-learning-run-selection
   "LD-2: set how many runs of each class (failed, lowest scored, highest
    scored, and optionally the most recent) a reflection receives in full, and
    optionally an overall cap. With :target-type the counts apply to that target
    type; without it, tenant-wide. With :on-demand? true they apply to explicit
    on-demand consolidations (which otherwise fill the budget); without, to
    automatic threshold consolidations. Emits
-   :ontology/learning-run-selection-set."
+   :living-description/learning-run-selection-set."
   [{{:keys [target-type failed lowest-scored highest-scored recent cap on-demand?]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/learning-run-selection-set
+     {:type :living-description/learning-run-selection-set
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str "learning-run-selection:"
                                           (if target-type (name target-type) "tenant")
@@ -2289,7 +1148,7 @@
               (some? cap) (assoc :cap cap)
               on-demand? (assoc :on-demand? true))})]})
 
-(cp/defcommand :ontology record-reflection-evidence-exclusion
+(cp/defcommand :living-description record-reflection-evidence-exclusion
   "PR-2 (ADR 0030, spec invariant BoundedReflectionEvidence): record that a
    consolidation's evidence window was CUT by the token budget. ONE compact
    summary event per consolidation-with-exclusions (see the event schema for
@@ -2297,14 +1156,14 @@
    excluded half is non-empty, so a zero-exclusion consolidation emits
    nothing. LD-2: the record also carries the chosen-run counts and the
    identity and size of every chosen run narrowed or left out. Emits
-   :ontology/reflection-evidence-excluded."
+   :living-description/reflection-evidence-excluded."
   [{{:keys [target-type target-id budget-tokens selected-count excluded-count
             predicted-prompt-tokens oldest-excluded-at newest-excluded-at
             request-id chosen-run-count chosen-runs-included chosen-runs-excluded
             chosen-runs-narrowed excluded-runs narrowed-runs]} :command}]
   {:command-result/events
    [(es/->event
-     {:type :ontology/reflection-evidence-excluded
+     {:type :living-description/reflection-evidence-excluded
       :tags #{[:description-target (logic/stable-uuid-from
                                      (str (name target-type) ":" target-id))]}
       :body (cond-> {:target-type target-type
@@ -2324,25 +1183,11 @@
               (some? excluded-runs) (assoc :excluded-runs excluded-runs)
               (some? narrowed-runs) (assoc :narrowed-runs narrowed-runs))})]})
 
-(cp/defcommand :ontology set-reindex-config
-  "C-2b-1: set the global ColBERT re-index config (event-count threshold
-   + timer-minutes). Emits :ontology/reindex-config-set; the reindex-config
-   read-model projects this for runtime lookup. Defaults (10 events, 5
-   minutes) apply when no override has been set."
-  [{{:keys [reindex-threshold-events reindex-timer-minutes]} :command}]
-  {:command-result/events
-   [(es/->event
-     {:type :ontology/reindex-config-set
-      :tags #{[:description-target (logic/stable-uuid-from "reindex-config")]}
-      :body {:reindex-threshold-events reindex-threshold-events
-             :reindex-timer-minutes reindex-timer-minutes
-             :set-at (logic/now-str)}})]})
-
-(cp/defcommand :ontology assign-task-class
+(cp/defcommand :classification assign-task-class
   "C-2c-2 + C-2d-2: record an auto-classification decision. Takes the
    result of `ontology/classify-task` plus the (source-sheet-id,
    source-tick-id, source-node-id) provenance triple and emits
-   :ontology/task-classified once per (source-sheet-id, source-tick-id)
+   :classification/task-classified once per (source-sheet-id, source-tick-id)
    occurrence. The classification machinery (classify-task) is pure and
    runs upstream in the executor wedge.
 
@@ -2356,20 +1201,22 @@
             behavioral-subtrees ranked-candidates assigned-via outcome
             researcher-ownership-epoch classification-context
             domain-verdict domain-label domain-children-considered
-            domain-deferral domain-selection merge-verdict]} :command
+            domain-deferral domain-selection merge-verdict walk-down-stopped]} :command
     :keys [event-store tenant-id]}]
   (let [existing (es/read event-store
                           {:tenant-id tenant-id
-                           :types #{:ontology/task-classified}
+                           :types (names/name-types :classification/task-classified)
                            :tags #{[:tick source-tick-id]}})]
     (if (logic/classification-assigned-for-occurrence?
          existing source-sheet-id source-tick-id)
       {:command-result/events []}
       {:command-result/events
        [(es/->event
-         {:type :ontology/task-classified
-          :tags #{[:tick source-tick-id]
-                  [:description-target assigned-tree-id]}
+         {:type :classification/task-classified
+          :tags (into #{[:tick source-tick-id]
+                        [:description-target assigned-tree-id]}
+                      (map (fn [behavior-id] [:description-target behavior-id]))
+                      (logic/assigned-behavior-ids {:behavioral-subtrees behavioral-subtrees}))
           :body (cond-> {:source-sheet-id source-sheet-id
                          :source-tick-id source-tick-id
                          :source-node-id source-node-id
@@ -2404,13 +1251,15 @@
                   (some? domain-selection)
                   (assoc :domain-selection domain-selection)
                   (some? merge-verdict)
-                  (assoc :merge-verdict merge-verdict))})]
+                  (assoc :merge-verdict merge-verdict)
+                  (some? walk-down-stopped)
+                  (assoc :walk-down-stopped walk-down-stopped))})]
        :command-result/cas
        (logic/task-classification-occurrence-cas
         source-sheet-id source-tick-id source-node-id
         researcher-ownership-epoch)})))
 
-(cp/defcommand :ontology record-tree-class-occurrence
+(cp/defcommand :harvest record-tree-class-occurrence
   "RR-19: record the one recurrence fact for a classified researcher
    campaign after it reaches success, failure, or timeout. The closed schema
    excludes blocked, cancelled, and abandoned endings. Campaign identity is
@@ -2426,11 +1275,9 @@
   (let [existing (into []
                        (es/read event-store
                                 {:tenant-id tenant-id
-                                 :types #{:ontology/tree-class-occurrence-recorded
-                                          :ontology/task-classified
-                                          :sheet/tick-cancelled
-                                          :sheet/tree-tick-completed
-                                          :sheet/node-execution-completed}
+                                 :types (into (names/name-types :harvest/tree-class-occurrence-recorded
+                                                           :classification/task-classified)
+                                              #{:sheet/tick-cancelled :sheet/tree-tick-completed :sheet/node-execution-completed})
                                  :tags #{[:tick source-tick-id]}}))]
     (if-not (logic/occurrence-admissible?
              existing source-sheet-id source-tick-id source-node-id
@@ -2438,7 +1285,7 @@
       {:command-result/events []}
       {:command-result/events
        [(es/->event
-         {:type :ontology/tree-class-occurrence-recorded
+         {:type :harvest/tree-class-occurrence-recorded
           :tags #{[:tick source-tick-id]
                   [:node source-node-id]
                   [:description-target assigned-tree-id]}
@@ -2454,9 +1301,9 @@
         source-sheet-id source-tick-id source-node-id
         source-completion-event-id assigned-tree-id verdict)})))
 
-(cp/defcommand :ontology report-shape-coherence
+(cp/defcommand :harvest report-shape-coherence
   "RR-21 (rule ReportSuccessfulShapeCoherence): after EVERY
-   :ontology/tree-class-occurrence-recorded verdict (no threshold — this is
+   :harvest/tree-class-occurrence-recorded verdict (no threshold — this is
    not the harvest gate), record the class's winning-shape coherence measure
    durably: distinct successful terminal shapes divided by successful
    campaigns, one winning shape per successful campaign (the LAST
@@ -2487,7 +1334,7 @@
   (let [existing (into []
                        (es/read event-store
                                 {:tenant-id tenant-id
-                                 :types #{:ontology/shape-coherence-reported}
+                                 :types (names/name-types :harvest/shape-coherence-reported)
                                  :tags #{[:tick source-tick-id]}}))]
     (if (logic/shape-coherence-reported? existing tree-class source-sheet-id source-tick-id)
       {:command-result/events []}
@@ -2499,7 +1346,7 @@
              ctx tree-class logic/default-harvest-config source-occurrence-event-id)]
         {:command-result/events
          [(es/->event
-           {:type :ontology/shape-coherence-reported
+           {:type :harvest/shape-coherence-reported
             :tags #{[:tick source-tick-id] [:description-target tree-class]}
             :body {:tree-class tree-class
                    :source-sheet-id source-sheet-id
@@ -2516,7 +1363,7 @@
          :command-result/cas
          (logic/shape-coherence-report-cas tree-class source-sheet-id source-tick-id)}))))
 
-(cp/defcommand :ontology record-task-classification-deferral
+(cp/defcommand :classification record-task-classification-deferral
   "CC-23, the spec's DeferralIsVisible: record a classification that
    DEFERRED on an axis. On the fitness axes (:colbert-fallback,
    :timeout-fallback) the semantic reranker fell back, fitness is unknown,
@@ -2525,18 +1372,18 @@
    structural assignment STANDS and this deferral rides beside it for the
    same occurrence — at most once per occurrence (a retried tick emits
    nothing new). 'Uncertain' and 'nothing happened' are different facts;
-   counting :ontology/task-classification-deferred events PARTITIONED BY
+   counting :classification/task-classification-deferred events PARTITIONED BY
    :fallback-source is the per-axis deferral rate, never an inference from
-   missing :ontology/task-classified events and never a count that mixes
+   missing :classification/task-classified events and never a count that mixes
    the axes.
 
    ONE command per deferred axis, dispatched by the classify CALL SITE (the
    C-2c-2 wedge) — the classify fn itself stays a pure decision fn. A
    fitness-axis deferral structurally cannot ride
-   :ontology/assign-task-class (it REQUIRES an :assigned-tree-id), which is
+   :classification/assign-task-class (it REQUIRES an :assigned-tree-id), which is
    why this is its own command + event.
 
-   The [:tick source-tick-id] tag mirrors :ontology/task-classified so a
+   The [:tick source-tick-id] tag mirrors :classification/task-classified so a
    tick's outcome is one tag-query away — a tick may carry an assignment
    AND a domain-axis deferral."
   [{{:keys [source-sheet-id source-tick-id source-node-id
@@ -2547,14 +1394,14 @@
            (logic/domain-deferral-recorded-for-occurrence?
             (into [] (es/read event-store
                               {:tenant-id tenant-id
-                               :types #{:ontology/task-classification-deferred}
+                               :types (names/name-types :classification/task-classification-deferred)
                                :tags #{[:tick source-tick-id]}}))
             source-sheet-id source-tick-id))
     {:command-result/events []}
   (cond->
    {:command-result/events
     [(es/->event
-     {:type :ontology/task-classification-deferred
+     {:type :classification/task-classification-deferred
       :tags #{[:tick source-tick-id]}
       :body (cond-> {:source-sheet-id source-sheet-id
                      :source-tick-id source-tick-id
@@ -2572,25 +1419,45 @@
           (logic/active-researcher-classification-cas
            source-tick-id source-node-id researcher-ownership-epoch)))))
 
-(cp/defcommand :ontology mint-behavioral-subtree
-  "R05c: mint a new behavioral-subtree concept. Returns two events:
-   the provenance-tagged audit-trail event and the standard
-   tree-description-updated event the R05a processor projects into the
-   concept graph. :provenance is MANDATORY — never default; mixing
-   agent-minted and human-authored entries breaks the audit trail for
-   future C-3 review queues."
+(defn- copied-claims
+  "The claims a harvest copies from the tree class `class-id` into the behavior `target-id`:
+   every claim of the class that is not retired, as it stands, under an identity derived from
+   the decision, `command-id` and `command-timestamp`."
+  [ctx class-id target-id command-id command-timestamp]
+  (into []
+        (map-indexed (fn [idx claim]
+                       (assoc claim :claim-id (logic/derived-claim-id :tree-fingerprint target-id
+                                                                      command-id command-timestamp idx))))
+        (read-models/learning-claims ctx :tree-class class-id)))
+
+(cp/defcommand :classification mint-behavioral-subtree
+  "R05c: mint a new behavioral-subtree concept, born as claims. One decision records, in one
+   append: the audit-trail event (:provenance is MANDATORY, never defaulted: mixing
+   agent-minted and human-authored entries breaks the audit trail for future C-3 review
+   queues), the behavior's graph metadata and name by `target-metadata-set` (its scope, parent,
+   the shells it composes into, its domain label, and the summary it was minted with, which is
+   its description text until learned claims accrue), and its knowledge as claims: authored for
+   a human, agent-minted (candidates that count toward support and never validate alone) for
+   the researcher's mint, and, for a harvest, a copy of the claims of the tree class it
+   is harvested from that are not retired (`claims-copied`). The body is the input shape the
+   sandbox teaches; a confidence or an evidence count it states is accepted and ignored, and a
+   behavior never holds a whole body.
+
+   A mint whose sources disagree is refused as `incorrect` and records nothing: a harvested
+   mint names the tree class it is harvested from, a mint that names a tree class is a
+   harvest, and a harvest is never made for a researcher's logical action.
+
+   A harvest of a class that holds no claims records nothing. A mint of a name and parent that already exists records nothing, whether the behavior holds
+   claims or a whole body its cutover converts: the result carries its `:target-id`. The
+   decision is guarded by the claim set of the behavior, by the mint of its target (which covers the existence it read), and by the harvest crossing or the
+   researcher's logical action it is made for."
   [{{:keys [name body parent-behavior provenance
             minted-by-sheet-id minted-by-tick-id
             harvested-from-tree-class logical-action-identity
             attempt-identity researcher-iteration
-            attempt-ordinal ownership-epoch]} :command}]
-  (when (and harvested-from-tree-class logical-action-identity)
-    (throw (ex-info
-            (str "mint-behavioral-subtree cannot combine the harvested "
-                 "tree-class fence with a researcher logical-action fence")
-            {:cognitect.anomalies/category :cognitect.anomalies/incorrect
-             :harvested-from-tree-class harvested-from-tree-class
-             :logical-action-identity logical-action-identity})))
+            attempt-ordinal ownership-epoch]
+     command-id :command/id command-timestamp :command/timestamp} :command
+    :as ctx}]
   (let [body-scope (:scope body)]
     (when (and (some? body-scope) (not= body-scope :behavioral-subtree))
       (throw (ex-info
@@ -2598,173 +1465,119 @@
                     "; mint affordance only routes to :behavioral-subtree.")
                {:cognitect.anomalies/category :cognitect.anomalies/incorrect
                 :body-scope body-scope}))))
-  (let [identity-bytes (.getBytes (str "mint:" name ":" parent-behavior) "UTF-8")
-        target-id (java.util.UUID/nameUUIDFromBytes identity-bytes)
-        minted-at (logic/now-str)
-        stamped-body (cond-> (assoc body :scope :behavioral-subtree)
-                       parent-behavior (assoc :parent-behavior parent-behavior))
-        harvest-crossing (when harvested-from-tree-class
-                           (second (logic/harvested-tree-class-tag harvested-from-tree-class)))
-        logical-action-tag
-        (when logical-action-identity
-          (logic/researcher-logical-action-tag logical-action-identity))]
-    (cond->
-     {:command-result/events
-       [(es/->event
-          {:type :ontology/behavioral-subtree-minted
-           :tags (cond-> #{[:behavioral-subtree-minted target-id]}
-                   harvest-crossing (conj [:harvested-tree-class harvest-crossing])
-                   logical-action-tag (conj logical-action-tag))
-           :body (cond-> {:target-id target-id
-                          :name name
-                          :provenance provenance
-                          :minted-at minted-at}
-                   parent-behavior   (assoc :parent-behavior parent-behavior)
-                   minted-by-sheet-id (assoc :minted-by-sheet-id minted-by-sheet-id)
-                   minted-by-tick-id  (assoc :minted-by-tick-id minted-by-tick-id)
-                   logical-action-identity
-                   (assoc :logical-action-identity logical-action-identity
-                          :attempt-identity attempt-identity
-                          :researcher-iteration researcher-iteration)
-                   (some? attempt-ordinal) (assoc :attempt-ordinal attempt-ordinal)
-                   (some? ownership-epoch) (assoc :ownership-epoch ownership-epoch)
-                   harvested-from-tree-class (assoc :harvested-from-tree-class
-                                                    harvested-from-tree-class))})
-        (es/->event
-          {:type :ontology/tree-description-updated
-           :tags #{[:description-target target-id]}
-           :body {:target-type :tree-fingerprint
-                  :target-id target-id
-                  :body stamped-body
-                  :recorded-at minted-at}})]}
-     harvest-crossing
-     (assoc :command-result/cas
-            {:types #{:ontology/behavioral-subtree-minted}
-             :tags #{[:harvested-tree-class harvest-crossing]}
-             :predicate-fn logic/no-events?})
+  (let [category :cognitect.anomalies/category
+        refusal (logic/mint-source-refusal provenance harvested-from-tree-class logical-action-identity)
+        lctx (dissoc ctx :command)
+        target-id (logic/minted-behavior-id name parent-behavior)
+        data {:target-id target-id}
+        ensured (when-not refusal (learning-ontology! lctx))
+        head (when-not (or refusal (category ensured)) (tenant-head lctx))]
+    (cond
+      refusal refusal
 
-     logical-action-tag
-     (assoc :command-result/cas
-            {:types #{:ontology/behavioral-subtree-minted}
-             :tags #{logical-action-tag}
-             :predicate-fn logic/no-events?}))))
+      (category ensured) ensured
 
-(cp/defcommand :ontology mark-mint-reindex-forced
-  "RR-24: durable at-most-once marker recording that the forced ColBERT
-   reindex triggered by one specific :ontology/behavioral-subtree-minted
-   event id has already run. CAS'd on that event id so a redelivered
-   trigger conflicts and the caller skips the (expensive) rebuild instead
-   of re-paying it."
-  [{{:keys [minted-event-id]} :command}]
-  {:command-result/events
-   [(es/->event
-     {:type :ontology/mint-reindex-forced
-      :tags #{(logic/mint-reindex-forced-tag minted-event-id)}
-      :body {:minted-event-id minted-event-id :forced-at (logic/now-str)}})]
-   :command-result/cas
-   {:types #{:ontology/mint-reindex-forced}
-    :tags #{(logic/mint-reindex-forced-tag minted-event-id)}
-    :predicate-fn logic/no-events?}})
+      (some? (read-models/learning-current-description lctx :tree-fingerprint target-id))
+      {:command-result/events [] :command-result/data data}
 
-(cp/defcommand :site register-site
-  "Register a new apartment listing site.
+      (and harvested-from-tree-class
+           (empty? (read-models/learning-claims lctx :tree-class harvested-from-tree-class)))
+      {:command-result/events [] :command-result/data data}
 
-   Checks if site already exists by domain.
-   If exists, returns existing site-id without emitting event.
-   If new, emits site-registered event with initial trust score."
-  [{{:keys [domain display-name category discovered-via
-            url-pattern requires-headed known-challenges notes]} :command
-    :keys [event-store] :as ctx}]
-  (let [existing (read-models/get-site-by-domain ctx domain)]
-    (if existing
-      {:command-result/message "Site already registered"
-       :command-result/data {:site-id (:site-id existing)
-                             :domain domain}}
-      (let [site-id (logic/generate-uuid)
-            now (logic/now-str)]
-        {:command-result/events
-         [(es/->event
-           {:type :site/registered
-            :tags #{[:site site-id]}
-            :body (cond-> {:site-id site-id
-                           :domain domain
-                           :display-name display-name
-                           :category category
-                           :discovered-via discovered-via
-                           :registered-at now}
-                    url-pattern (assoc :url-pattern url-pattern)
-                    (some? requires-headed) (assoc :requires-headed requires-headed)
-                    (seq known-challenges) (assoc :known-challenges (vec known-challenges))
-                    notes (assoc :notes notes))})]
-         :command-result/data {:site-id site-id
-                               :domain domain}}))))
+      :else
+      (let [minted-at (logic/now-str)
+            stamped-body (logic/minted-behavior-body body parent-behavior)
+            harvest-crossing (when harvested-from-tree-class
+                               (second (logic/harvested-tree-class-tag harvested-from-tree-class)))
+            logical-action-tag (when logical-action-identity
+                                 (logic/researcher-logical-action-tag logical-action-identity))
+            class-current (when harvested-from-tree-class
+                            (read-models/learning-current-description lctx :tree-class harvested-from-tree-class))
+            copied (when harvested-from-tree-class
+                     (copied-claims lctx harvested-from-tree-class target-id command-id command-timestamp))
+            deltas (when-not harvested-from-tree-class (logic/birth-claim-deltas stamped-body provenance))
+            minted-summary (or (:authored-summary class-current) (when-not harvested-from-tree-class (:summary body)))
+            metadata (cond-> (select-keys stamped-body schemas/target-metadata-keys)
+                       (not (str/blank? minted-summary)) (assoc :authored-summary minted-summary))
+            decision (es/->event
+                       {:type :classification/behavioral-subtree-minted
+                        :tags (cond-> #{[:behavioral-subtree-minted target-id]}
+                                harvest-crossing (conj [:harvested-tree-class harvest-crossing])
+                                logical-action-tag (conj logical-action-tag))
+                        :body (cond-> {:target-id target-id
+                                       :name name
+                                       :provenance provenance
+                                       :minted-at minted-at}
+                                parent-behavior   (assoc :parent-behavior parent-behavior)
+                                minted-by-sheet-id (assoc :minted-by-sheet-id minted-by-sheet-id)
+                                minted-by-tick-id  (assoc :minted-by-tick-id minted-by-tick-id)
+                                logical-action-identity
+                                (assoc :logical-action-identity logical-action-identity
+                                       :attempt-identity attempt-identity
+                                       :researcher-iteration researcher-iteration)
+                                (some? attempt-ordinal) (assoc :attempt-ordinal attempt-ordinal)
+                                (some? ownership-epoch) (assoc :ownership-epoch ownership-epoch)
+                                harvested-from-tree-class (assoc :harvested-from-tree-class
+                                                                 harvested-from-tree-class))})
+            claims-event (cond
+                           (seq copied)
+                           (es/->event
+                             {:type :living-description/claims-copied
+                              :tags #{[:claim-target (logic/claim-target-uuid :tree-fingerprint target-id)]}
+                              :body {:granularity :tree-fingerprint
+                                     :target-identifier target-id
+                                     :source-granularity :tree-class
+                                     :source-identifier harvested-from-tree-class
+                                     :claims copied
+                                     :evidence-event-count (or (:consolidated-from-event-count body) 0)
+                                     :recorded-at minted-at}})
 
-(cp/defcommand :site update-site-trust
-  "Update trust score for a site based on extraction success/failure.
+                           (seq deltas)
+                           (logic/claim-deltas-recorded-event
+                             {:granularity :tree-fingerprint :target-identifier target-id :deltas deltas
+                              :evidence-event-count 0 :claim-set-version 0
+                              :command-id command-id :command-timestamp command-timestamp
+                              :recorded-at minted-at}))]
+        (learning-decision
+          ctx
+          {:command-result/events
+           (cond-> [decision (logic/target-metadata-set-event :tree-fingerprint target-id metadata name minted-at)]
+             claims-event (conj claims-event))
+           :command-result/data data
+           :command-result/cas
+           (all-guards ctx
+                       (logic/claim-set-guard (logic/claim-target-uuid :tree-fingerprint target-id) head)
+                       (cond-> {:types (names/name-types :classification/behavioral-subtree-minted)
+                                :tags #{[:behavioral-subtree-minted target-id]}
+                                :predicate-fn logic/no-events?}
+                         head (assoc :after head))
+                       (when harvest-crossing
+                         {:types (names/name-types :classification/behavioral-subtree-minted)
+                          :tags #{[:harvested-tree-class harvest-crossing]}
+                          :predicate-fn logic/no-events?})
+                       (when logical-action-tag
+                         {:types (names/name-types :classification/behavioral-subtree-minted)
+                          :tags #{logical-action-tag}
+                          :predicate-fn logic/no-events?}))})))))
 
-   Trust score calculation:
-   - Success: trust = (current * count + 1) / (count + 1)
-   - Failure: trust = (current * count + 0) / (count + 1)
+;; --- Legacy command names ---
 
-   This is a moving average that weighs recent results appropriately."
-  [{{:keys [domain success? listings-extracted]} :command
-    :keys [event-store] :as ctx}]
-  (let [existing (read-models/get-site-by-domain ctx domain)]
-    (if-not existing
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message (str "Site not found: " domain)}
+(defn register-legacy-command-aliases!
+  "Every command above is registered under the name of the mechanism that owns
+   it. orc-sessions and any stored caller still send the earlier :ontology/*
+   names, so register each mapped legacy command name against the SAME handler
+   as its new name. The legacy command schemas are registered from the same
+   alias table (interface/schemas.clj), and a legacy command emits the new
+   event names. Idempotent."
+  []
+  (let [registry (cp/global-command-registry)]
+    (doseq [[legacy current] (:commands names/name-aliases)
+            :let [entry (get registry current)]]
+      (assert entry (str current " must be registered before its alias " legacy))
+      (cp/register-command! legacy
+                            (:handler-fn entry)
+                            (into {}
+                                  (remove (fn [[k _]] (= "definition" (namespace k))))
+                                  (dissoc entry :handler-fn))))))
 
-      (let [now (logic/now-str)
-            current-trust (or (:trust-score existing) 0.5)
-            current-count (or (:extraction-count existing) 0)
-            new-count (inc current-count)
-            new-trust (/ (+ (* current-trust current-count)
-                            (if success? 1.0 0.0))
-                         new-count)]
-        {:command-result/events
-         [(es/->event
-           {:type :site/trust-updated
-            :tags #{[:site (:site-id existing)]}
-            :body (cond-> {:site-id (:site-id existing)
-                           :domain domain
-                           :trust-score new-trust
-                           :extraction-count new-count
-                           :updated-at now}
-                    success? (assoc :last-success-at now)
-                    (not success?) (assoc :last-failure-at now))})]
-         :command-result/data {:domain domain
-                               :trust-score new-trust
-                               :extraction-count new-count}}))))
-
-(cp/defcommand :site record-site-pattern
-  "Record a learned navigation/extraction pattern for a site.
-
-   Patterns are site-specific tactics learned over time:
-   - navigation: How to navigate to listings page
-   - search: How to use search filters
-   - extraction: Selectors and strategies for extracting listings
-   - bot-bypass: Techniques for avoiding bot detection
-   - pagination: How to navigate between pages"
-  [{{:keys [domain pattern-type pattern-data confidence]} :command
-    :keys [event-store] :as ctx}]
-  (let [existing (read-models/get-site-by-domain ctx domain)]
-    (if-not existing
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message (str "Site not found: " domain)}
-
-      (let [now (logic/now-str)
-            pattern-type-kw (if (keyword? pattern-type)
-                              pattern-type
-                              (keyword pattern-type))]
-        {:command-result/events
-         [(es/->event
-           {:type :site/pattern-learned
-            :tags #{[:site (:site-id existing)]}
-            :body {:site-id (:site-id existing)
-                   :domain domain
-                   :pattern-type pattern-type-kw
-                   :pattern-data pattern-data
-                   :confidence (or confidence 0.8)
-                   :learned-at now}})]
-         :command-result/data {:domain domain
-                               :pattern-type pattern-type-kw}}))))
+(register-legacy-command-aliases!)

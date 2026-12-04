@@ -192,7 +192,9 @@
             (let [reopened
                   (h/create-async-test-context
                    {:context {:llm-provider :test
-                              :lease-owned? (constantly true)}
+                              :lease-owned? (constantly true)
+                              :orc/clock-fn #(.plus (java.time.Instant/now)
+                                                    (java.time.Duration/ofHours 1))}
                     :event-store-conn event-store-conn})
                   _ (reset! reopened-context reopened)
                   reopened-sub (sheet/subscribe-execution reopened tick-id)

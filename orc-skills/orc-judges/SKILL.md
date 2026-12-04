@@ -123,7 +123,7 @@ path is ready. Preserve untouched final evaluation cases outside optimization.
 
 ## Verify runtime support before promising it
 
-At merged ORC `250de6e6de2ad95647ef6da4c69220c2bd631279`, source review establishes that explicit attachments run without Living Description and may target any existing sheet node, including composites, delegates and root. The flag gates only default researcher judges; an explicit empty attachment suppresses defaults. Assessment identity now includes subject completion ID, judge name and judge revision, with durable requested and scored/failed/ungradable outcomes. Attached assessment execution still launches process-local futures: durable pending visibility does not establish automatic restart execution, bounded capacity or body joining. Managed GEPA recovery is a separate path; see [GEPA readiness](references/gepa-readiness.md). These are source-backed corrections, not a new runtime proof.
+Explicit attachments run without the learning-judges switch and may target any existing sheet node, including composites, delegates and root. The switch gates default researcher judges, and it is also the tenant's learning setting for Living Descriptions (see below); an explicit empty attachment suppresses defaults. Assessment identity now includes subject completion ID, judge name and judge revision, with durable requested and scored/failed/ungradable outcomes. Attached assessment execution still launches process-local futures: durable pending visibility does not establish automatic restart execution, bounded capacity or body joining. Managed GEPA recovery is a separate path; see [GEPA readiness](references/gepa-readiness.md). These are source-backed corrections, not a new runtime proof.
 
 Preserve the following findings at their historical pin; do not apply the repaired attachment, enablement and assessment-identity restrictions to the merged path.
 At ORC main `490816267b76b0428c53437052980a25f5905209`:
@@ -172,6 +172,16 @@ successful model calls alone do not establish reliable grading.
 ## Current decisions and tools
 
 At ORC `1851212396cced2fc4533fda30b824bd4b691390`, use [decision models](../orc-decision-models/SKILL.md) for one-answer boolean/Choice nodes and registered native providers, and [tools](../orc-tools/SKILL.md) for authored tool leaves and enforced code/tool/researcher contracts. Delegate context, family budgets/usage and execution leases are integrated. Native Score still needs a custom client; these updates do not repair judge jobs, attachment, evidence scopes or score identity. Contracts do not replace authorized domain commands or callee idempotency.
+
+## Judges that feed Living Descriptions
+
+The learning-judges switch (`:evaluation/set-learning-judges-enabled`, read with `get-learning-judges-enabled?`, off by default) is the tenant's learning setting. While it is off, no judge result counts toward a description.
+
+- A judge feeds descriptions only as a **learning judge**: its purposes include `:learning`, so its rubric requires feedback. Each scored result that carries feedback counts toward the judged node in its workflow. A node with no learning judge, or only monitoring or score-only judges, never consolidates, and no description is kept for its node type. A researcher's own completions count toward its own targets with or without a judge.
+- Work done for an assessment or an optimization, including every child run of a judge, never counts.
+- Each counted result is a durable `:living-description/relevant-learning-event-recorded` event, so the count behind a consolidation can be read from the store.
+- A built-in judge may declare its request mode beside its model: `:output-mode` is `:json-schema` (strict), `:function-calling` or `:marker`; absent, it asks the way any model step does. An unknown mode is refused when the judge is declared, and judges that differ only in request mode are different behaviours. On Anthropic models through OpenRouter strict mode is sometimes refused with an empty reply, and marker and function mode depend on the model following their format (Claude Haiku 5.5 answers the built-in judges' marker prompts with JSON and returns their lists as text in function mode), so test a mode on the model you use.
+- Judges attached to a workflow's root add to its tree summary when tree tracking is on for the workflow (`:living-description/set-tree-tracking`): a run's score is the root judge's when there is one, else the mean of its learning judges' scores. The tree summary is not a description-search document.
 
 ## Judging adaptive and reused behaviors
 

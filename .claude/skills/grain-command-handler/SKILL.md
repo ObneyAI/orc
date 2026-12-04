@@ -109,5 +109,5 @@ Prevents races by checking state hasn't changed between read and write:
 ## Reference Files
 
 - `components/orc-service/src/ai/obney/orc/orc_service/core/commands.clj` -- ORC sheet commands
-- `components/colbert-service/src/ai/obney/orc/colbert/core/commands.clj` -- ColBERT commands
+- `components/evaluation-service/src/ai/obney/orc/evaluation/core/commands.clj` -- Evaluation commands
 - `components/ontology-service/src/ai/obney/orc/ontology/core/commands.clj` -- Ontology commands

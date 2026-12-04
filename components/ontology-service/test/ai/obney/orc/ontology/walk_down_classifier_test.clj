@@ -2,8 +2,8 @@
   "Tests for C-2d-2: walk-down classifier + consolidator parent-inference.
 
    Covers:
-   - :parent-tree-id optionally carried through :ontology/task-classified
-     event + :ontology/assign-task-class command bodies
+   - :parent-tree-id optionally carried through :classification/task-classified
+     event + :classification/assign-task-class command bodies
    - classify-task :walk-down? false preserves legacy behavior
    - classify-task :walk-down? true descends via concepts graph + reranker
      into the deepest child that scores >= auto-classify-threshold
@@ -44,7 +44,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/c2d2-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)]
     {:event-store event-store
      :cache cache
@@ -99,7 +99,7 @@
                  :reasoning         "Matches chunked-extraction."
                  :classified-at     "2026-05-27T12:00:00Z"
                  :was-fresh-mint?   false}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (m/validate schema event)
           "Legacy event without :parent-tree-id remains valid")))
 
@@ -114,7 +114,7 @@
                  :classified-at     "2026"
                  :was-fresh-mint?   false
                  :parent-tree-id    (random-uuid)}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (m/validate schema event)
           (str "UUID :parent-tree-id should validate. Explain: "
                (pr-str (m/explain schema event))))))
@@ -130,12 +130,12 @@
                  :classified-at     "2026"
                  :was-fresh-mint?   true
                  :parent-tree-id    "seed:tree:ChunkedExtraction"}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (m/validate schema event)
           "String fingerprint :parent-tree-id is also accepted")))
 
   (testing ":parent-tree-id is declared in the schema (not just an implicit open-map extra)"
-    (let [schema (get @schema-util/registry* :ontology/task-classified)
+    (let [schema (get @schema-util/registry* :classification/task-classified)
           schema-form (m/form schema)]
       (is (some #{:parent-tree-id} (flatten (vec schema-form)))
           (str ":parent-tree-id should appear in the schema form. Got: "
@@ -151,7 +151,7 @@
                :top-candidates    []
                :reasoning         "x"
                :was-fresh-mint?   false}
-          schema (get @schema-util/registry* :ontology/assign-task-class)]
+          schema (get @schema-util/registry* :classification/assign-task-class)]
       (is (m/validate schema cmd)
           "Legacy command without :parent-tree-id remains valid")))
 
@@ -165,13 +165,13 @@
                :reasoning         "Walked down from parent."
                :was-fresh-mint?   true
                :parent-tree-id    (random-uuid)}
-          schema (get @schema-util/registry* :ontology/assign-task-class)]
+          schema (get @schema-util/registry* :classification/assign-task-class)]
       (is (m/validate schema cmd)
           (str "Command with :parent-tree-id should validate. Explain: "
                (pr-str (m/explain schema cmd))))))
 
   (testing ":parent-tree-id is declared in the assign-task-class schema"
-    (let [schema (get @schema-util/registry* :ontology/assign-task-class)
+    (let [schema (get @schema-util/registry* :classification/assign-task-class)
           schema-form (m/form schema)]
       (is (some #{:parent-tree-id} (flatten (vec schema-form)))
           (str ":parent-tree-id should appear in the schema form. Got: "
@@ -240,12 +240,12 @@
                              :avoid-when []}))
           fake-rerank (fn [_ctx {:keys [candidates]}]
                         (mapv (fn [c]
-                                {:document-id (:document-id c)
+                                {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                  :reasoning "Tighter match at the leaf level."
                                  :fitness-score 0.92})
                               candidates))]
       (with-redefs [ontology/search-descriptions       (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts     fake-narrower
+                    logic/get-narrower-concepts     fake-narrower
                     ontology/get-description           fake-get-desc
                     logic/reranker-rerank!                   fake-rerank]
         (let [result (ontology/classify-task {:domain-family-parent-fn (fn [_ _] nil)}
@@ -284,7 +284,7 @@
           rerank-called? (atom false)
           fake-rerank (fn [_ _] (reset! rerank-called? true) [])]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (let [result (ontology/classify-task
@@ -325,12 +325,12 @@
                         (swap! seen-ids into (map #(-> % :document-metadata :target-id) candidates))
                         (mapv (fn [c]
                                 (let [tid (-> c :document-metadata :target-id)]
-                                  {:document-id (:document-id c)
+                                  {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                    :reasoning "x"
                                    :fitness-score (if (= tid family-id) 0.95 0.6)}))
                               candidates))]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (let [result (ontology/classify-task
@@ -365,12 +365,12 @@
                              :avoid-when []}))
           fake-rerank (fn [_ {:keys [candidates]}]
                         (mapv (fn [c]
-                                {:document-id (:document-id c)
+                                {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                  :reasoning "Loose, not a real fit."
                                  :fitness-score 0.5})
                               candidates))]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (let [result (ontology/classify-task {}
@@ -420,12 +420,12 @@
                                             (= target-id c1-id) 0.92
                                             (= target-id c2-id) 0.40
                                             :else 0.0)]
-                                  {:document-id (:document-id c)
+                                  {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                    :reasoning (str "depth-aware reasoning for " target-id)
                                    :fitness-score fit}))
                               candidates))]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (let [result (ontology/classify-task {:domain-family-parent-fn (fn [_ _] nil)}
@@ -468,12 +468,12 @@
                              :representative-uses [] :avoid-when []}))
           fake-rerank (fn [_ {:keys [candidates]}]
                         (mapv (fn [c]
-                                {:document-id (:document-id c)
+                                {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                  :reasoning "Always fits"
                                  :fitness-score 0.95})
                               candidates))]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 (first ids) 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (let [result (ontology/classify-task {:domain-family-parent-fn (fn [_ _] nil)}
@@ -530,12 +530,12 @@
           fake-rerank (fn [_ctx {:keys [candidates model]}]
                         (reset! captured-model model)
                         (mapv (fn [c]
-                                {:document-id (:document-id c)
+                                {:position (inc (.indexOf ^java.util.List candidates c)) :document-id (:document-id c)
                                  :reasoning "Tighter match at the leaf level."
                                  :fitness-score 0.92})
                               candidates))]
       (with-redefs [ontology/search-descriptions   (fn [_ _] (fake-top-1 parent-id 0.85))
-                    ontology/get-narrower-concepts fake-narrower
+                    logic/get-narrower-concepts fake-narrower
                     ontology/get-description       fake-get-desc
                     logic/reranker-rerank!               fake-rerank]
         (ontology/classify-task {:domain-family-parent-fn (fn [_ _] nil)}
@@ -556,7 +556,7 @@
             node-id (random-uuid)
             assigned (random-uuid)
             parent (random-uuid)
-            cmd {:command/name :ontology/assign-task-class
+            cmd {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -571,12 +571,12 @@
         (cp/process-command (assoc ctx :command cmd))
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/task-classified}}))
+                                        :types #{:classification/task-classified}}))
               event (first events)]
           (is (= 1 (count events)))
           (is (= parent (:parent-tree-id event))
               "Event body carries :parent-tree-id from the command")
-          (let [schema (get @schema-util/registry* :ontology/task-classified)]
+          (let [schema (get @schema-util/registry* :classification/task-classified)]
             (is (m/validate schema event)
                 "Event with :parent-tree-id still validates"))))))
 
@@ -586,7 +586,7 @@
             tick-id (random-uuid)
             node-id (random-uuid)
             assigned (random-uuid)
-            cmd {:command/name :ontology/assign-task-class
+            cmd {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -600,7 +600,7 @@
         (cp/process-command (assoc ctx :command cmd))
         (let [events (into [] (es/read (:event-store ctx)
                                        {:tenant-id (:tenant-id ctx)
-                                        :types #{:ontology/task-classified}}))
+                                        :types #{:classification/task-classified}}))
               event (first events)]
           (is (= 1 (count events)))
           (is (not (contains? event :parent-tree-id))
@@ -641,7 +641,7 @@
                 _ (run-wedge! node wedge-ctx)
                 events (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/task-classified}}))
+                                          :types #{:classification/task-classified}}))
                 event (first events)]
             (is (= 1 (count events)))
             (is (= parent (:parent-tree-id event))
@@ -670,7 +670,7 @@
                 _ (run-wedge! node wedge-ctx)
                 events (into [] (es/read (:event-store ctx)
                                          {:tenant-id (:tenant-id ctx)
-                                          :types #{:ontology/task-classified}}))
+                                          :types #{:classification/task-classified}}))
                 event (first events)]
             (is (= 1 (count events)))
             (is (not (contains? event :parent-tree-id))

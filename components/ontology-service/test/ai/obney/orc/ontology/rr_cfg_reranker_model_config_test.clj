@@ -38,7 +38,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/rr-cfg-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -91,11 +91,13 @@
    provider returns, including the resolved :model, so the executor records a
    faithful completion event."
   [f]
-  (let [payload (json/write-str [{:document_id "a" :reasoning "fits"
-                                  :fitness_score 0.9}])]
+  (let [payload [{:position 1 :reasoning "fits" :fitness_score 0.9
+                  :domain_reasoning "" :domain_coverage :unknown}]]
     (with-redefs [ai.obney.orc.llm.interface/predict
                   (fn [_provider _module _inputs options]
-                    {:outputs {:reranked-json payload}
+                    {:outputs {:domain_description "A fake domain description."
+                               :domain_label "fake-domain"
+                               :ranked payload}
                      :usage {:total-tokens 100}
                      :model (:model options)})]
       (f))))

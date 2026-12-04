@@ -38,8 +38,8 @@
                           {:provider :openrouter :protocol :decision :model "typesafe/jev-1.13"
                            :config {:api-key (System/getenv "OPENROUTER_API_KEY")}}))
 
-(defn- enable-living-description! [ctx]
-  (h/run-and-apply! ctx {:command/name :ontology/set-living-description-enabled
+(defn- enable-learning-judges! [ctx]
+  (h/run-and-apply! ctx {:command/name :evaluation/set-learning-judges-enabled
                          :command/id (random-uuid)
                          :command/timestamp (time/now)
                          :enabled? true})
@@ -71,7 +71,7 @@
   (with-live
     (register-providers!)
     (h/with-async-test-context [ctx]
-      (enable-living-description! ctx)
+      (enable-learning-judges! ctx)
       (let [sheet-id (sheet/build-workflow!
                       ctx (host-workflow "live-feedback-judge" {:type :grounding}))
             result (sheet/execute ctx sheet-id
@@ -97,7 +97,7 @@
   (with-live
     (register-providers!)
     (h/with-async-test-context [ctx]
-      (enable-living-description! ctx)
+      (enable-learning-judges! ctx)
       (let [judge {:type :grounding :model "live-jev"
                    :rubric {:criterion "Is the category supported by the ticket text?"
                             :stance "Be exacting."

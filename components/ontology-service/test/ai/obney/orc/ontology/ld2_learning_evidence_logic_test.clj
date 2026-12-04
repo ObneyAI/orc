@@ -114,7 +114,7 @@
                 {:error (:error terminal) :model "some-model"
                  :predicted-prompt-tokens 411000 :budget-tokens 327681})]
       (doseq [part ["exceeded the model's context limit" "some-model" "411000" "327681"
-                    ":ontology/set-evidence-token-budget" "model with a larger context"
+                    ":living-description/set-evidence-token-budget" "model with a larger context"
                     (:error terminal)]]
         (is (str/includes? msg part) part)))))
 
@@ -218,26 +218,31 @@
       (is (= 19 (:raw-response-chars fact)))
       (is (= "bad" (:error fact))))))
 
-(deftest both-reflection-instructions-forbid-copying-recorded-data
-  (doseq [[nm sym] [["reflection-instruction" 'reflection-instruction]
-                    ["claim-reflection-instruction" 'claim-reflection-instruction]]]
-    (let [text @(ns-resolve 'ai.obney.orc.ontology.core.logic sym)]
-      (testing nm
+(deftest every-reflection-instruction-forbids-copying-recorded-data
+  (doseq [kind [nil :node-type :node-instance :tree-fingerprint :behavior :workflow]]
+    (let [text (@#'logic/claim-reflection-instruction-for kind)]
+      (testing (str "claim reflection instruction, kind " kind)
         (is (re-find #"(?i)patterns and causes" text))
         (is (re-find #"(?i)never copy" text))
         (is (str/includes? text ":learning-runs")
             "the instruction names the new input")))))
 
 (deftest the-reflection-workflows-read-the-learning-runs
-  (doseq [wf [(logic/reflection-workflow nil) (logic/claim-reflection-workflow nil)]]
+  (doseq [wf [(logic/claim-reflection-workflow nil) (logic/claim-reflection-workflow nil nil :workflow)]]
     (is (some #{:learning-runs} (tree-seq coll? seq wf))
         "the workflow declares :learning-runs among its reads")))
 
 (deftest prompt-assembly-pins-are-rebanked-for-the-new-instruction
   (testing "the banked CC-21 overhead is 9,000 chars under the ORIGINAL instructions; the growth since is added exactly, so the predictor stays conservative"
     (is (= 9000 @#'logic/evidence-prompt-overhead-chars))
-    (is (= 5251 @#'logic/banked-reflection-instruction-chars))
     (is (= 3920 @#'logic/banked-claim-reflection-instruction-chars))
-    (is (= (+ 9000 (max (- (count @#'logic/reflection-instruction) 5251)
-                        (- (count @#'logic/claim-reflection-instruction) 3920)))
-           (:overhead-chars (logic/evidence-density-constants :node-type))))))
+    (is (= (+ 9000 (- (apply max (map #(count (@#'logic/claim-reflection-instruction-for %))
+                                      [nil :node-type :node-instance :tree-fingerprint :behavior]))
+                      3920))
+           (:overhead-chars (logic/evidence-density-constants :node-type)))
+        "the growth is the longest claim instruction, a framed one: the framing is part of the prompt")
+    (is (= (+ 9000
+              (- (count (@#'logic/claim-reflection-instruction-for :workflow)) 3920)
+              @#'logic/workflow-summary-schema-chars)
+           (:overhead-chars (logic/evidence-density-constants :workflow)))
+        "a tree summary's overhead is its own framed instruction and the shape of its two summary inputs")))

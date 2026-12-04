@@ -26,6 +26,7 @@
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
+            [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.query-processor.interface :as qp]
@@ -64,7 +65,7 @@
    `{:processor-names #{:ontology/on-tree-class-check-harvest}}` starts the
    same event store + read-model plumbing with only the processor under test.
    The harvest processor is subscribed to
-   :ontology/task-classified, so in a processor-full context a class
+   :classification/task-classified, so in a processor-full context a class
    auto-harvests the instant it crosses the gate MID-FIXTURE — which makes any
    fixture whose LATER occurrences carry the signal under test untestable (the
    mint fires before the fixture finishes). Read-models are projected on demand
@@ -75,7 +76,7 @@
    (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/el4-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -121,12 +122,23 @@
                 {:processor-names #{:ontology/on-tree-class-check-harvest}})]
      (try ~@body (finally (stop-context ~sym)))))
 
+(defn- set-learning! [ctx on?]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? on?}))
+  (is (= on? (evaluation/get-learning-judges-enabled? ctx))))
+
+(defn- events-of [ctx type]
+  (into [] (es/read (:event-store ctx) {:types #{type} :tenant-id (:tenant-id ctx)})))
+
 (defn- classify!
   ([ctx sheet-id tree-class-id] (classify! ctx sheet-id tree-class-id (random-uuid)))
   ([ctx sheet-id tree-class-id tick-id]
    (cp/process-command
      (assoc ctx :command
-            {:command/name :ontology/assign-task-class
+            {:command/name :classification/assign-task-class
              :command/id (random-uuid)
              :command/timestamp (time/now)
              :source-sheet-id sheet-id
@@ -143,7 +155,7 @@
    (:event-store ctx)
    {:tenant-id (:tenant-id ctx)
     :events [(es/->event
-              {:type :ontology/tree-class-occurrence-recorded
+              {:type :harvest/tree-class-occurrence-recorded
                :tags #{[:tick tick-id] [:description-target class-id]}
                :body {:source-sheet-id sheet-id
                       :source-tick-id tick-id
@@ -251,7 +263,7 @@
   (let [node-id (random-uuid)]
     (cp/process-command
       (assoc ctx :command
-             {:command/name :ontology/assign-task-class
+             {:command/name :classification/assign-task-class
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :source-sheet-id host-sheet
@@ -424,27 +436,17 @@
 
 
 (defn- record-tree-class-desc! [ctx class-id body]
-  (cp/process-command
-    (assoc ctx :command
-           {:command/name :ontology/record-tree-class-description
-            :command/id (random-uuid)
-            :command/timestamp (time/now)
-            :target-id class-id
-            :body body})))
+  (ontology/record-seed! ctx :tree-class {:target-id class-id :body body}))
 
 (defn- seed-parent-behavior! [ctx parent-id]
-  (cp/process-command
-    (assoc ctx :command
-           {:command/name :ontology/record-tree-description
-            :command/id (random-uuid)
-            :command/timestamp (time/now)
-            :target-id parent-id
-            :body {:capabilities ["abstract parent"]
-                   :strengths [] :weaknesses []
-                   :representative-uses [] :avoid-when []
-                   :summary "abstract behavioral parent"
-                   :version 1 :consolidated-from-event-count 1
-                   :scope :behavioral-subtree}})))
+  (ontology/record-seed! ctx :tree-fingerprint
+                         {:target-id parent-id
+                          :body {:capabilities ["abstract parent"]
+                                 :strengths [] :weaknesses []
+                                 :representative-uses [] :avoid-when []
+                                 :summary "abstract behavioral parent"
+                                 :version 1 :consolidated-from-event-count 1
+                                 :scope :behavioral-subtree}}))
 
 (defn- occurrence!
   "One real observation of a tree-class: classify + judge-score on the HOST
@@ -457,7 +459,7 @@
         node-id (random-uuid)]
     (cp/process-command
       (assoc ctx :command
-             (cond-> {:command/name :ontology/assign-task-class
+             (cond-> {:command/name :classification/assign-task-class
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :source-sheet-id sheet-id
@@ -517,7 +519,7 @@
 
 (defn- minted-harvest-events [ctx class-id]
   (->> (into [] (es/read (:event-store ctx)
-                         {:types #{:ontology/behavioral-subtree-minted}
+                         {:types #{:classification/behavioral-subtree-minted}
                           :tenant-id (:tenant-id ctx)}))
        (filter #(and (= :harvested (:provenance %))
                      (= class-id (:harvested-from-tree-class %))))))
@@ -542,9 +544,28 @@
             (is (= :behavioral-subtree (:scope desc)) "stamped :scope :behavioral-subtree")
             (is (= (:avoid-when good-body) (:avoid-when desc))
                 "consolidated :avoid-when transplanted")
-            (is (string? (:recommended-pattern desc)) "worked DSL recorded as :recommended-pattern")
+            (is (= (-> good-body :strengths first :recommended-pattern)
+                   (-> desc :strengths first :recommended-pattern))
+                "the worked DSL is the recommendation of the copied strength claim")
             (is (>= (:consolidated-from-event-count desc) 10)
                 "stamped :consolidated-from-event-count (>= gate floor) so anti-recency engages")))))))
+
+(deftest slice3-a-class-that-holds-no-claims-mints-nothing-and-its-crossing-stays-open
+  (testing "a harvest copies nothing from a class with no claims, and mints nothing then; a later occurrence re-evaluates"
+    (with-test-ctx [ctx]
+      (let [class-id (random-uuid)
+            parent-id (random-uuid)]
+        (seed-parent-behavior! ctx parent-id)
+        (record-tree-class-desc! ctx class-id (assoc good-body :capabilities [] :strengths []
+                                                     :representative-uses [] :avoid-when []))
+        (dotimes [i 12]
+          (occurrence! ctx class-id (random-uuid) "shape-A" 0.85
+                       (when (zero? i) [{:behavior-id parent-id :confidence 0.9 :reasoning "x"}])))
+        (Thread/sleep 300)
+        (processors/maybe-harvest! ctx class-id)
+        (Thread/sleep 150)
+        (is (empty? (minted-harvest-events ctx class-id)) "nothing is minted")
+        (is (false? (queries/already-harvested? ctx class-id)) "the crossing is not used up")))))
 
 (deftest slice3-fires-once-per-crossing
   (testing "a second maybe-harvest! after harvesting does NOT mint again (fire-once via class-id guard)"
@@ -599,12 +620,34 @@
 (deftest slice3-processor-drives-harvest-end-to-end
   (testing "the registered on-tree-class-check-harvest processor mints the good class from real events (no direct call)"
     (with-harvest-processor-ctx [ctx]
+      (set-learning! ctx true)
       (let [{:keys [class-id]} (setup-good-class! ctx)]
         (occurrence! ctx class-id (random-uuid) "shape-A" 0.85 nil)
         (Thread/sleep 500)
         (is (= 1 (count (minted-harvest-events ctx class-id)))
             "the processor auto-harvested the good class end-to-end")))))
 
+
+(deftest learning-off-the-harvest-processor-records-the-occurrence-and-writes-nothing-else
+  (testing "with the learning setting off, a recurring well-scored class records its occurrence but is neither harvested nor reported on"
+    (with-harvest-processor-ctx [ctx]
+      (set-learning! ctx false)
+      (let [{:keys [class-id]} (setup-good-class! ctx)]
+        (occurrence! ctx class-id (random-uuid) "shape-A" 0.85 nil)
+        (Thread/sleep 500)
+        (is (pos? (count (events-of ctx :harvest/tree-class-occurrence-recorded))))
+        (is (empty? (minted-harvest-events ctx class-id)) "nothing is harvested")
+        (is (empty? (events-of ctx :harvest/shape-coherence-reported)) "no coherence report")))))
+
+(deftest learning-on-the-harvest-processor-reports-coherence-and-harvests
+  (testing "with the learning setting on, the same recurring well-scored class is reported on and harvested"
+    (with-harvest-processor-ctx [ctx]
+      (set-learning! ctx true)
+      (let [{:keys [class-id]} (setup-good-class! ctx)]
+        (occurrence! ctx class-id (random-uuid) "shape-A" 0.85 nil)
+        (Thread/sleep 500)
+        (is (= 1 (count (minted-harvest-events ctx class-id))))
+        (is (seq (events-of ctx :harvest/shape-coherence-reported)))))))
 
 (def ^:private one-judge "quality")
 
@@ -618,7 +661,7 @@
         node-id (random-uuid)]
     (cp/process-command
       (assoc ctx :command
-             (cond-> {:command/name :ontology/assign-task-class
+             (cond-> {:command/name :classification/assign-task-class
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :source-sheet-id host-sheet
@@ -867,6 +910,7 @@
              recent occurrences are catastrophic is not minted, while a healthy class in the SAME
              context is — so the negative result is the gate, not a dead processor"
     (with-harvest-processor-ctx [ctx]
+      (set-learning! ctx true)
       (let [failing (seed-scored-class!
                       ctx (single-judge-occurrences
                             (concat (repeat 6 1.0) (repeat 14 0.0))))
@@ -1314,7 +1358,7 @@
     (with-gate-ctx [ctx]
       (let [fx @cc24-durable
             {:keys [class-id]} (seed-real-occurrences! ctx (vec (:occurrence-scores fx)))
-            state (rmp/project ctx :ontology/tree-class-judge-averages)
+            state (rmp/project ctx :harvest/tree-class-judge-averages)
             retained (get-in state [:class->recent-occurrences class-id])]
         (is (= 156 (read-models/get-tree-class-occurrence-total ctx class-id))
             "the whole real history was seeded")
@@ -1414,7 +1458,7 @@
                 node-id (random-uuid)]
             (cp/process-command
               (assoc ctx :command
-                     (cond-> {:command/name :ontology/assign-task-class
+                     (cond-> {:command/name :classification/assign-task-class
                               :command/id (random-uuid)
                               :command/timestamp (time/now)
                               :source-sheet-id host
@@ -1472,7 +1516,7 @@
     (verdict-occurrence! ctx sheet tick node class-id verdict)))
 
 (deftest rr21-coherence-report-is-bounded-to-its-own-occurrence
-  (testing "each :ontology/shape-coherence-reported reflects the measure strictly AS OF its own
+  (testing "each :harvest/shape-coherence-reported reflects the measure strictly AS OF its own
              triggering occurrence's durable position, not the store's CURRENT state at processing
              time — reproduces the scheduling-race finding deterministically: all three occurrence
              events land in the store as a BACKLOG (no processor registered) before the harvest-
@@ -1480,6 +1524,7 @@
              directly, once per occurrence, in durable order — exactly a processor that only starts
              consuming after the backlog already exists, with no async/pubsub timing involved"
     (with-test-ctx [ctx]
+      (set-learning! ctx true)
       (let [class-id (random-uuid)
             handler-fn (:handler-fn (get @tp/processor-registry* :ontology/on-tree-class-check-harvest))]
         (land-campaign! ctx class-id [["shape-x" :failure] ["shape-a" :success]] :success)
@@ -1487,13 +1532,13 @@
         (land-campaign! ctx class-id [["shape-b" :success]] :success)
         (let [occurrences (->> (into [] (es/read (:event-store ctx)
                                                  {:tenant-id (:tenant-id ctx)
-                                                  :types #{:ontology/tree-class-occurrence-recorded}}))
+                                                  :types #{:harvest/tree-class-occurrence-recorded}}))
                                (filter #(= class-id (:assigned-tree-id %))))
               _ (is (= 3 (count occurrences)) "all three occurrence events really landed before any processing")
               _ (doseq [event occurrences] (handler-fn (assoc ctx :event event)))
               reports (->> (into [] (es/read (:event-store ctx)
                                              {:tenant-id (:tenant-id ctx)
-                                              :types #{:ontology/shape-coherence-reported}}))
+                                              :types #{:harvest/shape-coherence-reported}}))
                            (filter #(= class-id (:tree-class %)))
                            (sort-by :verdict-occurrences))]
           (is (= 3 (count reports)) "one durable report per occurrence, even under a backlog")

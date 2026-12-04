@@ -51,6 +51,16 @@
                :tenants {tenant-id
                          {:tenant/last-event-id (:event/id (last events))}}}))))
 
+(defn- replayable-events
+  "The durable events a replay restores: every domain event, and Grain's append markers, which
+   record the events each append committed together. The ontology library reads an event only
+   once it finds its append's marker, so a replay without them holds back every write to the
+   learning ontology."
+  [events]
+  (filterv #(or (not= "grain" (namespace (:event/type %)))
+                (= :grain/tx (:event/type %)))
+           events))
+
 (defn- public-state [ctx sheet-id node-id tick-id ontology-id behavior-id optimization-id]
   {:sheet (sheet/get-sheet ctx sheet-id)
    :nodes (sheet/get-nodes-for-sheet ctx sheet-id)
@@ -104,7 +114,7 @@
                                   :minted-by-sheet-id sheet-id
                                   :minted-by-tick-id tick-id})
                 behavior-id (->> (:command-result/events mint-result)
-                                 (some #(when (= :ontology/behavioral-subtree-minted
+                                 (some #(when (= :classification/behavioral-subtree-minted
                                                  (:event/type %))
                                           (:target-id %))))
                 optimization (gepa/optimize!
@@ -137,9 +147,7 @@
                                        ontology-id behavior-id optimization-id)
                   replay (h/create-test-context)]
               (try
-                (let [domain-events (filterv #(not= "grain"
-                                                     (namespace (:event/type %)))
-                                             source-events)]
+                (let [domain-events (replayable-events source-events)]
                   (restore-events! replay domain-events)
                   (is (= domain-events (live/events replay))
                       "replay preserves immutable event IDs and timestamps")

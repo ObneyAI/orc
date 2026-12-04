@@ -6,9 +6,11 @@
    - Command execution helpers
    - Test data factories
    - Event assertion helpers"
-  (:require [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.read-models :as read-models]
+            [ai.obney.orc.ontology.core.queries]
             [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
@@ -29,6 +31,35 @@
           (delete-dir-recursively (.getPath child))))
       (.delete f))))
 
+(def ^:private super-classes
+  "The learning ontology's sub-class links that description search narrows by."
+  {(:behavioral-subtree learning/learning-target-classes) #{(:tree-fingerprint learning/learning-target-classes)}
+   learning/learning-domain-family-class #{(:tree-class learning/learning-target-classes)}})
+
+(defn narrow
+  "The rows a fixed table of `docs` gives a `recall-descriptions` request, as the library's search
+   answers it: a document is a candidate when its class, or a super-class of it, is one of the
+   request's `:classes` (any, when it names none) and neither it nor a super-class is one of its
+   `:exclude-classes`; the answer is the first `:k` candidates, ranked 1 to k. A document's class
+   is the one its granularity names, unless `class-of` (a function of the document) says
+   otherwise."
+  ([docs opts] (narrow docs opts (constantly nil)))
+  ([docs {:keys [classes exclude-classes k]} class-of]
+   (let [granularity-of (fn [d] (some-> (or (-> d :document-metadata :granularity)
+                                            (-> d :document_metadata :granularity))
+                                        name keyword))
+         classes-of (fn [d] (let [c (or (class-of d) (get learning/learning-target-classes (granularity-of d)))]
+                              (into #{c} (get super-classes c))))
+         wanted (set classes)
+         unwanted (set exclude-classes)]
+     (->> docs
+          (filter (fn [d] (let [cs (classes-of d)]
+                            (and (or (empty? wanted) (some wanted cs))
+                                 (not-any? unwanted cs)))))
+          (take k)
+          (map-indexed (fn [i d] (assoc d :rank (inc i))))
+          vec))))
+
 (defn create-test-context
   "Create a fresh test context with in-memory event store and LMDB cache."
   []
@@ -37,7 +68,7 @@
         event-store (es/start {:conn {:type :in-memory}
                                :event-pubsub nil
                                :logger nil})
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test"}))]
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir dir :db-name "test" :map-size (* 8 1024 1024 1024)}))]
     {:event-store event-store
      :cache cache
      :tenant-id #uuid "00000000-0000-0000-0000-000000000000"
@@ -118,71 +149,6 @@
    :broader broader
    :indicators indicators})
 
-(defn make-tree-strength-data
-  "Create tree strength data for testing."
-  [tree-id & {:keys [pattern-uri confidence evidence-trace-ids avg-score]
-              :or {pattern-uri "success:ValidationLoop"
-                   confidence 0.85
-                   evidence-trace-ids []
-                   avg-score 0.9}}]
-  {:tree-id tree-id
-   :pattern-uri pattern-uri
-   :confidence confidence
-   :evidence-trace-ids (if (empty? evidence-trace-ids)
-                         [(random-uuid)]
-                         evidence-trace-ids)
-   :avg-score avg-score})
-
-(defn make-tree-weakness-data
-  "Create tree weakness data for testing."
-  [tree-id & {:keys [failure-uri subtype-uri frequency severity triggers evidence-trace-ids]
-              :or {failure-uri "failure:Hallucination"
-                   frequency 0.3
-                   severity :high
-                   triggers ["missing context"]
-                   evidence-trace-ids []}}]
-  {:tree-id tree-id
-   :failure-uri failure-uri
-   :subtype-uri subtype-uri
-   :frequency frequency
-   :severity severity
-   :triggers triggers
-   :evidence-trace-ids (if (empty? evidence-trace-ids)
-                         [(random-uuid)]
-                         evidence-trace-ids)})
-
-(defn make-problem-mapping-data
-  "Create problem mapping data for testing."
-  [tree-id & {:keys [problem-uri success-rate execution-count]
-              :or {problem-uri "problem:Classification"
-                   success-rate 0.85
-                   execution-count 100}}]
-  {:tree-id tree-id
-   :problem-uri problem-uri
-   :success-rate success-rate
-   :execution-count execution-count})
-
-(defn make-node-pattern-data
-  "Create node pattern data for testing."
-  [node-id sheet-id & {:keys [node-type pattern-type effective? pattern-description
-                              metrics evidence-trace-ids]
-                       :or {node-type :llm
-                            pattern-type :instruction
-                            effective? true
-                            pattern-description "Use explicit output schemas"
-                            metrics {:success-rate 0.9 :avg-score 0.85}
-                            evidence-trace-ids []}}]
-  {:node-id node-id
-   :sheet-id sheet-id
-   :node-type node-type
-   :pattern-type pattern-type
-   :effective? effective?
-   :pattern-description pattern-description
-   :metrics metrics
-   :evidence-trace-ids (if (empty? evidence-trace-ids)
-                         [(random-uuid)]
-                         evidence-trace-ids)})
-
 (defn make-evaluation-data
   "Create evaluation data for testing classification."
   [& {:keys [score dimensions]
@@ -198,53 +164,3 @@
 ;; Read Model Helpers
 ;; =============================================================================
 
-(defn get-concept-count
-  "Get the number of concepts in the event store."
-  [ctx]
-  (count (rmp/project ctx :ontology/concepts)))
-
-(defn get-tree-profile
-  "Get a tree profile from the event store."
-  [ctx tree-id]
-  (read-models/get-tree-profile ctx tree-id))
-
-(defn get-node-learnings
-  "Get node learnings for a specific type."
-  [ctx node-type]
-  (read-models/get-node-type-learnings ctx node-type))
-
-;; =============================================================================
-;; Test Setup Helpers
-;; =============================================================================
-
-(defn setup-test-tree!
-  "Set up a tree with strengths, weaknesses, and problem mapping.
-   Returns the tree-id."
-  [ctx & {:keys [strengths weaknesses mappings]
-          :or {strengths 1 weaknesses 1 mappings 1}}]
-  (let [tree-id (random-uuid)]
-    (dotimes [_ strengths]
-      (run-and-apply! ctx
-                      (fn [c]
-                        (commands/ontology-record-tree-strength
-                         (assoc c :command (make-tree-strength-data tree-id))))))
-    (dotimes [_ weaknesses]
-      (run-and-apply! ctx
-                      (fn [c]
-                        (commands/ontology-record-tree-weakness
-                         (assoc c :command (make-tree-weakness-data tree-id))))))
-    (dotimes [_ mappings]
-      (run-and-apply! ctx
-                      (fn [c]
-                        (commands/ontology-record-problem-mapping
-                         (assoc c :command (make-problem-mapping-data tree-id))))))
-    tree-id))
-
-(defn setup-multiple-trees!
-  "Set up multiple trees for retrieval testing.
-   Returns vector of tree-ids."
-  [ctx n & {:keys [with-profiles?] :or {with-profiles? true}}]
-  (vec (repeatedly n
-                   #(if with-profiles?
-                      (setup-test-tree! ctx)
-                      (random-uuid)))))

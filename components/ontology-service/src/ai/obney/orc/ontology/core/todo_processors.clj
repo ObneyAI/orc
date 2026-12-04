@@ -1,18 +1,20 @@
 (ns ai.obney.orc.ontology.core.todo-processors
   "Reactive ontology learning and projection processors."
-  (:require [malli.error :as me]
+  (:require [ai.obney.orc.orc-service.interface :as names]
+            [malli.error :as me]
             [malli.core :as m]
             [ai.obney.orc.orc-service.interface :as orc]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
             [ai.obney.orc.ontology.core.read-models :as read-models]
             [ai.obney.orc.ontology.core.commands :as commands]
             [ai.obney.orc.integrations.interface :as integrations]
-            [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.orc.ontology.core.queries :as queries]
             [com.brunobonacci.mulog :as u]))
 
@@ -22,7 +24,7 @@
   [{:keys [event-store tenant-id]} {:keys [sheet-id tick-id node-id]}]
   (->> (es/read event-store
                          {:tenant-id tenant-id
-                          :types #{:ontology/task-classified}
+                          :types (names/name-types :classification/task-classified)
                           :tags #{[:tick tick-id]}})
        (reduce (fn [_ event]
                  (when (and (= sheet-id (:source-sheet-id event))
@@ -32,7 +34,7 @@
                nil)))
 
 (defn- request-consolidation!
-  "Issue a non-on-demand :ontology/request-consolidation command.
+  "Issue a non-on-demand :living-description/request-consolidation command.
    The command uses CAS on the crossing-uuid tag to enforce exactly-once
    semantics across concurrent processor handlers. A
    :cognitect.anomalies/conflict result is EXPECTED and benign — it
@@ -44,7 +46,7 @@
     (let [result (commands/run-command! context
                    {:command/id (random-uuid)
                     :command/timestamp (time/now)
-                    :command/name :ontology/request-consolidation
+                    :command/name :living-description/request-consolidation
                     :target-type target-type
                     :target-id target-id
                     :on-demand? false})]
@@ -64,7 +66,7 @@
 
 (defn- maybe-fire-consolidation!
   "If the current delta-counter for the target meets or exceeds its
-   configured threshold, emit :ontology/request-consolidation."
+   configured threshold, emit :living-description/request-consolidation."
   [context target-type target-id]
   (let [delta (read-models/get-consolidation-delta context target-type target-id)
         threshold (read-models/get-consolidation-threshold context target-type)]
@@ -94,7 +96,7 @@
     (commands/run-command! context
       {:command/id (random-uuid)
        :command/timestamp (time/now)
-       :command/name :ontology/record-relevant-learning-event
+       :command/name :living-description/record-relevant-learning-event
        :target-type target-type
        :target-id target-id
        :source-event-id source-event-id})
@@ -113,20 +115,39 @@
                  (read-models/get-tree-tracking? context target-id)))
            targets))
 
+(defn- behaviour-targets
+  "The behaviours a verdict occurrence counts toward: the behaviours its campaign's
+   classification assigned, as `[:tree-fingerprint behavior-id]` targets (a behaviour is a
+   tree-fingerprint target whose description states the scope `:behavioral-subtree`). A
+   campaign whose classification assigned no behaviour counts toward none."
+  [context event]
+  (if (names/same-name? :harvest/tree-class-occurrence-recorded (:event/type event))
+    (let [classification (completion-classification
+                           context {:sheet-id (:source-sheet-id event)
+                                    :tick-id (:source-tick-id event)
+                                    :node-id (:source-node-id event)})]
+      (into []
+            (comp (filter #(logic/behavior-description? (read-models/learning-current-description
+                                                          context :tree-fingerprint %)))
+                  (map (fn [behavior-id] [:tree-fingerprint behavior-id])))
+            (logic/assigned-behavior-ids classification)))
+    []))
+
 (defn- count-toward-targets!
   "Decide whether the source event counts. Nothing counts while the learning
    setting is off or when the event belongs to work done for an assessment or an
    optimization; otherwise each target the event is relevant to records one
    relevant learning event and is checked against its threshold. A change of a
    node summary counts toward its workflow only while tree tracking is on for
-   it."
+   it. A verdict occurrence also counts toward each behaviour its classification
+   assigned."
   [context]
   (let [{:keys [event]} context
         targets (tracked-targets context (logic/relevant-learning-targets event))]
     (when (and (seq targets)
-               (read-models/get-living-description-enabled? context)
+               (logic/learning-setting-on? context)
                (not (under-an-origin? context event)))
-      (doseq [[target-type target-id] targets]
+      (doseq [[target-type target-id] (into targets (behaviour-targets context event))]
         (record-relevant-learning-event! context target-type target-id (:event/id event))
         (maybe-fire-consolidation! context target-type target-id)))))
 
@@ -137,8 +158,10 @@
   (count-toward-targets! context))
 
 (defn on-node-summary-updated
-  "Threshold-trigger logic for :ontology/node-instance-description-updated. A
-   changed node summary of a tracked workflow counts toward the workflow's tree
+  "Threshold-trigger logic for :living-description/node-instance-description-updated and for
+   a claim decision on a node instance, which is how a node summary changes once its node
+   instance holds claims (the conversion of a whole body is not a change).
+   A changed node summary of a tracked workflow counts toward the workflow's tree
    summary, once per change: the relevant learning event is fenced on the
    change's own event id, so a delivery repeated or handled concurrently
    records nothing further."
@@ -189,12 +212,12 @@
    deltas share one retry path."
   [context class-id build-deltas]
   (loop [attempt 0]
-    (let [claims (read-models/get-claims context :tree-class class-id)
-          version (read-models/get-claim-set-version context :tree-class class-id)
+    (let [version (read-models/get-claim-set-version context :tree-class class-id)
+          claims (read-models/learning-claims context :tree-class class-id)
           deltas (build-deltas claims)]
       (when (seq deltas)
         (let [result (commands/run-command! context
-                       {:command/name :ontology/record-claim-deltas
+                       {:command/name :living-description/record-claim-deltas
                         :command/id (random-uuid)
                         :command/timestamp (time/now)
                         :granularity :tree-class
@@ -219,6 +242,51 @@
                 result)
 
             :else result))))))
+
+(defn- enrichment-plan
+  "What `enrich-tree-class-with-emitted-dsl!` would do for one Phase-2
+   completion event: nil when it would record nothing, `{:skip :legacy-body
+   :class-id class-id}` when the target holds only a pre-claim body, otherwise
+   `{:class-id :kind :trait :source-text :tree-fingerprint :status
+   :source-sheet-id}`. Reads only; the writer and `await-tree-enrichment` both
+   decide through it, so a researcher never waits for a decision that
+   will not be made."
+  [context event]
+  (let [{:keys [generated-tree source-sheet-id source-tick-id
+                status tree-fingerprint]} event
+        source-text (logic/emitted-tree-source-text event)]
+    (when (and (some? generated-tree) (some? source-sheet-id) (some? status)
+               (some? tree-fingerprint) (some? source-text))
+      (when-let [class-id (read-models/get-tree-class-for-occurrence
+                            context source-sheet-id source-tick-id)]
+        (let [claims (read-models/learning-claims context :tree-class class-id)
+              legacy-only? (and (logic/legacy-knowledge?
+                                  (read-models/learning-current-description context :tree-class class-id))
+                                (empty? claims))]
+          (if legacy-only?
+            {:skip :legacy-body :class-id class-id}
+            (let [success? (= :success status)]
+              {:class-id class-id
+               :kind (if success? :strength :weakness)
+               :trait (if success?
+                        (logic/worked-pattern-trait tree-fingerprint)
+                        (logic/failed-shape-trait tree-fingerprint))
+               :source-text source-text
+               :tree-fingerprint tree-fingerprint
+               :status status
+               :source-sheet-id source-sheet-id})))))))
+
+(defn- record-enrichment-considered!
+  "O8: record that the enrichment of `class-id` from the Phase-2 tree of `tick-id`
+   has been decided."
+  [context tick-id class-id]
+  (when (and (some? tick-id) (some? class-id))
+    (commands/run-command! context
+      {:command/name :living-description/record-tree-enrichment-considered
+       :command/id (random-uuid)
+       :command/timestamp (time/now)
+       :tick-id tick-id
+       :class-id class-id})))
 
 (defn enrich-tree-class-with-emitted-dsl!
   "CV-2/RR-20: on a completion event carrying :generated-tree +
@@ -250,35 +318,86 @@
        than through the model. Converting such a target is CC-5's backfill (at
        the consolidation boundary) and CC-12's migration (in bulk); it is not
        this writer's to do, and doing it here would put a third writer on the
-       slot the whole slice exists to reduce to one."
+       slot the whole slice exists to reduce to one.
+
+   O8: when it recorded (or tried to record) a claim, it then records the
+   decision as :living-description/tree-enrichment-considered, tagged with
+   the Phase-2 tick, so a researcher that completed that tree can wait for
+   the decision (`await-tree-enrichment`)."
   [{:keys [event] :as context}]
-  (let [{:keys [generated-tree source-sheet-id source-tick-id
-                status tree-fingerprint]} event
-        source-text (logic/emitted-tree-source-text event)]
-    (when (and (some? generated-tree) (some? source-sheet-id) (some? status)
-               (some? tree-fingerprint) (some? source-text))
-      (when-let [class-id (read-models/get-tree-class-for-occurrence
-                            context source-sheet-id source-tick-id)]
-        (let [claims (read-models/get-claims context :tree-class class-id)
-              legacy-only? (and (some? (read-models/get-description context :tree-class class-id))
-                                (empty? claims))]
-          (if legacy-only?
-            (u/log :ai.obney.orc.ontology.core.todo-processors/enrichment-skipped-legacy-body
-                   :class-id class-id
-                   :note "target still holds a pre-claim body; CC-5/CC-12 convert it")
-            (let [kind (if (= :success status) :strength :weakness)
-                  trait (if (= :success status)
-                          (logic/worked-pattern-trait tree-fingerprint)
-                          (logic/failed-shape-trait tree-fingerprint))]
-              (u/log :ai.obney.orc.ontology.core.todo-processors/enriching-tree-class-with-emitted-dsl
-                     :class-id class-id :source-sheet-id source-sheet-id
-                     :status status :tree-fingerprint tree-fingerprint)
-              (record-claim-deltas-with-retry!
-               context class-id
-               (fn [fresh-claims]
-                 [(logic/shape-delta (logic/shape-claim fresh-claims kind trait)
-                               kind trait source-text
-                               :emitted-artifact-outcome)])))))))))
+  (when-let [{:keys [skip class-id kind trait source-text
+                     tree-fingerprint status source-sheet-id]}
+             (enrichment-plan context event)]
+    (if (= :legacy-body skip)
+      (u/log :ai.obney.orc.ontology.core.todo-processors/enrichment-skipped-legacy-body
+             :class-id class-id
+             :note "target still holds a pre-claim body; CC-5/CC-12 convert it")
+      (do
+        (u/log :ai.obney.orc.ontology.core.todo-processors/enriching-tree-class-with-emitted-dsl
+               :class-id class-id :source-sheet-id source-sheet-id
+               :status status :tree-fingerprint tree-fingerprint)
+        (try
+          (record-claim-deltas-with-retry!
+           context class-id
+           (fn [fresh-claims]
+             [(logic/shape-delta (logic/shape-claim fresh-claims kind trait)
+                           kind trait source-text
+                           :emitted-artifact-outcome)]))
+          (finally
+            (record-enrichment-considered! context (:tick-id event) class-id)))))))
+
+(def default-enrichment-wait-ms
+  "O8: how long a researcher waits for the enrichment decision about the tree
+   it just completed before it goes on without it."
+  3000)
+
+(def ^:private enrichment-poll-ms 20)
+
+(defn- enrichment-considered?
+  [{:keys [event-store tenant-id]} tick-id]
+  (boolean (seq (into [] (es/read event-store
+                                  {:tenant-id tenant-id
+                                   :types #{:living-description/tree-enrichment-considered}
+                                   :tags #{[:enriched-tick tick-id]}})))))
+
+(defn await-tree-enrichment
+  "O8: wait until the enrichment decision about the Phase-2 tree that ran as
+   `tick-id` has been recorded, so a researcher that reads descriptions next
+   reads what its own tree taught. Opts: `:timeout-ms` (default
+   `default-enrichment-wait-ms`), and the injected `:sleep-fn` (default
+   `Thread/sleep`) and `:now-ms-fn` (default `System/currentTimeMillis`).
+
+   Returns `:nothing-to-record` at once when enrichment has nothing to
+   record for that tree or the learning setting is off (enrichment then
+   writes nothing, so there is no decision to wait for), `:considered` once the decision is recorded, and
+   `:timed-out` past the bound (logged as `enrichment-wait-missed`; the caller
+   goes on). It never waits longer than the bound."
+  [context tick-id {:keys [timeout-ms sleep-fn now-ms-fn]
+                    :or {timeout-ms default-enrichment-wait-ms
+                         sleep-fn #(Thread/sleep (long %))
+                         now-ms-fn #(System/currentTimeMillis)}}]
+  (let [bookend (when (logic/learning-setting-on? context)
+                  (first (into [] (es/read (:event-store context)
+                                           {:tenant-id (:tenant-id context)
+                                            :types #{:sheet/rlm-tree-execution-completed}
+                                            :tags #{[:tick tick-id]}}))))
+        plan (when bookend (enrichment-plan context bookend))]
+    (if (or (nil? plan) (:skip plan))
+      :nothing-to-record
+      (let [deadline (+ (long (now-ms-fn)) (long timeout-ms))]
+        (loop []
+          (cond
+            (enrichment-considered? context tick-id) :considered
+
+            (>= (long (now-ms-fn)) deadline)
+            (do (u/log :ai.obney.orc.ontology.core.todo-processors/enrichment-wait-missed
+                       :tick-id tick-id
+                       :class-id (:class-id plan)
+                       :timeout-ms timeout-ms
+                       :note "the researcher went on without the enrichment decision")
+                :timed-out)
+
+            :else (do (sleep-fn enrichment-poll-ms) (recur))))))))
 
 (defn- success-bookend-fingerprints
   "RR-20 + RR-23: distinct :tree-fingerprint values among :success Phase-2
@@ -323,19 +442,17 @@
 
 (defn corroborate-worked-patterns-from-occurrence!
   "RR-20 (exact behavioral change 4 — the selector's preference): when a
-   campaign's DURABLE verdict (RR-19's :ontology/tree-class-occurrence-recorded)
+   campaign's DURABLE verdict (RR-19's :harvest/tree-class-occurrence-recorded)
    is :success, REINFORCE (never create) the matching shape claim(s) — one
    :support delta per distinct :success-bookend fingerprint attributed to this
    occurrence.
 
    This is what makes 'prefer success-backed shapes corroborated by verdict
-   occurrences over bare emitted artefacts' concrete WITHOUT touching
-   `harvest/best-recommended-pattern`'s signature or adding a field to the
-   assembled strength entry: a shape corroborated by BOTH its own bookend AND
+   occurrences over bare emitted artefacts' concrete without adding a field to
+   the assembled strength entry: a shape corroborated by BOTH its own bookend AND
    the campaign's terminal verdict accumulates strictly more earned support
-   (hence higher `:confidence`) than a bookend-only shape, so the selector's
-   existing confidence-ranked sort already prefers it. `harvest-body` stays
-   exactly `[desc occurrences]`, as the propagated RR-20 contract fixes it.
+   (hence higher `:confidence`) than a bookend-only shape, so the description's
+   strengths, ordered by earned support, list it first.
 
    Never creates a claim — `on-emit-enrich-tree-class` (the bookend processor)
    is the sole creator of a shape claim. If this fires before that write has
@@ -365,280 +482,12 @@
                                       :campaign-verdict))))
                    fingerprints))))))))
 
-(defn- collect-current-descriptions
-  "Project the descriptions read-model and flatten into a vector of
-   document records. Each record: {:granularity :target-id :body
-   :recorded-at}. Used by the rebuild path to construct the ColBERT
-   document collection + per-document metadata."
-  [ctx]
-  (let [state (rmp/project ctx :ontology/descriptions)]
-    (vec
-      (for [[granularity by-target] state
-            [target-id {:keys [current history]}] by-target
-            :when current]
-        {:granularity granularity
-         :target-id target-id
-         :body current
-         :recorded-at (some-> history last :recorded-at)}))))
-
-(defn- dispatch-create-index!
-  "Build the document collection and dispatch the :colbert/create-index
-   defcommand. Extracted so both the gated path (maybe-rebuild!) and the
-   forced path (force-rebuild!) share the same dispatch — keeps the
-   :split-documents? / :max-document-length / :model-name knobs in one
-   place."
-  [context descriptions reason-metadata]
-  (if-not (integrations/capability :colbert :create-index!)
-    (u/log :ai.obney.orc.ontology.core.todo-processors/reindex-skipped-no-colbert
-           :reason "colbert component not on classpath")
-    (let [{:keys [collection document-ids document-metadatas]}
-          (logic/build-document-collection descriptions)]
-    (u/log :ai.obney.orc.ontology.core.todo-processors/reindex-triggered
-           :document-count (count collection)
-           :reason-metadata reason-metadata)
-    (try
-      (cp/process-command
-        (assoc context :command
-               {:command/name :colbert/create-index
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :collection collection
-                :index-name logic/ontology-descriptions-index-name
-                :document-ids document-ids
-                :document-metadatas document-metadatas
-                :model-name "colbert-ir/colbertv2.0"
-                :split-documents? true
-                :max-document-length 256}))
-      (catch Exception e
-        (u/log :ai.obney.orc.ontology.core.todo-processors/reindex-failed
-               :error (.getMessage e)))))))
-
-(defn- run-rebuild-pass!
-  "One read-decide-dispatch pass. Returns nil. Reads the authoritative
-   reindex-state (the read-model revalidates with l1-ttl 0) so each pass
-   sees every event appended so far, including a prior pass's
-   :colbert/index-created reset."
-  [context]
-  (let [reindex-state (read-models/get-reindex-state context)
-        reindex-config (read-models/get-reindex-config context)
-        descriptions (collect-current-descriptions context)]
-    (when (logic/should-rebuild? reindex-state reindex-config (count descriptions))
-      (dispatch-create-index! context descriptions
-        {:event-count (:events-since-last-rebuild reindex-state)
-         :threshold (:reindex-threshold-events reindex-config)
-         :cold-start? (not (:index-built? reindex-state))}))))
-
-(defn maybe-rebuild!
-  "Read reindex-state + config; if the trigger conditions are met, build
-   the document collection from the current descriptions read-model and
-   dispatch the :colbert/create-index command. The
-   :colbert/index-created event emitted by the command handler is what
-   resets the counter via the reindex-state projection.
-
-   We dispatch via the command processor (NOT colbert/create-index!
-   directly) because the interface fn bypasses event emission — it
-   returns the bridge result but never emits :colbert/index-created.
-   The defcommand is the only path that emits the event.
-
-   Concurrency: grain runs one handler thread per event, so this is
-   wrapped in a per-(tenant,index) coalescing latch with re-check (see
-   `reindex-latches*`). A concurrent burst of description-updated events
-   collapses into a single rebuild — the winning thread re-reads and
-   re-decides until no peer has marked work pending, which both coalesces
-   redundant rebuilds and guarantees the threshold-crossing event is
-   never lost."
-  [context]
-  (let [latch (logic/reindex-latch [(:tenant-id context) logic/ontology-descriptions-index-name])
-        [old _] (swap-vals! latch (fn [{:keys [running?] :as s}]
-                                    (if running?
-                                      (assoc s :dirty? true)
-                                      {:running? true :dirty? false})))]
-    (when-not (:running? old)
-      (try
-        (loop []
-          (swap! latch assoc :dirty? false)
-          (run-rebuild-pass! context)
-          (let [[before _] (swap-vals! latch
-                                       (fn [s] (if (:dirty? s)
-                                                 (assoc s :dirty? false)
-                                                 {:running? false :dirty? false})))]
-            (when (:dirty? before) (recur))))
-        (catch Throwable t
-          (reset! latch {:running? false :dirty? false})
-          (throw t))))))
-
-(defn force-rebuild!
-  "QP-3: dispatch :colbert/create-index unconditionally, bypassing the
-   should-rebuild? gate. Used by the mint-triggered re-index path so a
-   single behavioral mint surfaces on the next classify-behaviors call
-   instead of waiting for the threshold (default 10 events).
-
-   Safe to call even when no descriptions exist — the dispatch becomes
-   a no-op rebuild of an empty corpus (the defcommand handles it).
-   Mints are low-frequency, so per-mint rebuild cost is bounded."
-  [context]
-  (let [descriptions (collect-current-descriptions context)]
-    (dispatch-create-index! context descriptions
-      {:forced? true
-       :document-count (count descriptions)})))
-
-(defn- ensure-system-ontology!
-  [context ontology-id name scope base-uri]
-  (when-not (read-models/ontology-exists? context ontology-id)
-    (cp/process-command
-     (assoc context :command
-            {:command/name :ontology/create-ontology
-             :command/id ontology-id
-             :command/timestamp (time/now)
-             :name name
-             :scope scope
-             :description (str "ORC managed " name)
-             :base-uri base-uri}))))
-
-(defn- ensure-tree-class-concept!
-  "If a concept with the given target-id's URI doesn't exist in the
-   concepts read-model, dispatch :ontology/create-concept to bring it
-   into existence. Returns the URI."
-  [context target-id]
-  (let [uri (logic/todo-processors-tree-class-uri target-id)
-        concepts (rmp/project context :ontology/concepts)]
-    (when-not (contains? concepts uri)
-      (ensure-system-ontology! context logic/todo-processors-tree-class-ontology-id
-                               "Tree class ontology" :tree-class "tree-class:")
-      (cp/process-command
-        (assoc context :command
-               {:command/name :ontology/create-concept
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :ontology-id logic/todo-processors-tree-class-ontology-id
-                :uri uri
-                :label (str target-id)
-                :description (str "Tree-class concept for " target-id)
-                :scope :tree-class
-                :broader []
-                :indicators []
-                :provenance {:kind :system-static}})))
-    uri))
-
-(defn on-tree-description-updated-project-concept
-  "C-2d-1: when a :ontology/tree-description-updated event with a
-   :parent-tree-id lands, project the parent/child relationship into
-   the :ontology/concepts graph as a skos:broader link. Lazy-init both
-   concepts. Idempotent — re-running on the same event sees the
-   existing :broader link and skips the redundant emit.
-
-   Note: :parent-tree-id lives in the event's :body (alongside
-   :capabilities/:strengths/:summary/etc.), not at the top level —
-   matches the description-body shape stored in :ontology/descriptions."
-  [{:keys [event] :as context}]
-  (let [body (:body event)
-        parent-tree-id (:parent-tree-id body)]
-    (when (and parent-tree-id
-               (= :tree-fingerprint (:target-type event)))
-      (let [target-uri (ensure-tree-class-concept! context (:target-id event))
-            parent-uri (ensure-tree-class-concept! context parent-tree-id)
-            concepts (rmp/project context :ontology/concepts)
-            already-linked? (contains? (get-in concepts [target-uri :broader])
-                                       parent-uri)]
-        (when-not already-linked?
-          (cp/process-command
-            (assoc context :command
-                   {:command/name :ontology/create-relationship
-                    :command/id (random-uuid)
-                    :command/timestamp (time/now)
-                    :source-ontology-id logic/todo-processors-tree-class-ontology-id
-                    :target-ontology-id logic/todo-processors-tree-class-ontology-id
-                    :source-uri target-uri
-                    :target-uri parent-uri
-                    :predicate "skos:broader"})))))))
-
-(defn- ensure-behavioral-subtree-concept!
-  "If a behavioral-subtree concept with the given target-id's URI
-   doesn't exist in the concepts read-model, dispatch
-   :ontology/create-concept to bring it into existence. Returns the URI."
-  [context target-id]
-  (let [uri (logic/todo-processors-behavioral-subtree-uri target-id)
-        concepts (rmp/project context :ontology/concepts)]
-    (when-not (contains? concepts uri)
-      (ensure-system-ontology! context logic/behavioral-subtree-ontology-id
-                               "Behavioral subtree ontology" :behavioral-subtree
-                               "behavioral-subtree:")
-      (cp/process-command
-        (assoc context :command
-               {:command/name :ontology/create-concept
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :ontology-id logic/behavioral-subtree-ontology-id
-                :uri uri
-                :label (str target-id)
-                :description (str "Behavioral subtree concept for " target-id)
-                :scope :behavioral-subtree
-                :broader []
-                :indicators []
-                :provenance {:kind :system-static}})))
-    uri))
-
-(defn on-behavioral-subtree-description-updated-project-concept
-  "R05a: when a :ontology/tree-description-updated event with
-   :scope :behavioral-subtree lands, project:
-   1. The behavioral-subtree concept itself (lazy-create at the
-      behavioral-subtree:<target-id> URI).
-   2. SKOS broader link to :parent-behavior when present.
-   3. behavior:composes-into edges to each entry in :composes-into.
-
-   Idempotent — re-running on the same event observes the existing
-   concept/edges and skips redundant emits. Doesn't fire on
-   :scope :tree-class events (those belong to C-2d-1's processor)."
-  [{:keys [event] :as context}]
-  (let [body (:body event)]
-    (when (and (= :tree-fingerprint (:target-type event))
-               (= :behavioral-subtree (:scope body)))
-      (let [target-uri (ensure-behavioral-subtree-concept! context (:target-id event))
-            parent-behavior (:parent-behavior body)
-            composes-into (:composes-into body)]
-
-        (when parent-behavior
-          (let [parent-uri (ensure-behavioral-subtree-concept! context parent-behavior)
-                concepts (rmp/project context :ontology/concepts)
-                already-linked? (contains? (get-in concepts [target-uri :broader])
-                                           parent-uri)]
-            (when-not already-linked?
-              (cp/process-command
-                (assoc context :command
-                       {:command/name :ontology/create-relationship
-                        :command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :source-ontology-id logic/behavioral-subtree-ontology-id
-                        :target-ontology-id logic/behavioral-subtree-ontology-id
-                        :source-uri target-uri
-                        :target-uri parent-uri
-                        :predicate "skos:broader"})))))
-
-        (doseq [shell-id composes-into]
-          (let [shell-uri (logic/todo-processors-tree-class-uri shell-id)
-                _ (ensure-tree-class-concept! context shell-id)
-                concepts (rmp/project context :ontology/concepts)
-                already-linked? (contains?
-                                  (get-in concepts [target-uri :composes-into])
-                                  shell-uri)]
-            (when-not already-linked?
-              (cp/process-command
-                (assoc context :command
-                       {:command/name :ontology/create-relationship
-                        :command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :source-ontology-id logic/behavioral-subtree-ontology-id
-                        :target-ontology-id logic/todo-processors-tree-class-ontology-id
-                        :source-uri target-uri
-                        :target-uri shell-uri
-                        :predicate "behavior:composes-into"})))))))))
-
 ;; --- Harvest ---
 
 (defn- mint-harvested! [ctx class-id body parent-behavior]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/mint-behavioral-subtree
+           {:command/name :classification/mint-behavioral-subtree
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :name (logic/harvest-name class-id)
@@ -651,7 +500,12 @@
   "The harvest decision for one :tree-class. Cheap pre-gate first (recurring
    volume + not-already-harvested), then the full conservative gate + mint.
    Idempotent: fires ONCE per class (the class-id guard). No-op below the
-   gate — the conservative bar IS the safety."
+   gate — the conservative bar IS the safety.
+
+   A harvest copies the class's claims into the behavior it mints, so a class a tenant
+   recorded as a whole body is converted to claims first, as a consolidation converts it
+   (`maybe-backfill-legacy-body!`). A class that holds no claims then is not harvested: nothing is
+   minted and the crossing stays open, so a later occurrence evaluates it again."
   ([ctx class-id] (maybe-harvest! ctx class-id logic/default-harvest-config))
   ([ctx class-id config]
    (let [occurrences (read-models/get-tree-class-occurrence-total ctx class-id)]
@@ -687,12 +541,18 @@
                 :lifetime-judge-averages judge-avgs
                 :candidate? (:candidate? report))
          (when (:candidate? report)
-           (let [desc (read-models/get-description ctx :tree-class class-id)
+           (commands/convert-whole-body! ctx :tree-class class-id)
+           (let [desc (read-models/learning-current-description ctx :tree-class class-id)
                  parent (queries/nearest-abstract-behavior ctx class-id)
-                 body (queries/harvest-body ctx desc occurrences class-id)]
+                 body (logic/harvest-body ctx desc occurrences class-id)]
              (cond
                (nil? body)
                (u/log :ai.obney.orc.ontology.core.harvest/harvest-skipped-no-description :class-id class-id)
+
+               (empty? (read-models/learning-claims ctx :tree-class class-id))
+               (u/log :ai.obney.orc.ontology.core.harvest/harvest-skipped-no-claims
+                      :class-id class-id
+                      :note "the class holds no claims to copy: nothing is minted and the crossing stays open")
 
                (nil? parent)
                (u/log :ai.obney.orc.ontology.core.harvest/harvest-skipped-no-parent
@@ -712,7 +572,7 @@
                    (mint-harvested! ctx class-id body parent))))))))))
 
 (defn report-shape-coherence!
-  "RR-21: dispatch the durable :ontology/report-shape-coherence command for
+  "RR-21: dispatch the durable :harvest/report-shape-coherence command for
    ONE verdict occurrence. `source-occurrence-event-id` is that occurrence
    event's own `:event/id` (UUIDv7, durably time-ordered) — the identity the
    command bounds its measure to (see `harvest/class-occurrences-through`),
@@ -727,7 +587,7 @@
   [ctx class-id source-sheet-id source-tick-id source-occurrence-event-id]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/report-shape-coherence
+           {:command/name :harvest/report-shape-coherence
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :tree-class class-id
@@ -756,7 +616,7 @@
 
 (defn- evidence-budget
   "The evidence budget for one consolidation: the tenant's
-   :ontology/set-evidence-token-budget when set, else the derived default
+   :living-description/set-evidence-token-budget when set, else the derived default
    (`logic/default-evidence-token-budget`). A context that cannot reach the
    read model falls back to the default, loudly."
   [ctx target-type target-id]
@@ -765,7 +625,7 @@
 
 (defn- evidence-fact-share
   "The evidence fact share for one consolidation: the tenant's
-   :ontology/set-evidence-fact-share when set (0 included), else
+   :living-description/set-evidence-fact-share when set (0 included), else
    `logic/default-evidence-fact-share`. A context that cannot reach the read
    model falls back to the default, loudly."
   [ctx target-type target-id]
@@ -773,14 +633,14 @@
     (if (some? share) share logic/default-evidence-fact-share)))
 
 (defn- record-evidence-exclusion!
-  "Dispatch ONE durable :ontology/reflection-evidence-excluded record. Guarded:
+  "Dispatch ONE durable :living-description/reflection-evidence-excluded record. Guarded:
    an exclusion record that cannot be written must not take the consolidation
    down with it — the selection result still stands, and the failure is LOUD."
   [ctx target-type target-id fields]
   (try
     (let [result (cp/process-command
                    (assoc ctx :command
-                          (cond-> (merge {:command/name :ontology/record-reflection-evidence-exclusion
+                          (cond-> (merge {:command/name :living-description/record-reflection-evidence-exclusion
                                           :command/id (random-uuid)
                                           :command/timestamp (time/now)
                                           :target-type target-type
@@ -802,7 +662,7 @@
    return its `:selected` half.
 
    PR-2: a non-empty `:excluded` half lands as ONE durable compact
-   :ontology/reflection-evidence-excluded event (counts + the excluded
+   :living-description/reflection-evidence-excluded event (counts + the excluded
    range's bounds — the excluded set is the contiguous oldest prefix, so the
    bounds identify every member without restating 267-event windows), plus
    the pre-PR-2 log line. Zero exclusions dispatch NOTHING."
@@ -831,7 +691,7 @@
     selected))
 
 (defn- record-consolidation-failure-fact!
-  "Dispatch ONE durable :ontology/description-consolidation-failed record
+  "Dispatch ONE durable :living-description/consolidation-failed record
    with an already-classified {:reason :attempts (:error) (:request-id)}.
    The seam under `record-consolidation-failure!` (which classifies an
    exec-result first), used directly by PR-2's callers whose failure is not
@@ -840,7 +700,7 @@
   [context target-type target-id {:keys [reason attempts error request-id]}]
   (cp/process-command
     (assoc context :command
-           (cond-> {:command/name :ontology/record-consolidation-failure
+           (cond-> {:command/name :living-description/record-consolidation-failure
                     :command/id (random-uuid)
                     :command/timestamp (time/now)
                     :granularity target-type
@@ -852,7 +712,7 @@
 
 (defn- record-consolidation-failure!
   "Emit the durable death certificate for a terminally failed reflection —
-   ONE :ontology/description-consolidation-failed event for the whole
+   ONE :living-description/consolidation-failed event for the whole
    attempt-set, dispatched through the command processor exactly as the
    success paths dispatch their writes. Also keeps the pre-CC-28 log line
    so operators' existing ::consolidate-execution-failed searches keep
@@ -904,6 +764,92 @@
   (let [under? (origin-lookup ctx)]
     (into [] (remove #(some under? (logic/learning-source-tick-ids %))) events)))
 
+(defn- gather-classified-window-facts
+  "The classifications `task-classifieds` as FACTS, each joined to its execution outcome,
+   the judge scores of its run and its researcher iteration records (see
+   `gather-tree-class-window-facts`, which a tree class's window is, and
+   `gather-behavior-window-facts`, which a behaviour's is)."
+  [ctx task-classifieds]
+  (let [occurrence-keys (->> task-classifieds
+                             (map (juxt :source-sheet-id :source-tick-id :source-node-id))
+                             distinct)
+        executions-by-occurrence
+        (into {}
+              (keep (fn [[sheet tick _node]]
+                      (when (and sheet tick)
+                        (when-let [exec (->> (es/read (:event-store ctx)
+                                                      {:types #{:sheet/rlm-tree-execution-completed}
+                                                       :tenant-id (:tenant-id ctx)
+                                                       :tags #{[:source-tick tick]}})
+                                             (into [])
+                                             (filter #(and (= sheet (:source-sheet-id %))
+                                                           (= tick (:source-tick-id %))))
+                                             last)]
+                          [[sheet tick] exec]))))
+              occurrence-keys)
+        judge-scores-by-sheet-tick
+        (into {}
+              (keep (fn [[sheet tick _node]]
+                      (when (and sheet tick)
+                        (when-let [scores (seq (->> (es/read (:event-store ctx)
+                                                             {:types #{:judge/score-emitted}
+                                                              :tenant-id (:tenant-id ctx)
+                                                              :tags #{[:tick tick]}})
+                                                    (into [])
+                                                    (filter #(= sheet (:sheet-id %)))))]
+                          [[sheet tick] scores]))))
+              occurrence-keys)
+        iteration-records-by-campaign
+        (into {}
+              (keep (fn [[sheet tick node :as campaign-key]]
+                      (when (and sheet tick node)
+                        (let [records (->> (es/read (:event-store ctx)
+                                                    {:types #{:rlm/researcher-iteration-recorded}
+                                                     :tenant-id (:tenant-id ctx)
+                                                     :tags #{[:tick tick] [:node node]}})
+                                           (into [])
+                                           (filter #(= sheet (:sheet-id %)))
+                                           (sort-by (juxt :iteration-index :attempt-ordinal))
+                                           (mapv :iteration-record))]
+                          (when (seq records)
+                            [campaign-key records])))))
+              occurrence-keys)
+        joined (mapv (fn [tc]
+                       (let [sheet-id (:source-sheet-id tc)
+                             tick-id (:source-tick-id tc)
+                             node-id (:source-node-id tc)
+                             exec (get executions-by-occurrence [sheet-id tick-id])
+                             judge-events (get judge-scores-by-sheet-tick [sheet-id tick-id])
+                             iteration-records
+                             (get iteration-records-by-campaign
+                                  [sheet-id tick-id node-id])
+                             cleaned-tc (logic/clean-event-for-llm tc)]
+                         (with-meta
+                          (cond-> cleaned-tc
+                           (seq iteration-records)
+                           (assoc :researcher-iterations iteration-records)
+                           exec (assoc :execution
+                                       (-> exec
+                                           logic/clean-event-for-llm
+                                           (update :trajectory
+                                                   (fn [traj]
+                                                     (when (seq traj)
+                                                       (mapv (fn [t]
+                                                               (cond-> {:event-type (:event-type t)}
+                                                                 (:status t) (assoc :status (:status t))))
+                                                             traj))))))
+                           (seq judge-events)
+                           (assoc :judge-scores
+                                  (mapv (fn [j]
+                                          (select-keys j [:judge-name :judge-config
+                                                          :score :feedback :dimensions
+                                                          :emitted-at]))
+                                        judge-events)))
+                          {::raw tc
+                           ::judge-node-ids (into #{} (keep :node-id) judge-events)})))
+                     task-classifieds)]
+    joined))
+
 (defn- gather-tree-class-window-facts
   "C-Loop-1 + Gap-3: for :tree-class targets, gather task-classified
    observations JOINED to their matching
@@ -942,91 +888,33 @@
    caller here needs legacy replay (a live reflection over the current
    store), so no opt-in fallback is wired."
   [ctx target-id]
-  (let [task-classifieds (->> (es/read (:event-store ctx)
-                                       {:types #{:ontology/task-classified}
-                                        :tenant-id (:tenant-id ctx)
-                                        :tags #{[:description-target target-id]}})
-                              (into [])
-                              (filter #(= target-id (:assigned-tree-id %)))
-                              (origin-free ctx))
-        occurrence-keys (->> task-classifieds
-                             (map (juxt :source-sheet-id :source-tick-id :source-node-id))
-                             distinct)
-        executions-by-occurrence
-        (into {}
-              (keep (fn [[sheet tick _node]]
-                      (when (and sheet tick)
-                        (when-let [exec (->> (es/read (:event-store ctx)
-                                                      {:types #{:sheet/rlm-tree-execution-completed}
-                                                       :tenant-id (:tenant-id ctx)
-                                                       :tags #{[:source-tick tick]}})
-                                             (into [])
-                                             (filter #(and (= sheet (:source-sheet-id %))
-                                                           (= tick (:source-tick-id %))))
-                                             last)]
-                          [[sheet tick] exec]))))
-              occurrence-keys)
-        judge-scores-by-sheet-tick
-        (into {}
-              (keep (fn [[sheet tick _node]]
-                      (when (and sheet tick)
-                        (when-let [scores (seq (->> (es/read (:event-store ctx)
-                                                             {:types #{:judge/score-emitted}
-                                                              :tenant-id (:tenant-id ctx)
-                                                              :tags #{[:tick tick]}})
-                                                    (into [])
-                                                    (filter #(= sheet (:sheet-id %)))))]
-                          [[sheet tick] scores]))))
-              occurrence-keys)
-        iteration-records-by-campaign
-        (into {}
-              (keep (fn [[sheet tick node :as campaign-key]]
-                      (when (and sheet tick node)
-                        (when-let [records (seq (->> (es/read (:event-store ctx)
-                                                              {:types #{:rlm/researcher-iteration-recorded}
-                                                               :tenant-id (:tenant-id ctx)
-                                                               :tags #{[:tick tick] [:node node]}})
-                                                     (into [])
-                                                     (filter #(= sheet (:sheet-id %)))
-                                                     (sort-by (juxt :iteration-index :attempt-ordinal))
-                                                     (mapv :iteration-record)))]
-                          [campaign-key records]))))
-              occurrence-keys)
-        joined (mapv (fn [tc]
-                       (let [sheet-id (:source-sheet-id tc)
-                             tick-id (:source-tick-id tc)
-                             node-id (:source-node-id tc)
-                             exec (get executions-by-occurrence [sheet-id tick-id])
-                             judge-events (get judge-scores-by-sheet-tick [sheet-id tick-id])
-                             iteration-records
-                             (get iteration-records-by-campaign
-                                  [sheet-id tick-id node-id])
-                             cleaned-tc (logic/clean-event-for-llm tc)]
-                         (with-meta
-                          (cond-> cleaned-tc
-                           (seq iteration-records)
-                           (assoc :researcher-iterations iteration-records)
-                           exec (assoc :execution
-                                       (-> exec
-                                           logic/clean-event-for-llm
-                                           (update :trajectory
-                                                   (fn [traj]
-                                                     (when (seq traj)
-                                                       (mapv (fn [t]
-                                                               (cond-> {:event-type (:event-type t)}
-                                                                 (:status t) (assoc :status (:status t))))
-                                                             traj))))))
-                           (seq judge-events)
-                           (assoc :judge-scores
-                                  (mapv (fn [j]
-                                          (select-keys j [:judge-name :judge-config
-                                                          :score :feedback :dimensions
-                                                          :emitted-at]))
-                                        judge-events)))
-                          {::raw tc
-                           ::judge-node-ids (into #{} (keep :node-id) judge-events)})))
-                     task-classifieds)]
-    joined))
+  (gather-classified-window-facts
+    ctx
+    (->> (es/read (:event-store ctx)
+                  {:types (names/name-types :classification/task-classified)
+                   :tenant-id (:tenant-id ctx)
+                   :tags #{[:description-target target-id]}})
+         (into [])
+         (filter #(= target-id (:assigned-tree-id %)))
+         (origin-free ctx))))
+
+(defn- gather-behavior-window-facts
+  "The window of a behaviour: the classifications that assigned it, joined to their
+   execution outcomes and judge scores exactly as a tree class's are
+   (`gather-classified-window-facts`). A classification carries a
+   `[:description-target behavior-id]` tag for each behaviour it assigns, so the read is
+   scoped to the behaviour's own runs. Runs classified before behaviours learned carry no
+   such tag and are not counted toward the behaviour either."
+  [ctx behavior-id]
+  (gather-classified-window-facts
+    ctx
+    (->> (es/read (:event-store ctx)
+                  {:types (names/name-types :classification/task-classified)
+                   :tenant-id (:tenant-id ctx)
+                   :tags #{[:description-target behavior-id]}})
+         (into [])
+         (filter #(some #{behavior-id} (logic/assigned-behavior-ids %)))
+         (origin-free ctx))))
 
 (defn- tick-node-completions
   "The node completions of one tick, in event-store order."
@@ -1137,12 +1025,12 @@
    (the nodes of an untracked delegated workflow included, a tracked one
    summarised by its own tree summary) joined to the learning-judge results of
    the run's ticks. Runs done for an assessment or an optimization are not part of
-   the window. Each fact carries, as metadata, the run's completions (`::raw`)
-   and the node ids its judges scored (`::judge-node-ids`) so a chosen run's
-   recorded values can be resolved. The consolidation does not use this: it walks
-   the runs newest first and stops when the window is full
-   (`bounded-workflow-window`); this is the whole history, the reference the
-   bounded window is the newest suffix of."
+   the window (`under-origin-tick?`: such a run is no candidate). Each fact carries, as
+   metadata, the run's completions (`::raw`) and the node ids its judges scored
+   (`::judge-node-ids`) so a chosen run's recorded values can be resolved. The
+   consolidation does not use this: it walks the runs newest first and stops when
+   the window is full (`bounded-workflow-window`); this is the whole history, the
+   reference the bounded window is the newest suffix of."
   [ctx sheet-id]
   (into [] (keep (workflow-run-reader ctx sheet-id)) (finished-workflow-runs ctx sheet-id)))
 
@@ -1173,11 +1061,19 @@
            :excluded (cond-> (mapv (fn [run] (with-meta {:timestamp (:at run)} {::logic/unread-tick-id (:tick-id run)})) (take unread runs))
                        overflow (conj overflow)))))
 
+(defn- behavior-target?
+  "Whether the target is a behaviour: a tree-fingerprint target whose description states the
+   scope `:behavioral-subtree`."
+  [ctx target-type target-id]
+  (and (= :tree-fingerprint target-type)
+       (logic/behavior-description? (read-models/learning-current-description ctx target-type target-id))))
+
 (defn- gather-window-facts
   "Every observation of this target as a FACT (the cleaned, shape-projected
    event, with its joined judge scores), in event-store order (most recent
-   last), UNBUDGETED. Each fact carries, as metadata, the raw source event
-   (`::raw`) and the node ids its judges scored (`::judge-node-ids`) so a
+   last), UNBUDGETED. Runs done for an assessment or an optimization are not
+   observations (`origin-free`). Each fact carries, as metadata, the raw source
+   event (`::raw`) and the node ids its judges scored (`::judge-node-ids`) so a
    chosen run's recorded values can be resolved; metadata is invisible to
    equality and to the rendered prompt.
 
@@ -1188,9 +1084,11 @@
   (case target-type
     :tree-class (gather-tree-class-window-facts ctx target-id)
     :workflow (gather-workflow-window-facts ctx target-id)
+    (if (behavior-target? ctx target-type target-id)
+    (gather-behavior-window-facts ctx target-id)
     (let [event-type (logic/source-event-type-for-target target-type)
           source-events (->> (es/read (:event-store ctx)
-                                      {:types #{event-type}
+                                      {:types (names/name-types event-type)
                                        :tenant-id (:tenant-id ctx)})
                              (into [])
                              (filter #(logic/event-matches-target? target-type target-id %))
@@ -1212,7 +1110,7 @@
                                  scores)))
                   {::raw event
                    ::judge-node-ids (into #{} (keep :node-id) scores)})))
-            source-events))))
+            source-events)))))
 
 (defn- gather-recent-tree-class-events
   "The :tree-class window as budgeted FACTS — see `gather-tree-class-window-facts`."
@@ -1304,11 +1202,11 @@
   "What a tree summary reads of the level below it: the current summaries of the
    workflow's nodes, and the tree summaries of the tracked workflows it
    delegates to (which stand for those workflows' runs). Summaries are read as
-   they stand, never rebuilt from raw data."
+   they stand from the learning ontology, never rebuilt from raw data."
   [ctx sheet-id]
   (let [nodes (orc/get-nodes-for-sheet ctx sheet-id)
         node-summaries (into [] (keep (fn [node]
-                                        (when-let [summary (read-models/get-description
+                                        (when-let [summary (read-models/learning-current-description
                                                              ctx :node-instance [sheet-id (:id node)])]
                                           {:node-id (:id node) :node-name (:name node)
                                            :node-type (:type node) :body summary})))
@@ -1318,7 +1216,8 @@
                                         (keep (fn [node]
                                                 (let [child (:target-sheet-id node)]
                                                   (when (and child (read-models/get-tree-tracking? ctx child))
-                                                    (when-let [summary (read-models/get-description ctx :workflow child)]
+                                                    (when-let [summary (read-models/learning-current-description
+                                                                         ctx :workflow child)]
                                                       {:sheet-id child :node-name (:name node) :body summary}))))))
                                   nodes)]
     {:node-summaries node-summaries
@@ -1331,26 +1230,29 @@
 
 (defn- build-learning-run
   "One chosen run as a fit candidate, or `{:unavailable ref}` when its recorded
-   values cannot be read or cannot be represented; either way LOUD."
-  [ctx target-type target-id c fact]
-  (let [built (try (learning-run-candidate ctx target-type c fact)
+   values cannot be read or the model call cannot represent them; either way
+   LOUD. `run-type` is the shape of the window's source events (a behaviour's window is of
+   classifications, as a tree class's is)."
+  [ctx target-type run-type target-id c fact]
+  (let [built (try (learning-run-candidate ctx run-type c fact)
                    (catch Exception e
                      (u/log :ai.obney.orc.ontology.core.consolidator/learning-run-values-unavailable
                             :target-type target-type :target-id target-id
                             :class (:class c)
                             :error (.getMessage e))
-                     {:unavailable (assoc (logic/learning-run-ref target-type (::raw (meta fact)))
+                     {:unavailable (assoc (logic/learning-run-ref run-type (::raw (meta fact)))
                                           :class (:class c)
                                           :predicted-tokens 0
                                           :reason :values-unavailable)}))]
-    (if (or (:unavailable built) (m/validate logic/learning-run-schema (:record built)))
-      built
+    (if-let [why (and (not (:unavailable built)) (logic/unrepresentable-learning-run (:record built)))]
       (do (u/log :ai.obney.orc.ontology.core.consolidator/learning-run-values-not-representable
-                 :target-type target-type :target-id target-id :class (:class built))
+                 :target-type target-type :target-id target-id :class (:class built)
+                 :why why)
           {:unavailable (assoc (select-keys (:id built) [:sheet-id :tick-id :node-id])
                                :class (:class built)
                                :predicted-tokens 0
-                               :reason :values-not-representable)}))))
+                               :reason :values-not-representable)})
+      built)))
 
 (defn gather-learning-evidence
   "The reflection's evidence (spec contract ClaimConsolidation, invariants
@@ -1363,17 +1265,20 @@
                       with every node's recorded inputs and outputs, verbatim,
                       read from the value log; fitted into what the facts leave
                       of the budget — narrowed, then left out whole, every
-                      narrowing and exclusion recorded.
+                      narrowing and exclusion recorded. A chosen run whose
+                      recorded values the model call cannot carry is left out
+                      whole and recorded, with its reason.
 
    Also returns :budget-tokens, :predicted-prompt-tokens, :excluded-runs and
-   :narrowed-runs. ONE durable :ontology/reflection-evidence-excluded record
-   when anything was excluded or narrowed; nothing otherwise."
+   :narrowed-runs. ONE durable :living-description/reflection-evidence-excluded
+   record when anything was excluded or narrowed; nothing otherwise."
   [ctx target-type target-id]
   (let [budget (evidence-budget ctx target-type target-id)
         share (evidence-fact-share ctx target-type target-id)
         summaries (when (= :workflow target-type) (workflow-summaries ctx target-id))
         constants (cond-> (logic/evidence-density-constants target-type)
                     summaries (update :overhead-chars + (count (pr-str summaries))))
+        run-type (if (behavior-target? ctx target-type target-id) :tree-class target-type)
         read-cache (atom {})
         select-window (if (= :workflow target-type)
                         (fn [tokens] (bounded-workflow-window ctx target-id constants tokens read-cache))
@@ -1386,9 +1291,9 @@
         built-runs (atom {})
         build-run (fn [selected {:keys [index class]}]
                     (let [fact (nth selected index)
-                          ref (logic/learning-run-ref target-type (::raw (meta fact)))
+                          ref (logic/learning-run-ref run-type (::raw (meta fact)))
                           built (or (get @built-runs ref)
-                                    (let [built (build-learning-run ctx target-type target-id {:index index :class class} fact)]
+                                    (let [built (build-learning-run ctx target-type run-type target-id {:index index :class class} fact)]
                                       (swap! built-runs assoc ref built)
                                       built))]
                       (logic/learning-run-under-class built class index)))
@@ -1476,7 +1381,7 @@
    caller here needs legacy replay, so no opt-in fallback is wired."
   [ctx target-id]
   (let [task-classifieds (->> (es/read (:event-store ctx)
-                                       {:types #{:ontology/task-classified}
+                                       {:types (names/name-types :classification/task-classified)
                                         :tenant-id (:tenant-id ctx)
                                         :tags #{[:description-target target-id]}})
                               (into [])
@@ -1531,7 +1436,7 @@
    entry for the target, or nil when no observation remains."
   [ctx target-type target-id]
   (let [event-type (logic/source-event-type-for-target target-type)
-        events (->> (es/read (:event-store ctx) {:types #{event-type} :tenant-id (:tenant-id ctx)})
+        events (->> (es/read (:event-store ctx) {:types (names/name-types event-type) :tenant-id (:tenant-id ctx)})
                     (into [])
                     (filter #(logic/event-matches-target? target-type target-id %))
                     (origin-free ctx))]
@@ -1557,7 +1462,7 @@
    fallback arm exists for degraded contexts only: the QUERY then degrades to
    the legacy render instead of the whole hydration failing."
   [context target-type target-id]
-  (try (read-models/get-claims context target-type target-id)
+  (try (read-models/learning-claims context target-type target-id)
        (catch Exception e
          (u/log :ai.obney.orc.ontology.core.consolidator/inference-claims-read-unavailable
                 :target-id target-id
@@ -1587,7 +1492,8 @@
           signature (:query (logic/bounded-inference-query
                               body
                               (claims-for-inference context target-type target-id)
-                              {:target-id target-id}))
+                              {:target-id target-id
+                               :query-fits? (logic/query-fits-fn context)}))
           result (try
                    (classify-behaviors context
                                        {:task-signature signature
@@ -1619,54 +1525,6 @@
 
     :else body))
 
-(defn dispatch-observed-composes-into-edges!
-  "R05d: for each behavioral-subtree id the consolidator inferred for
-   this tree-fingerprint, dispatch :ontology/create-relationship with
-   predicate \"behavior:composes-into\" when the edge is not already
-   present in the concept graph. Sticky once added (the read-model's
-   :composes-into set is conj-only); the no-op skip makes repeat calls
-   safe.
-
-   No-op when `behavior-ids` is nil or empty.
-
-   Public for test access; the consolidator calls this after the
-   description-updated event lands."
-  [context shell-id behavior-ids]
-  (when (seq behavior-ids)
-    (let [behavioral-ontology-id (java.util.UUID/nameUUIDFromBytes
-                                  (.getBytes "behavioral-subtree-ontology" "UTF-8"))
-          tree-class-ontology-id (java.util.UUID/nameUUIDFromBytes
-                                  (.getBytes "tree-class-ontology" "UTF-8"))
-          shell-uri (str "tree-class:" shell-id)
-          concepts (rmp/project context :ontology/concepts)]
-      (when-not (read-models/ontology-exists? context behavioral-ontology-id)
-        (commands/create-ontology! context
-                                   {:command/id behavioral-ontology-id
-                                    :name "Behavioral subtree ontology"
-                                    :scope :behavioral-subtree
-                                    :base-uri "behavioral-subtree:"}))
-      (when-not (read-models/ontology-exists? context tree-class-ontology-id)
-        (commands/create-ontology! context
-                                   {:command/id tree-class-ontology-id
-                                    :name "Tree class ontology"
-                                    :scope :tree-class
-                                    :base-uri "tree-class:"}))
-      (doseq [behavior-id behavior-ids]
-        (let [behavior-uri (str "behavioral-subtree:" behavior-id)
-              already-linked? (contains? (get-in concepts [behavior-uri :composes-into])
-                                          shell-uri)]
-          (when-not already-linked?
-            (cp/process-command
-              (assoc context :command
-                     {:command/name :ontology/create-relationship
-                      :command/id (random-uuid)
-                      :command/timestamp (time/now)
-                      :source-ontology-id behavioral-ontology-id
-                      :target-ontology-id tree-class-ontology-id
-                      :source-uri behavior-uri
-                      :target-uri shell-uri
-                      :predicate "behavior:composes-into"}))))))))
-
 (defn maybe-hydrate-parent-tree-id
   "Return `body` possibly with :parent-tree-id assoc'ed per the C-2d-2
    rules. Pure-effects-aside: when first-time inference runs, it calls
@@ -1688,7 +1546,8 @@
           signature (:query (logic/bounded-inference-query
                               body
                               (claims-for-inference context target-type target-id)
-                              {:target-id target-id}))
+                              {:target-id target-id
+                               :query-fits? (logic/query-fits-fn context)}))
           result (try
                    (classify-task context
                                   {:task-signature signature
@@ -1717,31 +1576,39 @@
     :else body))
 
 (defn- record-claim-deltas!
-  "Dispatch one batch of deltas against the target's CURRENT claim-set version.
+  "Dispatch one batch of deltas carrying `claim-set-version`, the version the
+   caller read before it read the claims the deltas are over.
 
-   The version is re-read immediately before the dispatch because a backfill
-   may have just advanced it, and because `record-claim-deltas` refuses a stale
-   batch rather than racing it.
+   The function does not read the version itself: a decision that lands while
+   the caller reasons must leave the carried version stale, so that
+   `record-claim-deltas` refuses the batch rather than accepting deltas over a
+   claim set the caller never saw.
 
    CC-31: `model-provenance` is the completion that PROPOSED the deltas
-   (trace-id / model / usage), threaded exactly as the retained description
+   (trace-id / model, the model that answered / requested-model, when the
+   completion records it / usage), threaded exactly as the retained description
    path threads it. Nil for writers with no model — the legacy-body backfill
    converts authored prose, no LLM proposed it — and the command omits the
-   field rather than sending nil."
-  [context target-type target-id deltas evidence-event-count model-provenance]
+   field rather than sending nil.
+
+   `metadata` is the graph keys a first consolidation infers (nil otherwise): they commit
+   with the claim decision, in one append under its guard, so a refused decision leaves no
+   keys behind."
+  [context target-type target-id claim-set-version deltas evidence-event-count model-provenance metadata]
   (cp/process-command
     (assoc context :command
-           (cond-> {:command/name :ontology/record-claim-deltas
+           (cond-> {:command/name :living-description/record-claim-deltas
                     :command/id (random-uuid)
                     :command/timestamp (time/now)
                     :granularity target-type
                     :target-identifier target-id
                     :deltas deltas
                     :evidence-event-count evidence-event-count
-                    :claim-set-version (read-models/get-claim-set-version
-                                         context target-type target-id)}
+                    :claim-set-version claim-set-version}
              (some? model-provenance)
              (assoc :model-provenance model-provenance)
+             (seq metadata)
+             (assoc :metadata metadata)
              (some? (:consolidation-request-id context))
              (assoc :request-id (:consolidation-request-id context))))))
 
@@ -1773,32 +1640,40 @@
 
    Runs once per target by construction: after it, the target has claims.
 
-   CC-12 owns the BULK migration of the historical corpus. This is the
-   just-in-time case at the consolidation boundary, and CC-12 should either
-   reuse `legacy-body->claim-deltas` or supersede this."
+   The tenant's cutover converts every target's whole body once
+   (`commands/convert-whole-bodies!`); this is the just-in-time case at the
+   consolidation boundary, and it is the SAME function and basis rule
+   (`commands/convert-whole-body!`): a seed nobody has changed converts as
+   authored knowledge, whose guards enforce as the whole body's did, and any
+   other body converts as the legacy corpus. A target that holds only graph
+   metadata holds no whole body and is left as it is."
   [context target-type target-id]
-  (let [body (read-models/get-description context target-type target-id)
-        claims (read-models/get-claims context target-type target-id)]
-    (when (and body (empty? claims))
-      (let [deltas (logic/legacy-body->claim-deltas body)]
-        (when (seq deltas)
-          (u/log :ai.obney.orc.ontology.core.consolidator/legacy-body-converted-to-claims
-                 :target-type target-type
-                 :target-id target-id
-                 :claim-count (count deltas))
-          (record-claim-deltas! (dissoc context :consolidation-request-id)
-                                target-type target-id deltas 0 nil))))))
+  (when (commands/convert-whole-body! (dissoc context :consolidation-request-id)
+                                      target-type target-id)
+    (u/log :ai.obney.orc.ontology.core.consolidator/legacy-body-converted-to-claims
+           :target-type target-type
+           :target-id target-id)))
 
-(defn- consolidate-claims!
-  "CC-5: consolidate a target by proposing OPERATIONS over its claim set.
+(defn- inferred-graph-keys
+  "The graph keys a first consolidation of a tree fingerprint states: the tree class it belongs
+   to and the behaviors it is composed of, as the classifier infers them from the body the
+   proposed `deltas` assemble. They commit with the claim decision, in one append (see
+   `record-claim-deltas!`), and the decision carries them forward. Nil when nothing is
+   inferred."
+  [context target-type target-id deltas]
+  (let [proposed (logic/proposed-body target-type target-id deltas)]
+    (when (logic/legacy-knowledge? proposed)
+      (let [hydrated (->> proposed
+                          (maybe-hydrate-parent-tree-id context target-type target-id nil)
+                          (maybe-hydrate-behavioral-subtree-ids context target-type target-id nil))]
+        (not-empty (select-keys hydrated [:parent-tree-id :behavioral-subtree-ids]))))))
 
-   No whole-body description event is emitted anywhere on this path. The body
-   is assembled from the claims by CC-3's fold, which makes the assembled body
-   single-writer and the interleaving defect unrepresentable rather than
-   detected."
-  [context target-type target-id]
-  (maybe-backfill-legacy-body! context target-type target-id)
-  (let [claims (read-models/get-claims context target-type target-id)
+(defn- consolidate-claims-after-backfill!
+  "The claim consolidation proper, once a legacy whole body has been converted. `first-consolidation?`
+   is whether the target held no description before this attempt."
+  [context target-type target-id first-consolidation?]
+  (let [claim-set-version (read-models/get-claim-set-version context target-type target-id)
+        claims (read-models/learning-claims context target-type target-id)
         evidence (gather-learning-evidence context target-type target-id)
         {recent-events :recent-events learning-runs :learning-runs} evidence
         aggregate-metrics (gather-aggregate-metrics context target-type target-id)
@@ -1808,28 +1683,38 @@
         model (or (:ontology-consolidator-model context)
                   (:model context))
         output-mode (logic/consolidator-output-mode context)
-        sheet-id (orc/build-workflow! context (logic/claim-reflection-workflow model output-mode))
+        kind (logic/claim-target-kind target-type
+                                      (read-models/learning-current-description context target-type target-id))
+        judged-window? (boolean (some #(seq (queries/judge-evidence-for-occurrence context %)) episodes))
+        sheet-id (orc/build-workflow! context (logic/claim-reflection-workflow model output-mode kind
+                                                                               (not judged-window?)))
         exec-result (logic/execute-reflection context sheet-id
-                                        {:target-type target-type
+                                        (cond-> {:target-type target-type
                                          :target-id target-id
                                          :claim-set (logic/render-claim-set claims)
                                          :recent-events recent-events
                                          :learning-runs learning-runs
                                          :aggregate-metrics aggregate-metrics
                                          :recent-vs-historical-delta recent-vs-historical-delta
-                                         :structural-context structural-context})
+                                         :structural-context structural-context}
+                                          (= :workflow target-type)
+                                          (merge (select-keys evidence [:node-summaries
+                                                                        :delegated-summaries]))))
         model-completion (some #(when (and (= (:trace-id exec-result) (:tick-id %))
-                                           (:model %))
+                                           (or (:model %) (:resolved-model %) (:requested-model %)))
                                   %)
                                (into [] (es/read (:event-store context)
                                                 {:tenant-id (:tenant-id context)
                                                  :types #{:sheet/node-execution-completed}
                                                  :tags #{[:tick (:trace-id exec-result)]}})))
         model-provenance (when model-completion
-                           {:trace-id (:trace-id exec-result)
-                            :model (or (:requested-model model-completion)
-                                       (:model model-completion))
-                            :usage (:usage model-completion)})
+                           (cond-> {:trace-id (:trace-id exec-result)
+                                    :model (or (:resolved-model model-completion)
+                                               (:model model-completion)
+                                               (:requested-model model-completion))
+                                    :usage (:usage model-completion)}
+                             (:requested-model model-completion)
+                             (assoc :requested-model (:requested-model model-completion))))
         operations (get-in exec-result [:outputs :operations])]
     (cond
       (not= :success (:status exec-result))
@@ -1847,7 +1732,8 @@
              :request-id (:consolidation-request-id context)}))
 
       :else
-      (let [{:keys [deltas rejected]} (logic/prepare-operations operations claims episodes)
+      (let [{:keys [deltas rejected]} (logic/prepare-operations operations claims episodes
+                                                           (if judged-window? :judged-occurrences :observed-runs))
             touched (into #{} (keep :target-claim) deltas)]
         (when (seq rejected)
           (u/log :ai.obney.orc.ontology.core.consolidator/claim-operations-rejected
@@ -1865,9 +1751,15 @@
                :evidence-episode-count (count episodes))
         (cond
           (seq deltas)
-          (record-claim-deltas! context target-type target-id
-                                deltas (count recent-events)
-                                model-provenance)
+          (let [graph-keys (when (and first-consolidation? (= :tree-fingerprint target-type))
+                             (inferred-graph-keys context target-type target-id deltas))
+                written (record-claim-deltas! context target-type target-id
+                                              claim-set-version deltas (count recent-events)
+                                              model-provenance graph-keys)]
+            (if (and (logic/claim-delta-write-lost-the-race? written)
+                     (instance? clojure.lang.IObj written))
+              (vary-meta written assoc ::lost-the-race true)
+              written))
 
           (seq rejected)
           (record-consolidation-failure-fact!
@@ -1884,7 +1776,7 @@
                      :request-id (:consolidation-request-id context))
               (cp/process-command
                 (assoc context :command
-                       (cond-> {:command/name :ontology/record-consolidation-skip
+                       (cond-> {:command/name :living-description/record-consolidation-skip
                                 :command/id (random-uuid)
                                 :command/timestamp (time/now)
                                 :target-type target-type
@@ -1893,99 +1785,41 @@
                          (some? (:consolidation-request-id context))
                          (assoc :request-id (:consolidation-request-id context)))))))))))
 
-(defn- consolidate-body!
-  "The LEGACY whole-body path — see `claim-path-target-type?` for exactly which
-   granularities still take it and why.
-
-   The anti-recency runtime validator that used to sit between the reflection
-   and the emission is GONE. Nothing here rejects or clamps a consolidation.
-   The prompt still asks for gradual movement against the stable baseline,
-   because on this path a consolidation really does rewrite the whole body and
-   that instruction is still the right one — but the ask is no longer backed by
-   a string-matching valve that read every rephrasing as an erasure."
+(defn- consolidate-claims-once!
+  "One attempt of CC-5's claim consolidation: read the target's claims and
+   evidence, reflect over them, and write the proposed deltas. When the write of
+   the deltas loses the race to a concurrent claim decision
+   (`logic/claim-delta-write-lost-the-race?`) the result carries the metadata
+   key `::lost-the-race`, so `consolidate-claims!` can run the attempt once
+   more; every other outcome is returned as the write recorded it."
   [context target-type target-id]
-  (let [current-description (read-models/get-description context target-type target-id)
-        evidence (gather-learning-evidence context target-type target-id)
-        {recent-events :recent-events learning-runs :learning-runs} evidence
-        aggregate-metrics (gather-aggregate-metrics context target-type target-id)
-        recent-vs-historical-delta (logic/compute-delta aggregate-metrics recent-events)
-        structural-context (logic/gather-structural-context context target-type target-id)
-        model (or (:ontology-consolidator-model context)
-                  (:model context))
-        output-mode (logic/consolidator-output-mode context)
-        workflow? (= :workflow target-type)
-        sheet-id (orc/build-workflow! context (if workflow?
-                                                (logic/workflow-reflection-workflow model output-mode)
-                                                (logic/reflection-workflow model output-mode)))
-        exec-result (logic/execute-reflection context sheet-id
-                                        (cond-> {:target-type target-type
-                                                 :target-id target-id
-                                                 :current-description current-description
-                                                 :recent-events recent-events
-                                                 :learning-runs learning-runs
-                                                 :aggregate-metrics aggregate-metrics
-                                                 :recent-vs-historical-delta recent-vs-historical-delta
-                                                 :structural-context structural-context}
-                                          workflow? (merge (select-keys evidence [:node-summaries
-                                                                                  :delegated-summaries]))))
-        model-completion (some #(when (and (= (:trace-id exec-result) (:tick-id %))
-                                           (:model %))
-                                  %)
-                               (into [] (es/read (:event-store context)
-                                                {:tenant-id (:tenant-id context)
-                                                 :types #{:sheet/node-execution-completed}
-                                                 :tags #{[:tick (:trace-id exec-result)]}})))
-        model-provenance (when model-completion
-                           {:trace-id (:trace-id exec-result)
-                            :model (or (:requested-model model-completion)
-                                       (:model model-completion))
-                            :usage (:usage model-completion)})
-        outputs (:outputs exec-result)
-        raw-body (when (and outputs
-                            (every? #(contains? outputs %)
-                                    [:capabilities :strengths :weaknesses
-                                     :representative-uses :avoid-when :summary]))
-                   {:capabilities                  (:capabilities outputs)
-                    :strengths                     (logic/parse-vector-of-maps (:strengths outputs))
-                    :weaknesses                    (logic/parse-vector-of-maps (:weaknesses outputs))
-                    :representative-uses           (:representative-uses outputs)
-                    :avoid-when                    (:avoid-when outputs)
-                    :summary                       (:summary outputs)
-                    :version                       (logic/next-version current-description)
-                    :consolidated-from-event-count (count recent-events)})
-        body (when raw-body
-               (maybe-hydrate-parent-tree-id context target-type target-id
-                                              current-description raw-body))
-        body (when body
-               (maybe-hydrate-behavioral-subtree-ids context target-type target-id
-                                                      current-description body))]
-    (cond
-      (not= :success (:status exec-result))
-      (record-consolidation-failure! context target-type target-id exec-result evidence)
+  (let [first-consolidation? (nil? (read-models/learning-current-description context target-type target-id))]
+    (maybe-backfill-legacy-body! context target-type target-id)
+    (consolidate-claims-after-backfill! context target-type target-id first-consolidation?)))
 
-      (not (m/validate schemas/description-body body))
-      (let [explain (me/humanize (m/explain schemas/description-body body))]
-        (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-validation-failed
-               :target-type target-type
-               :target-id target-id
-               :explain explain)
-        (record-consolidation-failure-fact!
-          context target-type target-id
-          {:reason :unparseable
-           :attempts 1
-           :error (str "reflection body failed description-body validation: "
-                       (pr-str explain))
-           :request-id (:consolidation-request-id context)}))
+(defn- consolidate-claims!
+  "CC-5: consolidate a target by proposing OPERATIONS over its claim set.
 
-      :else
-      (do
-        (cp/process-command
-          (assoc context :command (logic/record-description-command target-type target-id body
-                                                              model-provenance
-                                                              (:consolidation-request-id context))))
-        (when (= :tree-fingerprint target-type)
-          (dispatch-observed-composes-into-edges!
-            context target-id (:behavioral-subtree-ids body)))))))
+   No whole-body description event is emitted anywhere on this path. The body
+   is assembled from the claims by CC-3's fold, which makes the assembled body
+   single-writer and the interleaving defect unrepresentable rather than
+   detected.
+
+   RefusedConsolidationRunsOnceMore: when the write of the proposed deltas
+   loses the race to a concurrent claim decision, the deltas are NOT resent,
+   since they came from a reflection over the old claim set and
+   StaleDecisionsAreRefused forbids landing them. The consolidation runs once
+   more from the start (fresh claims, fresh evidence, a new reflection, a new
+   write). That is the only extra attempt: refused again, the result stays as
+   the handler recorded it. The budget gate is not re-run, it is one
+   consolidation."
+  [context target-type target-id]
+  (let [first-attempt (consolidate-claims-once! context target-type target-id)]
+    (if (::lost-the-race (meta first-attempt))
+      (do (u/log :ai.obney.orc.ontology.core.consolidator/claim-consolidation-refused-runs-once-more
+                 :target-type target-type :target-id target-id)
+          (consolidate-claims-once! context target-type target-id))
+      first-attempt)))
 
 (defn consolidate!
   "Run the consolidation for a single (target-type, target-id) target.
@@ -1995,7 +1829,7 @@
    consolidation attempts — successes AND, per CC-28's
    FailuresConsumeBudget, terminal reflection failures), the consolidation
    is skipped: no LLM call, and (PR-2) a durable
-   :ontology/consolidation-skipped ANSWER — a skip is still not a failure,
+   :living-description/consolidation-skipped ANSWER — a skip is still not a failure,
    but a skip with no event was byte-indistinguishable from the 08-18
    mid-flight death, and the orphan sweep would have converted every
    routine budget skip into a FALSE :caller-interrupted record. The skip
@@ -2004,15 +1838,29 @@
    hour window rolls naturally; subsequent requests succeed once older
    entries fall out of the window.
 
-   Otherwise the target takes ONE of the two write paths — claim deltas or a
-   whole body, never both, see `claim-path-target-type?` — and neither path
-   rejects a consolidation for its wording: the anti-recency validator is
-   deleted."
+   A consolidator request mode (:ontology-consolidator-output-mode) outside
+   `orc/request-modes` is refused once the hourly budget check has passed (an
+   exhausted budget is answered with the budget skip first): one
+   :living-description/consolidation-failed record, reason :invalid-setting,
+   zero attempts, an error naming the setting. It makes no reflection call and
+   neither replays nor reads the history, so it is decided before the cutover.
+
+   Otherwise the tenant is cut over first (`commands/cut-over-and-convert!`: the
+   replay, then the conversion of the whole bodies of its tree classes to claims,
+   each one bounded read once it is done), so the consolidation reasons over the
+   history an earlier ORC recorded and not over a half-migrated ontology. A cutover anomaly is logged and
+   answers the request with a durable consolidation SKIP whose reason is
+   `:history-not-cut-over`, through the path the budget skip uses; no reflection
+   runs and no failure is recorded, since no reflection call was made.
+
+   Then every target, a workflow's tree summary included, consolidates as claim deltas
+   (`consolidate-claims!`); no consolidation is rejected for its wording."
   [context target-type target-id]
   (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-start :target-type target-type :target-id target-id)
   (let [budget (read-models/get-consolidation-budget context target-type)
         recent-count (read-models/get-recent-consolidation-count context target-type)]
-    (if (>= recent-count budget)
+    (cond
+      (>= recent-count budget)
       (do
         (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-budget-exceeded
                :target-type target-type
@@ -2021,7 +1869,7 @@
                :recent-count recent-count)
         (cp/process-command
           (assoc context :command
-                 (cond-> {:command/name :ontology/record-consolidation-skip
+                 (cond-> {:command/name :living-description/record-consolidation-skip
                           :command/id (random-uuid)
                           :command/timestamp (time/now)
                           :target-type target-type
@@ -2031,23 +1879,42 @@
                           :recent-count recent-count}
                    (some? (:consolidation-request-id context))
                    (assoc :request-id (:consolidation-request-id context))))))
-      (if-let [error (logic/consolidator-output-mode-error context)]
-        (record-consolidation-failure-fact!
-          context target-type target-id
-          {:reason :invalid-setting
-           :attempts 0
-           :error error
-           :request-id (:consolidation-request-id context)})
-        (if (logic/claim-path-target-type? target-type)
-          (consolidate-claims! context target-type target-id)
-          (consolidate-body! context target-type target-id))))))
+      (logic/consolidator-output-mode-error context)
+      (record-consolidation-failure-fact!
+        context target-type target-id
+        {:reason :invalid-setting
+         :attempts 0
+         :error (logic/consolidator-output-mode-error context)
+         :request-id (:consolidation-request-id context)})
+
+      :else
+      (let [cut (commands/cut-over-and-convert! context)]
+        (cond
+          (:cognitect.anomalies/category cut)
+          (do (u/log :ai.obney.orc.ontology.core.consolidator/consolidate-cutover-failed
+                     :target-type target-type
+                     :target-id target-id
+                     :anomaly cut)
+              (cp/process-command
+                (assoc context :command
+                       (cond-> {:command/name :living-description/record-consolidation-skip
+                                :command/id (random-uuid)
+                                :command/timestamp (time/now)
+                                :target-type target-type
+                                :target-id target-id
+                                :reason :history-not-cut-over}
+                         (some? (:consolidation-request-id context))
+                         (assoc :request-id (:consolidation-request-id context))))))
+
+          :else
+          (consolidate-claims! context target-type target-id))))))
 
 (defn sweep-orphaned-consolidation-requests!
   "PR-2, the CLOSED half of EveryConsolidationRequestYieldsAnOutcome: find
    every consolidation request older than the grace period with NO durable
    outcome (the 2026-08-18 shape — mid-flight JVM death between the
    reflection and the outcome append) and convert each into a durable
-   :ontology/description-consolidation-failed record.
+   :living-description/consolidation-failed record.
 
    Reason class: :caller-interrupted — the SIO-4b class, set UNCHANGED at
    five. The SIO-4b forensic identified this exact producer (JVM stopped
@@ -2110,7 +1977,7 @@
     (when-let [classification (completion-classification context event)]
       (commands/run-command!
        context
-       {:command/name :ontology/record-tree-class-occurrence
+       {:command/name :harvest/record-tree-class-occurrence
         :command/id (random-uuid)
         :command/timestamp (time/now)
         :source-sheet-id (:source-sheet-id classification)
@@ -2121,23 +1988,26 @@
         :verdict (:status event)}))))
 
 (tp/defprocessor :ontology on-execution-completed-check-threshold
-  {:topics #{:sheet/node-execution-completed
-             :sheet/rlm-tree-execution-completed
-             :ontology/tree-class-occurrence-recorded
-             :ontology/node-instance-description-updated
-             :judge/score-emitted}}
+  {:topics (-> (names/name-types :harvest/tree-class-occurrence-recorded)
+               (into (names/name-types :living-description/node-instance-description-updated))
+               (into (names/name-types :living-description/claim-deltas-recorded))
+               (into #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed
+                       :judge/score-emitted}))}
   "C-2a-3a + RR-19: decide whether each source event counts toward a
    description target (see `count-toward-targets!`), record it as a relevant
    learning event, and check whether the target's delta-counter has crossed its
-   configured threshold; emit :ontology/request-consolidation if so."
+   configured threshold; emit :living-description/request-consolidation if so.
+   The poller reads a processor's topics after its checkpoint, so a judge score
+   recorded before this topic was added never counts."
   [{:keys [event] :as context}]
-  (case (:event/type event)
+  (case (names/canonical-name (:event/type event))
     :sheet/node-execution-completed     (on-node-execution-completed context)
     :sheet/rlm-tree-execution-completed (on-rlm-tree-execution-completed context)
-    :ontology/tree-class-occurrence-recorded
+    :harvest/tree-class-occurrence-recorded
     (on-tree-class-occurrence-recorded context)
     :judge/score-emitted (on-judge-score-emitted context)
-    :ontology/node-instance-description-updated (on-node-summary-updated context)
+    :living-description/node-instance-description-updated (on-node-summary-updated context)
+    :living-description/claim-deltas-recorded (on-node-summary-updated context)
     nil))
 
 (tp/defprocessor :ontology on-emit-enrich-tree-class
@@ -2145,105 +2015,64 @@
   "CV-2/RR-20: after an RLM emits its tree, record the emitted worked-DSL as
    a shape claim in the section its outcome earns (additive over CV-1's
    floor). Separate processor from the threshold-check above so each concern
-   stays independent; both subscribe to the same bookend topic."
+   stays independent; both subscribe to the same bookend topic. Writes nothing
+   while the learning setting is off."
   [context]
-  (enrich-tree-class-with-emitted-dsl! context))
+  (when (logic/learning-setting-on? context)
+    (enrich-tree-class-with-emitted-dsl! context)))
 
-(tp/defprocessor :ontology on-campaign-success-corroborate-worked-pattern
-  {:topics #{:ontology/tree-class-occurrence-recorded}}
-  "RR-20: reinforce a shape's worked-pattern claim when the campaign's
-   durable (RR-19) verdict corroborates it — see
-   `corroborate-worked-patterns-from-occurrence!`. Separate processor,
-   separate topic (the campaign's terminal verdict, not the Phase-2 bookend)
-   from `on-emit-enrich-tree-class` above."
-  [context]
-  (corroborate-worked-patterns-from-occurrence! context))
-
-(tp/defprocessor :ontology on-description-updated-maybe-reindex
-  {:topics #{:ontology/node-type-description-updated
-             :ontology/node-instance-description-updated
-             :ontology/tree-description-updated
-             :ontology/claim-deltas-recorded}}
-  "C-2b-1: after each description-updated or claim-deltas-recorded event,
-   check whether the reindex-state has crossed the threshold OR timer
-   trigger; if so, rebuild the ColBERT ontology-descriptions index via
-   create-index!."
-  [context]
-  (maybe-rebuild! context))
-
-(tp/defprocessor :ontology on-behavioral-subtree-minted-force-rebuild
-  {:topics #{:ontology/behavioral-subtree-minted}}
-  "QP-3: agent (or hand-authored) mints are low-frequency, authoritative
-   contributions — they must surface on the very next classify-behaviors
-   call, not after 9 more unrelated description events accumulate to
-   cross the threshold-10 gate. This processor subscribes ONLY to the
-   audit-trail :ontology/behavioral-subtree-minted event and forces a
-   ColBERT rebuild unconditionally.
-
-   The companion :ontology/tree-description-updated event the mint
-   defcommand also emits fires the threshold-gated processor above;
-   that's fine — the index rebuild this processor dispatches sets
-   :index-built? true and resets events-since-last-rebuild to 0, so the
-   threshold-gated processor's call on the same event is a no-op (the
-   newly-rebuilt corpus already includes the mint).
-
-   RR-24: grain's todo-processor-v2 checkpoints a pure-result handler
-   (like this one) AFTER its body runs — the already-checkpointed?
-   replay guard only exists on the :result/effect + :result/checkpoint
-   :after path, which this handler doesn't use. Without a guard of our
-   own, an at-least-once redelivery of the SAME triggering event (a
-   pubsub/catch-up race, or a crash after force-rebuild! ran but before
-   the processor's checkpoint landed) would re-pay the full ColBERT
-   rebuild. Dispatch a durable, event-store-backed CAS marker keyed on
-   the triggering event's id FIRST; only call force-rebuild! when that
-   dispatch is NOT a conflict. A process-local atom would not survive a
-   crash/restart or be shared across nodes, so the marker is a real
-   durable event, not in-memory state."
+(tp/defprocessor :ontology on-learning-change-catch-up-indexes
+  {:topics ontology-lib/graph-event-types}
+  "Keep ORC's learning indexes (the description, family and claim indexes the context defines) caught
+   up as learning-ontology changes arrive, through the ontology library's index processor.
+   A search still catches its index up first, so freshness never depends on this processor.
+   Changes to any other ontology are ignored."
   [{:keys [event] :as context}]
-  (let [minted-event-id (:event/id event)
-        mark-result (commands/run-command! context
-                      {:command/id (random-uuid)
-                       :command/timestamp (time/now)
-                       :command/name :ontology/mark-mint-reindex-forced
-                       :minted-event-id minted-event-id})]
-    (if (= :cognitect.anomalies/conflict (:cognitect.anomalies/category mark-result))
-      (u/log :ai.obney.orc.ontology.core.todo-processors/mint-reindex-already-forced :minted-event-id minted-event-id)
-      (force-rebuild! context))))
-
-(tp/defprocessor :ontology on-tree-description-updated-project-concept
-  {:topics #{:ontology/tree-description-updated}}
-  "C-2d-1: project :parent-tree-id from tree-description-updated events
-   into the :ontology/concepts graph as a skos:broader relationship,
-   creating concepts on-demand for both endpoints."
-  [context]
-  (on-tree-description-updated-project-concept context))
-
-(tp/defprocessor :ontology on-behavioral-subtree-description-updated-project-concept
-  {:topics #{:ontology/tree-description-updated}}
-  "R05a: project :scope :behavioral-subtree tree-description-updated
-   events into the :ontology/concepts graph as behavioral-subtree
-   concepts + skos:broader (parent-behavior) + behavior:composes-into
-   (each entry in :composes-into) edges."
-  [context]
-  (on-behavioral-subtree-description-updated-project-concept context))
+  (if (= learning/learning-ontology-id (:ontology-id event))
+    (let [defined (set (keys (:ontology/indexes context)))
+          indexes (filterv defined [logic/description-index-id logic/family-index-id logic/claim-index-id])]
+      (if (seq indexes)
+        ((ontology-lib/index-processor {:indexes indexes}) context)
+        {}))
+    {}))
 
 ;; --- Harvest ---
 
 (tp/defprocessor :ontology on-tree-class-check-harvest
-  {:topics #{:sheet/node-execution-completed
-             :sheet/rlm-tree-execution-completed
-             :ontology/tree-class-occurrence-recorded}}
-  "EL-4 + RR-19 + RR-21: after a verdict occurrence, (1) report the
+  {:topics (into (names/name-types :harvest/tree-class-occurrence-recorded)
+                 #{:sheet/node-execution-completed :sheet/rlm-tree-execution-completed})}
+  "EL-4 + RR-19 + RR-21 + O8: after a verdict occurrence, (0) corroborate the
+   occurrence's worked pattern (RR-20), so that harvest copies the class
+   description as the occurrence left it, then (1) report the
    winning-shape coherence measure durably — UNCONDITIONALLY, every
    occurrence, no threshold (the spec's rule ReportSuccessfulShapeCoherence
    has none) — then (2) check whether the class has crossed the conservative
    harvest gate; if so (and not already harvested), crystallize it into a
-   durable behavioral-subtree. Only :ontology/tree-class-occurrence-recorded
+   durable behavioral-subtree. Only :harvest/tree-class-occurrence-recorded
    identifies a :tree-class target; the other topics are subscribed for
-   symmetry with the threshold processor but are no-ops here."
+   symmetry with the threshold processor but are no-ops here.
+
+   Corroboration ran as its own processor, with nothing ordering it against
+   this one, and a harvest that ran first copied the description from before
+   corroboration. It is a step of this handler now, so the order is a
+   guarantee. The old processor's name was its checkpoint identity; it is
+   removed rather than renamed, and this processor keeps its own name and
+   checkpoint, so no occurrence this processor has already handled is handled
+   again.
+
+   While the learning setting is off this processor writes nothing: no
+   corroboration, no coherence report, no harvest. The occurrence record itself
+   (the classifier's retrieval gate reads it) is written elsewhere and is not
+   gated."
   [{:keys [event] :as context}]
-  (when (= :ontology/tree-class-occurrence-recorded (:event/type event))
+  (when (and (names/same-name? :harvest/tree-class-occurrence-recorded (:event/type event))
+             (logic/learning-setting-on? context))
     (when-let [class-id (:assigned-tree-id event)]
+      (try
+        (corroborate-worked-patterns-from-occurrence! context)
+        (catch Exception e
+          (u/log :ai.obney.orc.ontology.core.todo-processors/corroboration-error
+                 :class-id class-id :error (.getMessage e))))
       (try
         (report-shape-coherence! context class-id
                                   (:source-sheet-id event) (:source-tick-id event)
@@ -2258,8 +2087,8 @@
 ;; --- Consolidator ---
 
 (tp/defprocessor :ontology consolidate-on-request
-  {:topics #{:ontology/consolidation-requested}}
-  "C-2a-3b: handle :ontology/consolidation-requested by running the
+  {:topics (names/name-types :living-description/consolidation-requested)}
+  "C-2a-3b: handle :living-description/consolidation-requested by running the
    reflection LLM call and emitting the matching :*-description-updated.
 
    PR-2 (EveryConsolidationRequestYieldsAnOutcome): the REQUEST EVENT's id
@@ -2272,8 +2101,9 @@
    consolidation.
 
    A threshold request handled while the tenant's learning setting is off ends
-   in a durable :learning-off skip and makes no model call; an on-demand
-   request is an explicit ask and consolidates either way."
+   in a durable :learning-off skip, decided here before `consolidate!` so that
+   it never cuts the tenant over (replays history) and makes no model call; an
+   on-demand request is an explicit ask and consolidates either way."
   [{:keys [event] :as context}]
   (let [{:keys [target-type target-id]} event
         request-id (:event/id event)
@@ -2289,12 +2119,11 @@
                :target-type target-type
                :target-id target-id)))
     (try
-      (if (or (:on-demand? event)
-              (read-models/get-living-description-enabled? context))
+      (if (or (:on-demand? event) (logic/learning-setting-on? context))
         (consolidate! context target-type target-id)
         (cp/process-command
           (assoc context :command
-                 {:command/name :ontology/record-consolidation-skip
+                 {:command/name :living-description/record-consolidation-skip
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :target-type target-type

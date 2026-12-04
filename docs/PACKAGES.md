@@ -16,7 +16,7 @@ need at run time (see [Add-on components](#add-on-components)).
 
 **(b) One bundle.** Depend on a single package that already includes the engine
 and what it adds (`projects/orc-evaluation`, `projects/orc-gepa`,
-`projects/orc-ontology`, `projects/orc-colbert`),
+`projects/orc-ontology`),
 or on `projects/orc` for everything. A bundle may be combined with add-on
 components. Two bundles may not be combined, because both include the engine and
 tools.deps then resolves one brick under two library names (`No known ancestor
@@ -44,13 +44,12 @@ obneyai/orc-evaluation                  ;; lib name = the package name
 | **`projects/orc-service`** | The engine: behavior-tree DSL, runtime, idempotent restart recovery, streaming, bounded telemetry export, RLM (`:repl-researcher`), inline value storage, and the external-storage protocol | No |
 | **`projects/orc-evaluation`** | Engine + LLM-as-judge evaluation (grounding, reasoning, completeness, instruction-following) | No |
 | **`projects/orc-gepa`** | Engine + evaluation + GEPA prompt optimization (Pareto + reflective mutation) | No |
-| **`projects/orc-ontology`** | Engine + general-purpose event-sourced concept graph, DJL embeddings, evolutionary builder, self-improving write-side | **Yes** (DJL, in-JVM) |
-| **`projects/orc-colbert`** | The pure-JVM ColBERT signal — the optional Layer-5 late-interaction upgrade. Add alongside `orc-ontology`. | **Yes** (DJL OnnxRuntime, in-JVM; ~133MB model download on first use) |
+| **`projects/orc-ontology`** | Engine + the ontology library, its `embed-djl` companion, the learning ontology, the self-improving write side | **Yes** (DJL, in-JVM) |
 | **`projects/orc`** | The umbrella — everything above. The full self-improving loop. | Yes |
 
 > The bold name is both the **lib name** to use in your `deps.edn` (e.g.
 > `obneyai/orc-evaluation`) and the **`:deps/root`** to point at (e.g.
-> `projects/orc-evaluation`). Every bundle except `orc-colbert` includes the engine
+> `projects/orc-evaluation`). Every bundle includes the engine
 > (`orc-service` + its `langfuse` tracing layer) transitively; list
 > `orc-service` yourself only for way (a), the engine plus add-on components.
 
@@ -104,54 +103,40 @@ obneyai/orc-gepa {:git/url "https://github.com/ObneyAI/orc.git"
 
 ## orc-ontology
 
-The engine plus the general-purpose ontology: an event-sourced concept graph,
-DJL embeddings (in-JVM, `all-MiniLM-L6-v2` by default, any HuggingFace
-sentence-transformer via `:model-id`), a supported custom graph lifecycle, the
-evolutionary builder (ingest CSV/JSON/SQL/text or deterministic N-Triples RDF),
-and the self-improving loop's write-side (consolidator, Living Descriptions,
-classifier). Retrieval runs on **graph BFS + DJL
-embeddings**. ColBERT is resolved lazily; add `orc-colbert` for the
-third signal.
+The engine plus the ORC application layer over the standalone `ai.obney/ontology` library:
+DJL embeddings (in-JVM, through the library's `embed-djl` companion: `all-MiniLM-L6-v2` by default, any HuggingFace
+sentence-transformer via `:model-id`), the library's graph lifecycle,
+the learning ontology,
+and the self-improving loop's write side (consolidator, Living Descriptions,
+classifier). The library's `search` combines selectable signals (graph, lexical,
+embedding, late-interaction) by weighted reciprocal rank fusion. The package pulls the
+library's `embed-djl` companion for the embedding signal. The ColBERT signal comes from the
+library's `colbert` companion, which the host adds and declares in its indexes
+([COLBERT-INTEGRATION.md](COLBERT-INTEGRATION.md)).
 
-Every evolutionary public read is tenant-scoped through the caller context,
-including source/concept/history/statistics queries. Learned descriptions and
-source extractions retain model provenance when model evidence is available.
-The public lifecycle API creates empty ontologies, validates concept/update/relationship
-mutations, returns stable identities, and supports command-ID retry reconciliation.
-`evolve` can add registered sources to those manually created ontologies.
+ORC holds no ontology builder and no source extraction. The builder is a separate project
+that writes to the library's public API.
+
+The standalone library owns graph persistence, resolution, predicates, scoped
+search, graph contributions and RDF snapshots. ORC retains
+task classification, claims, Living Descriptions and harvesting. The graph library and
+its `embed-djl` companion are declared in the
+[ontology component](../components/ontology-service/deps.edn).
+An existing store's learning history is cut over once. See
+[the cutover](ontology-separation/CUTOVER.md) and [the library boundary](ONTOLOGY-EXTRACTION.md).
 
 ```clojure
 obneyai/orc-ontology {:git/url "https://github.com/ObneyAI/orc.git"
                       :git/sha "..." :deps/root "projects/orc-ontology"}
-```
-
-## orc-colbert
-
-The pure-JVM ColBERT signal — the optional Layer-5 late-interaction upgrade. A
-leaf package. Add it **alongside** `orc-ontology` (or the ontology add-on) to light up the third signal
-in `hybrid-search`. It pulls DJL (api + HuggingFace tokenizers + OnnxRuntime
-engine, all 0.31.1) and downloads the `answerai-colbert-small-v1` encoder
-checkpoint (~133 MB) into a local cache on first use — no Python, no setup
-(`-Dcolbert.model.path` overrides for air-gapped machines).
-
-Because you pull *two* packages here, give them distinct lib names so the keys
-don't collide:
-
-```clojure
-;; ontology + colbert together — distinct keys, same repo + sha
-obneyai/orc-ontology {:git/url "https://github.com/ObneyAI/orc.git"
-                      :git/sha "..." :deps/root "projects/orc-ontology"}
-obneyai/orc-colbert  {:git/url "https://github.com/ObneyAI/orc.git"
-                      :git/sha "..." :deps/root "projects/orc-colbert"}
 ```
 
 ## orc (umbrella)
 
-Everything: engine + evaluation + gepa + ontology + colbert + mcp-client,
+Everything: engine + evaluation + gepa + ontology + mcp-client,
 plus the local and S3 file-store backends.
 This is the package that gives you the **full self-improving loop** — there is no
 separate "self-improving-loop" package because the loop is a *capability* that
-emerges from `ontology` + `colbert` + `evaluation` running on the engine. Pull
+emerges from `ontology` + `evaluation` running on the engine. Pull
 the umbrella when you want all of it; pull the individual packages to stay lean.
 
 ```clojure
@@ -173,9 +158,6 @@ obneyai/orc-service
 obneyai/orc-ontology-service
 {:git/url "https://github.com/ObneyAI/orc.git" :git/sha "..."
  :deps/root "components/ontology-service"}
-obneyai/orc-colbert-service
-{:git/url "https://github.com/ObneyAI/orc.git" :git/sha "..."
- :deps/root "components/colbert-service"}
 ```
 
 | Add-on | Lib name | `:deps/root` | Needs at run time |
@@ -184,7 +166,6 @@ obneyai/orc-colbert-service
 | Evaluation | `obneyai/orc-evaluation-service` | `components/evaluation-service` | the engine |
 | GEPA | `obneyai/orc-gepa-service` | `components/gepa-service` | the engine **and the evaluation add-on** (it requires the evaluation interface) |
 | MCP client | `obneyai/orc-mcp-client` | `components/mcp-client` | the engine |
-| ColBERT | `obneyai/orc-colbert-service` | `components/colbert-service` | nothing (the ontology add-on calls it when present) |
 | Local file store | `obneyai/orc-file-store-local` | `components/file-store-local` | the engine |
 | S3 file store | `obneyai/orc-file-store-s3` | `components/file-store-s3` | the engine |
 
@@ -193,10 +174,7 @@ obneyai/orc-colbert-service
 The engine package supplies `orc-service` and its runtime dependencies. The
 evaluation, GEPA and ontology bundles include that same
 engine, so they are not combined with each other or with `projects/orc-service`:
-choose the one that includes what you need, or `projects/orc`. ColBERT shares no
-ORC code with any other package, so `projects/orc-colbert` combines with the
-engine package, with one bundle, or with the engine plus add-on components (list
-either `projects/orc-colbert` or `components/colbert-service`, not both). Add-on
+choose the one that includes what you need, or `projects/orc`. Add-on
 components combine with the engine package or with one bundle. For the full self-improving loop use the umbrella package, which
 includes everything. [Package manifests](../projects)
 

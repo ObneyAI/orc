@@ -1,0 +1,36 @@
+;; Tier 2a: consolidation, harvest, emitted-tree descriptions, judges off (researchers only).
+;; Test settings, identical on both sides: tree-class consolidation threshold 3; the harvest
+;; gate at 3 occurrences (windows 3; floors 0.4). Node thresholds return to 1000 after the
+;; wholesale steps, so later steps do not set off a consolidation per internal workflow node.
+{:seed? true
+ :judges? true
+ :thresholds {:tree-class 3 :node-type 1000 :node-instance 1000 :tree-fingerprint 1000}
+ ;; Floors 0.4: on these tasks the heuristic-structural judge scores 0.42 and grounding 0.25-0.5
+ ;; on every run, so the 0.75 floors never open the gate (main's first tier-2 pass).
+ :harvest-config {:min-occurrences 3 :dimension-window 3 :consistency-window 3 :dimension-floor 0.4 :consistency-floor 0.4}
+ :steps [{:label "r1-marathon" :kind :researcher
+          :instruction "Produce a week-by-week training plan for the runner described in the task. Give each week's sessions, distances and purpose."
+          :task "A first-time marathoner who runs 25 km a week now wants a 16-week plan to finish a marathon. Three to five runs a week; one long run on Sundays."}
+         {:label "r2-half" :kind :researcher
+          :instruction "Produce a week-by-week training plan for the runner described in the task. Give each week's sessions, distances and purpose."
+          :task "A runner who can run 10 km comfortably wants a 12-week plan for a half marathon. Four runs a week; long runs on Saturdays."}
+         {:label "r3-sourdough" :kind :researcher
+          :instruction "Scale the recipe described in the task and list every quantity, with the steps that change at the larger batch."
+          :task "A sourdough recipe makes 2 loaves: 1000 g flour, 750 g water, 200 g levain, 20 g salt. Scale it to 40 loaves for a bakery with two ovens of 12 loaves each."}
+         {:label "r4-10k" :kind :researcher
+          :instruction "Produce a week-by-week training plan for the runner described in the task. Give each week's sessions, distances and purpose."
+          :task "A new runner who can jog 5 km wants an 8-week plan to race 10 km. Three runs a week; a longer run on Sundays."}
+         {:label "r5-5k" :kind :researcher
+          :instruction "Produce a week-by-week training plan for the runner described in the task. Give each week's sessions, distances and purpose."
+          :task "A beginner who walks 30 minutes a day wants a 6-week plan to run 5 km without stopping. Three sessions a week."}
+         {:label "r6-ultra" :kind :researcher
+          :instruction "Produce a week-by-week training plan for the runner described in the task. Give each week's sessions, distances and purpose."
+          :task "A marathoner who runs 60 km a week wants a 20-week plan for a 50 km trail ultra. Five runs a week; back-to-back long runs at weekends."}
+         {:label "c3-fingerprint-threshold" :kind :command :command :ontology/set-consolidation-threshold :payload {:target-type :tree-fingerprint :threshold 1}}
+         {:label "r7-focaccia" :kind :researcher
+          :instruction "Scale the recipe described in the task and list every quantity, with the steps that change at the larger batch."
+          :task "A focaccia recipe for one tray uses 500 g flour, 400 g water, 10 g salt, 5 g yeast and 40 g olive oil. Scale it to 9 trays baked in three rounds."}
+         {:label "c4-judges-off" :kind :command :command :ontology/set-living-description-enabled :payload {:enabled? false}}
+         {:label "r8-hill" :kind :researcher
+          :instruction "Produce a week-by-week training plan for the runner described in the task. Give each week's sessions, distances and purpose."
+          :task "A runner preparing for a hilly 15 km race in 10 weeks runs 30 km a week. Four runs a week; one hill session weekly."}]}

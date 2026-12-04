@@ -23,6 +23,7 @@
    projections; NO bare appends), assert by READING the description read-model
    BACK. NO second synthesis LLM."
   (:require [clojure.test :refer [deftest testing is use-fixtures]]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.interface :as orc]
             [ai.obney.orc.orc-service.interface.schemas]
@@ -42,7 +43,7 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.core.queries :as ontology-queries]))
+            [ai.obney.orc.ontology.core.logic :as ontology-logic]))
 
 (defn- stub-predict-fixture [f]
   (with-redefs [llm/predict
@@ -60,7 +61,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cv2-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -88,8 +89,20 @@
         (doseq [c (.listFiles f)] (.delete c))
         (.delete f)))))
 
+(defn- with-learning-on
+  "These tests describe learning: an emitted pattern recorded as a claim and its campaign
+   corroboration are written only while the tenant's learning setting is on, so the context
+   turns it on with the real command."
+  [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true}))
+  ctx)
+
 (defmacro with-test-ctx [[sym] & body]
-  `(let [~sym (create-context)]
+  `(let [~sym (with-learning-on (create-context))]
      (try ~@body (finally (stop-context ~sym)))))
 
 (def ^:private emitted-tree
@@ -182,12 +195,12 @@
        first))
 
 (defn- tree-class-description-updates
-  "All :ontology/tree-description-updated events recorded for this
-   :tree-class — one per record-tree-class-description call. Used to prove
+  "All :living-description/tree-description-updated events recorded for this
+   :tree-class — one per whole body recorded for the class. Used to prove
    thrash-safety (an identical re-emit records nothing new)."
   [ctx class-id]
   (->> (es/read (:event-store ctx)
-                {:types #{:ontology/tree-description-updated}
+                {:types #{:living-description/tree-description-updated}
                  :tenant-id (:tenant-id ctx)})
        (into [])
        (filter #(and (= :tree-class (:target-type %))
@@ -262,8 +275,8 @@
               "the strength's :recommended-pattern is the emitted worked-DSL"))))))
 
 
-(deftest cycle3-harvest-body-returns-emitted-dsl
-  (testing "harvest-body's best-recommended-pattern returns the emitted DSL for the enriched class (a harvested specialist ships the real worked pattern)"
+(deftest cycle3-a-harvested-behavior-carries-the-emitted-dsl
+  (testing "a behavior harvested from the enriched class holds the class's strength with the emitted DSL as its worked pattern (a harvested specialist ships the real worked pattern)"
     (with-test-ctx [ctx]
       (let [source-sheet-id (random-uuid)
             source-tick-id (random-uuid)
@@ -274,10 +287,19 @@
         (complete-emit! ctx source-sheet-id source-tick-id emitted-tree :success)
         (Thread/sleep 400)
         (let [desc (ontology/get-description ctx :tree-class class-id)
-              body (ontology-queries/harvest-body desc 12)]
-          (is (some? body) "harvest-body assembled from the enriched description")
-          (is (= (pr-str emitted-tree) (:recommended-pattern body))
-              "harvest ships the emitted worked-DSL, not just the summary"))))))
+              minted (cp/process-command
+                      (assoc ctx :command {:command/name :classification/mint-behavioral-subtree
+                                           :command/id (random-uuid)
+                                           :command/timestamp (time/now)
+                                           :name (str "harvested-tree-class-" class-id)
+                                           :provenance :harvested
+                                           :harvested-from-tree-class class-id
+                                           :body (ontology-logic/harvest-body desc 12)}))
+              behavior (ontology/get-description ctx :tree-fingerprint
+                                                 (:target-id (:command-result/data minted)))]
+          (is (not (:cognitect.anomalies/category minted)) "the harvest mint commits")
+          (is (some #(= (pr-str emitted-tree) (:recommended-pattern %)) (:strengths behavior))
+              "the harvested behavior's strength carries the emitted worked-DSL, not just the summary"))))))
 
 
 (deftest cycle4-timeout-no-emit-leaves-cv1-floor-intact

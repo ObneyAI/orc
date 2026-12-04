@@ -173,11 +173,11 @@ Each has two forms, chosen by the rubric:
 
 A feedback judge whose feedback comes back blank or absent is asked once more, as a malformed answer. If it is still missing, the assessment fails with `:missing-feedback`. A band outside the rubric fails with `:invalid-result`.
 
-A fifth type, `:heuristic-structural`, is deterministic and uses no model. It grades the shape of a tree a researcher produced. It is one of the five default judges attached to `:repl-researcher` nodes when the Living Description flag is on; that flag gates only those defaults, never an attachment you make yourself.
+A fifth type, `:heuristic-structural`, is deterministic and uses no model. It grades the shape of a tree a researcher produced. It is one of the five default judges attached to `:repl-researcher` nodes when the learning-judges switch (`:evaluation/set-learning-judges-enabled`) is on; that switch gates those defaults and the learning setting for consolidation (see [Purposes](#purposes-monitoring-and-learning)), never an attachment you make yourself.
 
 ## Custom judges
 
-A custom judge is a workflow named by `:sheet-id`. It reads the evidence by declaring blackboard keys. With a rubric it writes a `:band` (and `:feedback` when the rubric requires it). Without a rubric it writes a numeric `:score` in `[0,1]` and `:feedback`; a score outside `[0,1]` fails the assessment with `:invalid-result` and is never clamped.
+A custom judge is a workflow named by `:sheet-id`. It reads the evidence by declaring blackboard keys. With a rubric it writes a `:band` (and `:feedback` when the rubric requires it). Without a rubric it writes a numeric `:score` in `[0,1]` and `:feedback`; a score outside `[0,1]` fails the assessment with `:invalid-result` and is never clamped. Declare each evidence key with `evaluation/host-values` (a map of host values) or `evaluation/host-value-schema` (one host value): nil, string, integer, double, boolean, keyword, uuid, and vectors and maps of those. The runtime coerces the evidence into that domain, and `:any` schemas are refused.
 
 ```clojure
 ;; docs-example: custom-judge
@@ -192,8 +192,8 @@ A custom judge is a workflow named by `:sheet-id`. It reads the evidence by decl
 (def label-judge-workflow
   (sheet/workflow "docs-label-judge"
     (sheet/blackboard
-     {:host-inputs [:map-of :keyword [:any {:description "Values the assessed node read"}]]
-      :host-outputs [:map-of :keyword [:any {:description "Values the assessed node wrote"}]]
+     {:host-inputs (evaluation/host-values "Values the assessed node read")
+      :host-outputs (evaluation/host-values "Values the assessed node wrote")
       :host-instruction [:string {:description "The assessed node's instruction"}]
       :rubric [:map [:bands [:map-of :int :string]]
                [:criterion {:optional true} :string]
@@ -290,6 +290,8 @@ A judge declares what its results serve.
 - A **monitoring judge**'s results describe performance. They are stored as assessments and feed [performance](#performance-and-alerts). Its feedback may be absent.
 - A **learning judge**'s results also feed Living Descriptions, harvest and instruction optimization. It must require feedback. For each scored outcome with feedback it emits the legacy `:judge/score-emitted` event those loops read. Historical score events show band, revision and node version as absent.
 
+A learning judge's scored result that carries feedback counts toward consolidation of the judged node in its workflow, while the learning-judges switch is on. A node without a learning judge never consolidates from its judge results, and a monitoring judge's result never counts. Work done for an assessment, including every child run of a judge, never counts.
+
 A composite score (`:judge/composite-score-computed`) is recorded once per subject after all of its learning judges have settled. It needs at least two learning judges and is the mean over those that scored, weighted by `:weight`. It always carries its coverage and is marked `:partial` when any learning judge failed or was ungradable. A monitoring judge's score is never mixed into it.
 
 `get-judge-scores` returns the legacy score entries for a `(sheet-id, node-id, tick-id)`, which exist only for learning judges' scored outcomes with feedback. Use `get-assessments` and the performance queries for every outcome.
@@ -313,7 +315,7 @@ GEPA's `:judges` metric is separate: it runs the four built-in judge workflows o
     {:score (if (and (= #{"step" "finish"} (set executed)) (= [:scored] children)) 1.0 0.0)
      :feedback (str "Executed " (count executed) " nodes; child assessments: " children)}))
 
-(def any-map [:map-of :keyword [:any {:description "Any value"}]])
+(def any-map (evaluation/host-values "Any value"))
 
 (defn judge-workflow-with [workflow-name fn-name extra-keys]
   (sheet/workflow workflow-name

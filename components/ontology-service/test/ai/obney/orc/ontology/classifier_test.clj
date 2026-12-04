@@ -1,6 +1,6 @@
 (ns ai.obney.orc.ontology.classifier-test
   "Tests for C-2c-1 + C-2c-2: pure classify-task fn + event/command
-   schemas + :ontology/assign-task-class defcommand handler.
+   schemas + :classification/assign-task-class defcommand handler.
 
    The classifier wraps `search-descriptions` with reranker-driven intent
    to assign a tree-class UUID to a task signature. Pure over strings —
@@ -43,7 +43,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/c2c-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)
         base-ctx {:event-store event-store
                   :cache cache
@@ -70,7 +70,7 @@
 
 
 (deftest task-classified-event-schema-validates
-  (testing "A well-formed :ontology/task-classified event passes its schema"
+  (testing "A well-formed :classification/task-classified event passes its schema"
     (let [event {:source-sheet-id   (random-uuid)
                  :source-tick-id    (random-uuid)
                  :source-node-id    (random-uuid)
@@ -81,9 +81,9 @@
                  :reasoning         "This candidate's recommended pattern matches the task's chunked-extraction shape."
                  :classified-at     "2026-05-27T12:00:00Z"
                  :was-fresh-mint?   false}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (some? schema)
-          ":ontology/task-classified schema should be registered")
+          ":classification/task-classified schema should be registered")
       (is (m/validate schema event)
           (str "Event should validate. Explanation: "
                (when schema (pr-str (m/explain schema event)))))))
@@ -98,7 +98,7 @@
                  :reasoning         "No candidate met threshold; minted fresh task class."
                  :classified-at     "2026-05-27T12:00:00Z"
                  :was-fresh-mint?   true}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (m/validate schema event)
           "Fresh-mint event should also validate")))
 
@@ -111,7 +111,7 @@
                :reasoning        "x"
                :classified-at    "2026-05-27T12:00:00Z"
                :was-fresh-mint?  true}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (not (m/validate schema bad))
           "Missing :assigned-tree-id should fail validation")))
 
@@ -125,7 +125,7 @@
                    :reasoning "x"
                    :classified-at "2026"
                    :was-fresh-mint? false}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (not (m/validate schema bad-high)))))
 
   (testing ":was-fresh-mint? must be boolean"
@@ -138,12 +138,12 @@
                :reasoning "x"
                :classified-at "2026"
                :was-fresh-mint? "true"}
-          schema (get @schema-util/registry* :ontology/task-classified)]
+          schema (get @schema-util/registry* :classification/task-classified)]
       (is (not (m/validate schema bad))))))
 
 
 (deftest assign-task-class-command-schema-validates
-  (testing "A well-formed :ontology/assign-task-class command passes its schema"
+  (testing "A well-formed :classification/assign-task-class command passes its schema"
     (let [cmd {:source-sheet-id   (random-uuid)
                :source-tick-id    (random-uuid)
                :source-node-id    (random-uuid)
@@ -152,9 +152,9 @@
                :top-candidates    [{:document-id "x" :score 0.87}]
                :reasoning         "Concrete fit description."
                :was-fresh-mint?   false}
-          schema (get @schema-util/registry* :ontology/assign-task-class)]
+          schema (get @schema-util/registry* :classification/assign-task-class)]
       (is (some? schema)
-          ":ontology/assign-task-class schema should be registered")
+          ":classification/assign-task-class schema should be registered")
       (is (m/validate schema cmd)
           (str "Command should validate. Explanation: "
                (when schema (pr-str (m/explain schema cmd)))))))
@@ -169,7 +169,7 @@
                       :reasoning "x"
                       :was-fresh-mint? true
                       :classified-at "should-not-be-here"}
-          schema (get @schema-util/registry* :ontology/assign-task-class)]
+          schema (get @schema-util/registry* :classification/assign-task-class)]
       (is (m/validate schema with-stamp)
           "Schema is permissive about extra keys; :classified-at semantics enforced by handler"))))
 
@@ -353,13 +353,13 @@
 
 
 (deftest assign-task-class-defcommand-emits-task-classified-event
-  (testing "Dispatching :ontology/assign-task-class produces a :ontology/task-classified event with all body fields + a :classified-at stamp + a [:tick tick-id] tag"
+  (testing "Dispatching :classification/assign-task-class produces a :classification/task-classified event with all body fields + a :classified-at stamp + a [:tick tick-id] tag"
     (with-test-ctx [ctx]
       (let [sheet-id (random-uuid)
             tick-id (random-uuid)
             node-id (random-uuid)
             assigned-tree-id (random-uuid)
-            cmd {:command/name :ontology/assign-task-class
+            cmd {:command/name :classification/assign-task-class
                  :command/id (random-uuid)
                  :command/timestamp (time/now)
                  :source-sheet-id sheet-id
@@ -373,13 +373,13 @@
             _result (cp/process-command (assoc ctx :command cmd))
             events (->> (es/read (:event-store ctx)
                                  {:tenant-id (:tenant-id ctx)
-                                  :types #{:ontology/task-classified}})
+                                  :types #{:classification/task-classified}})
                         (into []))
             event (first events)]
         (is (= 1 (count events))
-            "Exactly one :ontology/task-classified event is in the store")
-      (is (= :ontology/task-classified (:event/type event))
-          "Event type is :ontology/task-classified")
+            "Exactly one :classification/task-classified event is in the store")
+      (is (= :classification/task-classified (:event/type event))
+          "Event type is :classification/task-classified")
       (is (= sheet-id (:source-sheet-id event))
           ":source-sheet-id passes through")
       (is (= tick-id (:source-tick-id event))
@@ -396,7 +396,7 @@
           ":classified-at stamped by the handler")
       (is (contains? (:event/tags event) [:tick tick-id])
           "Event tagged with [:tick tick-id] for cheap downstream query")
-        (let [schema (get @schema-util/registry* :ontology/task-classified)]
+        (let [schema (get @schema-util/registry* :classification/task-classified)]
           (is (m/validate schema event)
               (str "Emitted event must satisfy its registered schema. Explanation: "
                    (when schema (pr-str (m/explain schema event))))))))))
@@ -411,7 +411,7 @@
             first-class-id (random-uuid)
             second-class-id (random-uuid)
             command (fn [assigned-tree-id]
-                      {:command/name :ontology/assign-task-class
+                      {:command/name :classification/assign-task-class
                        :command/id (random-uuid)
                        :command/timestamp (time/now)
                        :source-sheet-id sheet-id
@@ -434,7 +434,7 @@
             events (into []
                          (es/read (:event-store ctx)
                                   {:tenant-id (:tenant-id ctx)
-                                   :types #{:ontology/task-classified}
+                                   :types #{:classification/task-classified}
                                    :tags #{[:tick tick-id]}}))
             counters (logic/consolidation-delta-counters {} events)
             attribution (reduce logic/tree-class-judge-averages* {} events)]
@@ -462,7 +462,7 @@
                  (into []
                        (es/read (:event-store ctx)
                                 {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/task-classified}
+                                 :types #{:classification/task-classified}
                                  :tags #{[:tick other-tick-id]}})))))
             "a different tick on the same sheet is an independent occurrence")))))
 
@@ -476,7 +476,7 @@
             both-pre-reads (CountDownLatch. 2)
             original-read es/read
             command (fn [assigned-tree-id]
-                      {:command/name :ontology/assign-task-class
+                      {:command/name :classification/assign-task-class
                        :command/id (random-uuid)
                        :command/timestamp (time/now)
                        :source-sheet-id sheet-id
@@ -491,8 +491,7 @@
             (with-redefs [es/read
                           (fn [event-store query]
                             (let [result (original-read event-store query)]
-                              (if (and (= #{:ontology/task-classified}
-                                          (:types query))
+                              (if (and (contains? (set (:types query)) :classification/task-classified)
                                        (= #{[:tick tick-id]} (:tags query)))
                                 (let [snapshot (into [] result)]
                                   (.countDown both-pre-reads)
@@ -513,7 +512,7 @@
             events (into []
                          (original-read (:event-store ctx)
                                         {:tenant-id (:tenant-id ctx)
-                                         :types #{:ontology/task-classified}
+                                         :types #{:classification/task-classified}
                                          :tags #{[:tick tick-id]}}))
             winner-id (:assigned-tree-id (first events))
             replay-result
@@ -629,39 +628,44 @@
                 "classify-task was NOT invoked"))
           (let [classified-events (into [] (es/read (:event-store ctx)
                                                      {:tenant-id (:tenant-id ctx)
-                                                      :types #{:ontology/task-classified}}))]
+                                                      :types #{:classification/task-classified}}))]
             (is (empty? classified-events)
-                "No :ontology/task-classified events emitted")))))))
+                "No :classification/task-classified events emitted")))))))
 
-(deftest wedge-skips-when-manual-context-set
-  (testing "When :context {:tree-id <uuid>} is set, the wedge skips classification regardless of :auto-classify?"
+(deftest wedge-classifies-even-when-node-carries-authored-context
+  (testing "E19: an authored :context no longer switches auto-classification off; the node classifies exactly like one without :context"
     (with-test-ctx [ctx]
-      (let [manual-tree-id (random-uuid)
-            classify-called? (atom false)
-            node {:type :repl-researcher
-                  :id (random-uuid)
+      (let [assigned-tree-id (random-uuid)
+            node-id (random-uuid)
+            base {:type :repl-researcher
+                  :id node-id
                   :instruction "x"
                   :reads [:x]
                   :writes [:y]
-                  :rlm {:auto-classify? true}
-                  :context {:tree-id manual-tree-id
-                            :self-learning? true}}]
-        (with-redefs [ontology/classify-task
-                      (fn [_ctx _opts]
-                        (reset! classify-called? true)
-                        (throw (ex-info "should not be called when manual :context wins" {})))]
-          (let [result-node ((wedge-fn) node (assoc ctx
-                                                    :sheet-id (random-uuid)
-                                                    :tick-id (random-uuid)))]
-            (is (= manual-tree-id (-> result-node :context :tree-id))
-                "Manual :tree-id preserved")
-            (is (false? @classify-called?)
-                "classify-task was NOT invoked"))
-          (let [events (into [] (es/read (:event-store ctx)
-                                          {:tenant-id (:tenant-id ctx)
-                                           :types #{:ontology/task-classified}}))]
-            (is (empty? events)
-                "No :ontology/task-classified events emitted (manual wins)")))))))
+                  :rlm {:auto-classify? true}}
+            classify-count (atom 0)
+            fake-result {:assigned-tree-id assigned-tree-id
+                         :confidence 0.85
+                         :top-candidates [{:document-id "a" :score 0.85}]
+                         :reasoning "Strong fit."
+                         :was-fresh-mint? false}
+            run (fn [node]
+                  (with-redefs [ontology/classify-task
+                                (fn [_ctx _opts] (swap! classify-count inc) fake-result)
+                                ontology/classify-behaviors
+                                (fn [_ _] {:behaviors [] :rerank-fallback? false})]
+                    ((wedge-fn) node (assoc ctx
+                                            :sheet-id (random-uuid)
+                                            :tick-id (random-uuid)))))
+            plain (run base)
+            authored (run (assoc base :context {:tree-id (random-uuid)
+                                                :self-learning? true}))]
+        (is (= 2 @classify-count) "classify-task ran for both nodes")
+        (is (= (get plain :orc.runtime/classification)
+               (get authored :orc.runtime/classification))
+            "the runtime classification matches the node without :context")
+        (is (= assigned-tree-id
+               (get-in authored [:orc.runtime/classification :tree-id])))))))
 
 (deftest wedge-classifies-when-auto-on-and-no-context
   (testing "When :auto-classify? true AND no :context, the wedge calls classify-task, dispatches the command, and sets :context on the node"
@@ -692,19 +696,19 @@
                                                     :tick-id tick-id))]
             (is (some? @classify-opts)
                 "classify-task was invoked")
-            (is (= assigned-tree-id (-> result-node :context :tree-id))
-                ":context.:tree-id populated from classifier")
-            (is (some? (get-in result-node [:context :r05-classifier]))
-                "wedge stamps :r05-classifier payload on :context")
+            (is (= assigned-tree-id (-> result-node :orc.runtime/classification :tree-id))
+                ":orc.runtime/classification.:tree-id populated from classifier")
+            (is (some? (get-in result-node [:orc.runtime/classification :r05-classifier]))
+                "wedge stamps :r05-classifier payload on :orc.runtime/classification")
             (is (= assigned-tree-id
-                   (get-in result-node [:context :r05-classifier :structural :assigned-tree-id]))
+                   (get-in result-node [:orc.runtime/classification :r05-classifier :structural :assigned-tree-id]))
                 "structural envelope carries the assigned tree-id"))
           (Thread/sleep 100)
           (let [events (into [] (es/read (:event-store ctx)
                                           {:tenant-id (:tenant-id ctx)
-                                           :types #{:ontology/task-classified}}))]
+                                           :types #{:classification/task-classified}}))]
             (is (= 1 (count events))
-                "Exactly one :ontology/task-classified event emitted")
+                "Exactly one :classification/task-classified event emitted")
             (let [event (first events)]
               (is (= assigned-tree-id (:assigned-tree-id event)))
               (is (= sheet-id (:source-sheet-id event)))
@@ -793,7 +797,7 @@
 
 
 (deftest collect-classification-finds-event-by-tick-tag
-  (testing "When a :ontology/task-classified event is in the store with the matching [:tick tick-id] tag, the helper returns the envelope rich map"
+  (testing "When a :classification/task-classified event is in the store with the matching [:tick tick-id] tag, the helper returns the envelope rich map"
     (with-test-ctx [ctx]
       (let [sheet-id (random-uuid)
             tick-id (random-uuid)
@@ -801,7 +805,7 @@
             assigned-tree-id (random-uuid)]
         (cp/process-command
           (assoc ctx :command
-                 {:command/name :ontology/assign-task-class
+                 {:command/name :classification/assign-task-class
                   :command/id (random-uuid)
                   :command/timestamp (time/now)
                   :source-sheet-id sheet-id

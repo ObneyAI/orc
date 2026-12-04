@@ -48,10 +48,10 @@
    "Honey never spoils when stored in a sealed container."
    "Octopuses have three hearts."])
 
-(def ^:private io [:map-of :keyword [:any {:description "any value"}]])
+(def ^:private io (evaluation/host-values "any value"))
 
 (def ^:private child-assessments-schema
-  [:vector [:map-of :keyword [:any {:description "one child assessment"}]]])
+  [:vector (evaluation/host-values "one child assessment")])
 
 (def ^:private note-bands
   {1 "The note contradicts or ignores the fact"

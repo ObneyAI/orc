@@ -28,7 +28,9 @@
             [ai.obney.orc.ontology.test-helpers :as th]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
-            [ai.obney.grain.time.interface :as time]))
+            [ai.obney.grain.time.interface :as time]
+            [ai.obney.ontology.late-interaction :as li]
+            [ai.obney.ontology.index-store :as index-store]))
 
 
 (defn- tree-class-candidate
@@ -51,49 +53,6 @@
 
 (defn- family-concept [label]
   {:label label :provenance {:kind :agent-authored}})
-
-
-(deftest nearest-families-always-includes-the-proposed-family-even-when-omitted
-  (testing "hybrid-search surfaces 6 OTHER families (more than the default
-            bound of 5) and never the proposed one -> nearest-families still
-            returns the proposed family, at the bound (5), with one of the
-            'other' candidates dropped to make room"
-    (let [proposed-id (random-uuid)
-          other-ids (repeatedly 6 random-uuid)
-          other-uri->label (into {} (map (fn [id] [(str "tree-class:" id) (str "other-" id)]) other-ids))]
-      (with-redefs [ontology/hybrid-search
-                    (fn [_ _]
-                      {:results (mapv (fn [id] {:uri (str "tree-class:" id)}) other-ids)})
-                    ontology/get-concept-by-uri
-                    (fn [_ uri]
-                      (if-let [label (get other-uri->label uri)]
-                        (family-concept label)
-                        (when (= uri (str "tree-class:" proposed-id))
-                          (family-concept "proposed-family"))))]
-        (let [found (logic/nearest-families {} {:signature "x" :reasoning "y" :ranking []
-                                              :proposed proposed-id})]
-          (is (= 5 (count found)) "still bounded by merge-candidate-count")
-          (is (some #(= proposed-id (:id %)) found)
-              "the proposed family is present even though hybrid-search never returned it")
-          (is (not (every? (set other-ids) (map :id found)))
-              "one of the 'other' candidates was dropped to make room — the proposed family is never the one dropped"))))))
-
-(deftest nearest-families-does-not-duplicate-an-already-shown-proposed-family
-  (testing "when the hybrid search DID surface the proposed family, it is not
-            fetched or inserted a second time"
-    (let [proposed-id (random-uuid)
-          fetch-calls (atom 0)]
-      (with-redefs [ontology/hybrid-search
-                    (fn [_ _] {:results [{:uri (str "tree-class:" proposed-id)}]})
-                    ontology/get-concept-by-uri
-                    (fn [_ uri]
-                      (swap! fetch-calls inc)
-                      (family-concept "proposed-family"))]
-        (let [found (logic/nearest-families {} {:signature "x" :reasoning "y" :ranking []
-                                              :proposed proposed-id})]
-          (is (= 1 (count found)))
-          (is (= proposed-id (:id (first found))))
-          (is (= 1 @fetch-calls) "fetched once, for the single hybrid-search hit — no second lookup"))))))
 
 
 (deftest label-proposal-new-verdict-mints-under-the-shape-with-a-different-identity
@@ -186,7 +145,7 @@
 
 
 (defn- mint-command [parent-id child-id label]
-  {:command/name :ontology/mint-domain-child
+  {:command/name :classification/mint-domain-child
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :parent-tree-id parent-id
@@ -199,13 +158,64 @@
 (defn- dispatch! [ctx command]
   (cp/process-command (assoc ctx :command command)))
 
+(defn- with-family-index
+  "The context with the family index of full descriptions, encoded by the late-interaction `model`."
+  [ctx model]
+  (assoc ctx :ontology/store-id (random-uuid)
+         :ontology/index-store (index-store/directory-index-store
+                                (.toFile (java.nio.file.Files/createTempDirectory "family-index-" (make-array java.nio.file.attribute.FileAttribute 0))))
+         :ontology/indexes {logic/family-index-id (logic/family-index-definition model)}))
+
+(defn- signed-model
+  "Texts naming \"unrelated\" point away from every query; all others point toward it."
+  []
+  (let [rows (fn [t] [(float-array (if (re-find #"unrelated" (str t)) [-1.0 0.0] [1.0 0.0]))])]
+    (reify li/LateInteractionModel
+      (model-id [_] "fixture-signed")
+      (encode-documents [_ texts] (mapv (fn [t] [{:rows (rows t) :skip (boolean-array 1)}]) texts))
+      (encode-query [_ t] {:rows (rows t)}))))
+
+(defn- born! [ctx parent child label description]
+  (cp/process-command (assoc ctx :command (assoc (mint-command parent child label) :birth-description description))))
+
+(deftest nearest-families-always-includes-the-proposed-family-even-when-omitted
+  (testing "the search surfaces 6 OTHER families (more than the default bound of 5) and never
+            the proposed one -> nearest-families still returns the proposed family, at the
+            bound (5), with one of the 'other' candidates dropped to make room"
+    (th/with-test-context [base]
+      (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry)) (signed-model))
+            shape (random-uuid) elsewhere (random-uuid) proposed-id (random-uuid)
+            other-ids (vec (repeatedly 6 random-uuid))]
+        (doseq [[i id] (map-indexed vector other-ids)]
+          (born! ctx shape id (str "other-" i) (str "A family close to the task, number " i)))
+        (born! ctx elsewhere proposed-id "proposed-family" "An unrelated family")
+        (let [found (logic/nearest-families ctx {:signature "x" :reasoning "y"
+                                                 :ranking [{:document-metadata {:granularity :tree-class :target-id shape}}]
+                                                 :proposed proposed-id})]
+          (is (= 5 (count found)) "still bounded by merge-candidate-count")
+          (is (= proposed-id (:id (first found)))
+              "the proposed family is present even though the search never ranked it")
+          (is (not (every? (set other-ids) (map :id found)))))))))
+
+(deftest nearest-families-does-not-duplicate-an-already-shown-proposed-family
+  (testing "when the search DID surface the proposed family, it is not inserted a second time"
+    (th/with-test-context [base]
+      (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry)) (signed-model))
+            shape (random-uuid) proposed-id (random-uuid)]
+        (born! ctx shape proposed-id "proposed-family" "A family close to the task")
+        (let [found (logic/nearest-families ctx {:signature "x" :reasoning "y"
+                                                 :ranking [{:document-metadata {:granularity :tree-class :target-id shape}}]
+                                                 :proposed proposed-id})]
+          (is (= [proposed-id] (mapv :id found)) "shown once"))))))
+
+
 (defn- concept-created-count [ctx]
   (count (into [] (es/read (:event-store ctx)
                            {:tenant-id (:tenant-id ctx)
                             :types #{:ontology/concept-created}}))))
 
 (defn- assign-command [result]
-  (merge {:command/name :ontology/assign-task-class
+  (merge {:command/name :classification/assign-task-class
           :command/id (random-uuid)
           :command/timestamp (time/now)
           :source-sheet-id (random-uuid)
@@ -243,7 +253,7 @@
                          :threshold 0.7}))
               cmd-result (dispatch! ctx (assign-command result))
               events (:command-result/events cmd-result)
-              classified-ev (some #(when (= :ontology/task-classified (:event/type %)) %) events)]
+              classified-ev (some #(when (= :classification/task-classified (:event/type %)) %) events)]
           (is (= 1 (count @merge-calls))
               "the exact-label landing is now JUDGED — this is the core CV-D flip")
           (is (= family-id (:proposed (first @merge-calls)))

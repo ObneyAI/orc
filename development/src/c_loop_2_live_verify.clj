@@ -11,7 +11,7 @@
    Flow:
      1. runner/start! brings up real Grain + seeds the corpus
      2. Mint a distinctive behavior with stable target-id (C-Loop-2 D4)
-     3. Verify the mint lands in :ontology/descriptions read-model
+     3. Verify the mint lands in :living-description/descriptions read-model
         via the public get-description API
      4. Verify the body's :scope was stamped :behavioral-subtree by
         the defcommand handler
@@ -25,7 +25,8 @@
 
    No mocks — real Grain command processor, real read-model, real
    event store."
-  (:require [ai.obney.orc.ontology.interface :as ontology]
+  (:require [ai.obney.orc.orc-service.interface :as orc]
+            [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.todo-processors]
             [ai.obney.grain.command-processor-v2.interface :as cp]
@@ -70,7 +71,7 @@
       (println "\n--- Step 1: mint a distinctive behavior")
       (cp/process-command
         (assoc ctx :command
-               {:command/name :ontology/mint-behavioral-subtree
+               {:command/name :classification/mint-behavioral-subtree
                 :command/id (random-uuid)
                 :command/timestamp (time/now)
                 :name mint-name
@@ -82,7 +83,7 @@
       (let [audit-events (filter #(= mint-name (:name %))
                                   (into [] (es/read (:event-store ctx)
                                                      {:tenant-id (:tenant-id ctx)
-                                                      :types #{:ontology/behavioral-subtree-minted}})))
+                                                      :types (orc/name-types :classification/behavioral-subtree-minted)})))
             mint-event (last audit-events)
             target-id (:target-id mint-event)]
         (println "  → minted target-id:" target-id)
@@ -101,7 +102,7 @@
             (println "\n--- Step 3: re-mint with same name+parent — must yield same target-id (D4)")
             (cp/process-command
               (assoc ctx :command
-                     {:command/name :ontology/mint-behavioral-subtree
+                     {:command/name :classification/mint-behavioral-subtree
                       :command/id (random-uuid)
                       :command/timestamp (time/now)
                       :name mint-name
@@ -111,7 +112,7 @@
             (let [audit-events-2 (filter #(= mint-name (:name %))
                                           (into [] (es/read (:event-store ctx)
                                                              {:tenant-id (:tenant-id ctx)
-                                                              :types #{:ontology/behavioral-subtree-minted}})))
+                                                              :types (orc/name-types :classification/behavioral-subtree-minted)})))
                   second-mint-target (:target-id (last audit-events-2))
                   idempotent? (= target-id second-mint-target)
                   pass? (and persistence-ok? scope-ok? summary-ok? idempotent?)]

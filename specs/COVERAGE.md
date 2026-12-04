@@ -18,9 +18,7 @@ The ORC service specification covers the serializable value boundary for
 blackboard writes, blocking payloads, and durable rejection evidence. The
 workflow integration obligation DURABLE-WORKFLOW-VALUES verifies refusal through
 a draft command, isolation of execution writes, and retrieval of structured
-rejection evidence through the public node trace query. The updated specification
-produces the same 39 warnings and 205 informational diagnostics as the full
-workspace snapshot before the change.
+rejection evidence through the public node trace query. With the standalone graph spec imported, this annotation preserves every diagnostic in the extraction baseline. [Current diagnostic baseline](#current-diagnostic-baseline)
 
 ## Checkpoint recovery and delegate admission review
 
@@ -129,7 +127,6 @@ are represented in a checked Allium specification.
 
 | Component | Domain | Spec | Status |
 |---|---|---|---|
-| `colbert-service` | Late-interaction indexing and retrieval | `colbert.allium` | Distilled and checked |
 | `evaluation-service` | Rubrics, judges, scoring, and feedback | `evaluation.allium` | Distilled and checked |
 | `file-store` | Storage contract | `file-storage.allium` | Distilled and checked |
 | `file-store-local` | Local implementation of storage contract | `file-storage.allium` | Distilled and checked as adapter |
@@ -140,7 +137,7 @@ are represented in a checked Allium specification.
 | `langfuse` | Trace destination adapter | `observability.allium` | Distilled and checked with the managed exporter lifecycle exposed by `orc-service` |
 | `llm` | Structured provider prediction and streaming | `llm.allium` | Distilled and checked |
 | `mcp-client` | Portable MCP connections, tool discovery and calls, registries and routing | `mcp-client.allium` | Specified and verified by the component's contract tests |
-| `ontology-service` | Ontology discovery, evolution, and retrieval | `ontology.allium` | Distilled and checked |
+| `ontology-service` | Agent learning, classification, extraction and build coordination; graph library consumer | `ontology.allium` plus the pinned graph specification | Split ownership; graph contracts imported |
 | `orc-service` | Behavior-tree execution and RLM runtime | `orc-service.allium` | Distilled and checked |
 | `predict-rlm-image-tools` | Image benchmark deterministic transforms | `predict-rlm-tools.allium` | Distilled and checked |
 | `predict-rlm-invoice-tools` | Invoice workbook transform | `predict-rlm-tools.allium` | Distilled and checked |
@@ -188,7 +185,7 @@ six reconciled-contract tests and one retained timeout replay. The six
 reconciled-contract cases now pass 44 assertions. No production assertion was
 removed or skipped. The existing field-guide and native-input contracts govern
 these checks; the reconciliation introduces no new production domain or
-behavior. Current Allium checks retain 12 modules, 39 warnings and 116
+behavior. At the time of this reconciliation, Allium covered 12 modules, 39 warnings and 116
 informational diagnostics, with zero errors and zero process findings. Check
 exits 1 and analyse exits 0; this remains a warning baseline, not a clean check.
 
@@ -271,15 +268,16 @@ no flat-value correlation workaround was added. The model feedback/reopen and
 full live-portability obligations remain separate. Structural/process analysis
 remains at 39 warnings/114 information diagnostics, not a clean baseline.
 
-The final audit enumerated every Clojure namespace under each component's
-`src/` tree. The eleven specifications cover 143 product namespaces across the 15
-non-empty product components. The one additional namespace belongs to
+The pre-extraction audit enumerated every Clojure namespace under each component's
+`src/` tree. With agent-browser and colbert-service retired with their bricks, the ten
+specifications cover 132 product namespaces across the 14
+non-empty product components. ColBERT is now a companion of the ontology library, whose
+specification covers it (`ColbertCompanion`). The one additional namespace belongs to
 `grain-test-utils`, whose public purpose is test-fixture construction and is
 explicitly excluded above.
 
 | Specification | Source namespaces represented |
 |---|---:|
-| `colbert.allium` | 11 |
 | `evaluation.allium` | 11 |
 | `file-storage.allium` | 6 across contract, local, and S3 components |
 | `gepa.allium` | 13 |
@@ -300,25 +298,20 @@ and zero process findings under Allium language version 3.
 
 ## Current diagnostic baseline
 
-`allium check` exits non-zero when warnings or informational diagnostics are
-present, while `allium analyse` returns success when those diagnostics produce
-no process findings. Thus “zero errors” above does not mean
-`allium check specs` exits cleanly. Under the current checked-in specifications
-and Allium CLI 3.5.3, `allium check specs` reports 155 structural diagnostics
-across the twelve specifications: 116 informational and 39 warnings, zero
-errors. `analyse` reports zero process findings. Before the GEPA reflection
-repair the same CLI measured 113 informational and 39 warnings; the repair adds
-two `unreachableTrigger` diagnostics for `ParentMinibatchEvaluated`, an internal
-evaluation callback like `SubsampleEvaluationCompleted`. The reflection token
-budget adds one for `ReflectionBudgetExhausted`, the internal callback beside
-`OptimizationBudgetExhausted`.
+The merged ORC and pinned graph specifications cover 11 modules.
+`allium check --format json specs target/ontology-spec` reports 143 structural
+diagnostics, comprising 109 informational messages and 34 warnings, with zero
+errors; `allium analyse` reports zero process findings. Check exits 1 and analyse
+exits 0. Retiring `colbert.allium` with its brick removed one warning, the
+missing source hint of its retrieval consumer. Refresh the pinned graph spec when
+reproducing this result. [Combined verification](#ontology-extraction-ownership-18-september-2026)
 
 | Diagnostic | Count | Interpretation |
 |---|---:|---|
-| `allium.rule.unreachableTrigger` | 77 | Internal event-processor callbacks modeled as domain triggers; intentionally not exposed as local surface operations. The RR-12 map-each recovery, RR-13 blocked-child callback, RR-14 resume-persistence, GEPA parent-minibatch evaluation and GEPA reflection-budget triggers are such startup/internal callbacks. |
-| `allium.field.unused` | 39 | Distilled public/domain state not yet referenced by a modeled rule or surface; retained as coverage, but should be reduced when the model can express its use |
-| `allium.externalEntity.missingSourceHint` | 17 | External system or consumer boundaries without an imported governing specification; accepted pending stable cross-repository coordinates |
-| `allium.definition.unused` | 18 | Distilled boundary value shapes not yet referenced by a modeled surface or rule; candidates for connection or removal during tending |
+| `allium.rule.unreachableTrigger` | 71 | Internal event-processor callbacks modeled as domain triggers; intentionally not exposed as local surface operations. The RR-12 map-each recovery, RR-13 blocked-child callback, RR-14 resume-persistence, GEPA parent-minibatch evaluation and GEPA reflection-budget triggers are such startup/internal callbacks. |
+| `allium.field.unused` | 38 | Distilled public/domain state not yet referenced by a modeled rule or surface; retained as coverage, but should be reduced when the model can express its use |
+| `allium.externalEntity.missingSourceHint` | 14 | External system or consumer boundaries without an imported governing specification; accepted pending stable cross-repository coordinates |
+| `allium.definition.unused` | 16 | Distilled boundary value shapes not yet referenced by a modeled surface or rule; candidates for connection or removal during tending |
 | `allium.entity.unused` | 2 | Distilled entities not yet connected to the process model; candidates for connection or removal during tending |
 | `allium.surface.unusedBinding` | 2 | Surface bindings not yet referenced by the surface body; candidates for connection or removal during tending |
 
@@ -896,7 +889,7 @@ upstream PR is merged.
 
 DET-E2E-282 verifies RR-20 through the public default-checkpointed campaign,
 the bookend and verdict commands, the registered enrichment and corroboration
-processors, the claim set, the assembled description and `harvest-body`. A
+processors, the claim set and the assembled description. A
 class's pattern claims are keyed per tree shape and by outcome: a successful
 bookend records or reinforces a `:strength` carrying the exact recorded source,
 a failed bookend records a `:weakness` with the same exact source, neither
@@ -904,9 +897,19 @@ displaces the other, a class keeps every shape it succeeds with, and a class
 resolves its bookends by occurrence rather than by shared host sheet. Proof is
 graded: the campaign's durable success verdict corroborates its success-bookend
 shapes through a `:campaign-verdict` support delta counted as
-`:verdict-corroborations`, which the selector ranks ahead of earned support, so
-a corroborated shape beats a bare emitted artefact and a failed-only class
-offers nothing.
+`:verdict-corroborations`, which also adds earned support, and a failed-only
+class offers nothing.
+
+A harvest copies its class's claims, so the harvest body carries no worked
+pattern, and the selector that ranked `:verdict-corroborations` ahead of earned
+support is removed: its only output was that body's top-level pattern, which no
+consumer reads. Models see each strength's own pattern, with strengths ordered
+by earned support, so a corroborated shape does not rank ahead of a bare
+artefact re-emitted more often. That ranking is an open item against
+`WorkedPatternsAreProvenNotMerelyRecent`. The selector-ranking test is removed;
+the other RR-20 namespaces and the public lifecycle proof read the assembled
+strengths, and a cycle of the CV-2 namespace harvests a behaviour and reads the
+emitted pattern on its copied strength.
 
 Independent inspection found and returned two defects before closure (a
 swallowed reducible error in the corroboration writer and support-only ranking
@@ -991,6 +994,7 @@ attempt ordinal and the ownership epoch that minted it; provenance distinguishes
 first-attempt mint from a late fallback; a replayed iteration neither re-mints nor forces
 a second reindex; and the derived concept id is stable across attempts and replays.
 Independent inspection probed pre-slice mints, replay-vs-winner provenance and handler re-delivery, and ratified the at-most-once forced-reindex marker with the threshold reindex as its backstop. the contract namespace 5 tests / 30 assertions, the sandbox-mint, effect-claim, reindex, deterministic-ontology and bounded-campaign seams 107 tests / 779 assertions, the adversarial probe 3 / 6, all 0 failures; the ontology brick passes in both owning
+The ontology separation (decision D11) deleted the forced-reindex processor and marker; the description index catches up on read.
 graphs; the complete two-project `orc-service` brick passes with exit 0 in
 69 minutes 25 seconds under `-J-Djava.awt.headless=true`.
 
@@ -1074,6 +1078,7 @@ emitted; RR-32 deleted the feeder processor, the discovery reader and its comman
 dimension names instead of emitting a URI-less failure, and unified the two dimension dictionaries. Tree profiles remain
 fed by the consumer-facing recording commands; judge feedback reaches the loop through living descriptions. Coverage
 `4 obligations, 4 covered, 0 uncovered`. On the final tree (RR-32 and RR-33 together, nothing else in flight) the complete two-project `orc-service` brick passes with exit 0 in 67 minutes 28 seconds under `-J-Djava.awt.headless=true` with a 3 GB heap cap (130 namespaces, 1060 tests / 5924 assertions per graph, 0 failures, 0 errors); the evaluation brick passes in both of its projects (143 tests / 573 assertions per project); and the ontology brick passes in each owning project graph run as its own JVM (78 namespaces, 675 tests / 3823 assertions each, 0 failures).
+The ontology separation (decision D7) deleted tree profiles and their recording commands.
 
 ## Judges are told the producer's contract
 
@@ -1199,6 +1204,74 @@ assembly into a second creation fact. DET-E2E-258 verifies creation, stale,
 duplicate and advancing publications through command, event and projection
 read-back. Its named `TraceRefreshNeverRegresses` obligation is covered (one
 obligation, one covered, zero uncovered).
+
+## ORC integration with the standalone ontology library
+
+The standalone mutation and scoped lookup contracts cover ORC graph writes,
+including vocabulary prepared for a single commit with a domain birth and a
+researcher checkpoint. The ORC `ScopedMemory` guarantee covers queries, graph
+traversal and scoped lookup across graphs with a common URI. Search and fusion belong to the library.
+
+The public-boundary witnesses are `grain-test` in the ontology library and
+`custom-ontology-lifecycle-test`, `rs3-domain-child-birth-test`,
+`rs3-domain-child-durable-test` and `ontology-id-scoping-test` in ORC. The
+combined Allium check reports 38 warnings, 203 informational diagnostics and
+zero errors. Combined analysis reports zero process findings.
+
+## Ontology library ownership
+
+Graph lifecycle, tenant-qualified identity, predicate policy, source versions,
+contribution idempotency/revision, canonical resolution/merge, deterministic RDF,
+scoped search and export belong to the [standalone ontology specification](https://github.com/ObneyAI/ontology). ORC's ontology specification holds
+the claim, description, classification, recurrence, consolidation, harvest and
+proven-pattern obligations. ORC holds no extraction or build obligations.
+
+ORC depends on the library by `:local/root` at `../ontology-orc-support`. From the ORC repository root, copy the graph specification from that checkout. Then validate both modules.
+
+```sh
+graph_root=../ontology-orc-support
+mkdir -p target/ontology-spec
+cp "$graph_root/specs/ontology.allium" target/ontology-spec/ontology.allium
+allium check specs target/ontology-spec
+allium analyse specs target/ontology-spec
+```
+
+With the library checkout's graph specification refreshed into
+`target/ontology-spec`, `allium check` and `allium analyse` over the 13 specs report 109
+informational diagnostics, 38 warnings, zero errors and zero process findings. The one
+informational diagnostic added against the earlier pin is the library's new
+`Ontology.classes` field, which no rule references.
+
+At extraction, the combined checks reported 198 informational diagnostics and
+34 warnings. ORC's ontology module accounted
+for 49 diagnostics (44 information and 5 warnings). The library contributed
+17 (16 information and 1 external-caller source-hint warning). Its retained
+fields are descriptive/provenance output, and its caller is intentionally
+application-independent. The ORC ontology residuals comprise 26 unused fields,
+18 externally supplied learning triggers, 3 unused value declarations and
+2 unused entities. The previous ontology module had 69 diagnostics (62
+information and 7 warnings). Earlier whole-repository baselines above are
+historical and must not be quoted as the current result.
+
+These are structural diagnostics, not a statement that every implementation
+obligation has been executed. Keep integration gates and test outcomes in the
+E2E checklist. Do not reduce retained learning obligations to silence warnings.
+
+Final workflow alignment: durable build start precedes source loading and
+extraction; each accepted source commits atomically through the library. A
+later extraction/import failure records a failed build while retaining earlier
+accepted contributions. `AllBuildSourcesExtracted` requests final export only
+after all source contributions are committed or skipped. Extraction audit uses
+the contribution's original input plus opaque full producer model provenance,
+including resolved models, trace identity and per-call usage. Resolution that
+would collapse distinct existing graph identities is rejected by the library.
+The ontology separation (decision D6) deleted ORC's source extraction and build; the builder is a separate project.
+
+The earlier extraction run measured 232 diagnostics across 13 modules: 198
+information, 34 warnings, 0 errors; analyse reports 0 findings. At that point the ORC ontology
+module retained 44 information and 5 warnings, while the standalone graph module
+retains 16 information and 1 warning. Raw outputs were refreshed in the
+standalone project's `evidence/extraction-combined-spec-{check,analyse}.json`.
 
 ## Domain children are minted at classification from a judged coverage verdict
 
@@ -1908,7 +1981,7 @@ Reproduction and scope appear in
 [the verification guide](../docs/RESEARCHER-RECOVERY-VERIFICATION.md).
 Arbitrary captured closures, compiled-sheet export/import of callable metadata,
 all restart windows and hosted reasoning quality remain unproven. The repair
-adds no excluded production domain. The existing specification baseline remains
+adds no excluded production domain. The specification baseline for this earlier repair comprised
 12 modules, 39 warnings, 116 informational diagnostics, zero errors and zero
 process findings; check exits 1 and analyse exits 0. This is not a clean check.
 

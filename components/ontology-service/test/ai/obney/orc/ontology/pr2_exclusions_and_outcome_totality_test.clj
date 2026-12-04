@@ -38,6 +38,7 @@
             [ai.obney.orc.ontology.core.queries :as queries]
             [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy]
             [clojure.test :refer [deftest testing is]]
             [clojure.string :as str]
             [ai.obney.orc.llm.interface :as llm]
@@ -61,7 +62,7 @@
    (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
          event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
          cache-dir (str "/tmp/pr2-test-" (random-uuid))
-         cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+         cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
          base-ctx (merge {:event-store event-store :cache cache :tenant-id (random-uuid)
                           :event-pubsub ps
                           :command-registry (cp/global-command-registry)
@@ -121,7 +122,7 @@
    (let [sheet-id (random-uuid) tick-id (random-uuid)]
      (cp/process-command
        (assoc ctx :command
-              {:command/name :ontology/assign-task-class
+              {:command/name :classification/assign-task-class
                :command/id (random-uuid) :command/timestamp (time/now)
                :source-sheet-id sheet-id :source-tick-id tick-id
                :source-node-id (random-uuid)
@@ -144,13 +145,13 @@
 
 (defn- set-evidence-budget! [ctx budget-tokens]
   (cp/process-command
-    (assoc ctx :command {:command/name :ontology/set-evidence-token-budget
+    (assoc ctx :command {:command/name :living-description/set-evidence-token-budget
                          :command/id (random-uuid) :command/timestamp (time/now)
                          :budget-tokens budget-tokens})))
 
 (defn- exclusion-events-in-store [ctx]
   (into [] (es/read (:event-store ctx)
-                    {:types #{:ontology/reflection-evidence-excluded}
+                    {:types #{:living-description/reflection-evidence-excluded}
                      :tenant-id (:tenant-id ctx)})))
 
 (def ^:private budget-excluding-everything 2600)
@@ -202,11 +203,11 @@
    consolidate-on-request processor picks the event up asynchronously."
   [ctx target-type target-id]
   (cp/process-command
-    (assoc ctx :command {:command/name :ontology/request-consolidation
+    (assoc ctx :command {:command/name :living-description/request-consolidation
                          :command/id (random-uuid) :command/timestamp (time/now)
                          :target-type target-type :target-id target-id
                          :on-demand? true}))
-  (->> (es/read (:event-store ctx) {:types #{:ontology/consolidation-requested}
+  (->> (es/read (:event-store ctx) {:types #{:living-description/consolidation-requested}
                                     :tenant-id (:tenant-id ctx)})
        (into [])
        (filter #(= target-id (:target-id %)))
@@ -261,7 +262,7 @@
               outcome (await-outcome ctx rid)]
           (is (some? outcome))
           (is (= :claim-set-unchanged (:status outcome)))
-          (is (every? #(= :ontology/promotion-evidence-excluded (:event-type %))
+          (is (every? #(= :living-description/promotion-evidence-excluded (:event-type %))
                       (:events outcome))
               "the unchanged shape is exclusions only — no recorded event, no failure record")
           (is (= 0 (ontology/get-claim-set-version ctx :tree-class target))
@@ -274,7 +275,7 @@
     (let [target (random-uuid)]
       (with-window! ctx target 3)
       (cp/process-command
-        (assoc ctx :command {:command/name :ontology/set-consolidation-budget
+        (assoc ctx :command {:command/name :living-description/set-consolidation-budget
                              :command/id (random-uuid) :command/timestamp (time/now)
                              :target-type :tree-class :budget 0}))
       (with-reflection [{:operation :add :kind :strength :content "never called"}]
@@ -312,41 +313,29 @@
               (is (= 1 (count (:events outcome')))
                   "still exactly one outcome — the sweep saw an ANSWERED request and left it alone")
               (is (empty? (->> (es/read (:event-store ctx)
-                                        {:types #{:ontology/description-consolidation-failed}
+                                        {:types #{:living-description/consolidation-failed}
                                          :tenant-id (:tenant-id ctx)})
                                (into [])
                                (filter #(= rid (:request-id %)))))
                   "no :caller-interrupted record exists about the successful call"))))))))
 
-(deftest a-description-updated-outcome-is-attributed-at-the-command-seam
+(deftest a-whole-body-consolidation-an-earlier-orc-recorded-reads-as-description-updated
   (with-test-ctx [ctx]
     (let [rid (random-uuid)
           body {:capabilities ["summarizes tool output"]
                 :strengths [] :weaknesses []
                 :representative-uses [] :avoid-when []
-                :summary "pr2 command-seam description"
+                :summary "pr2 whole-body consolidation"
                 :version 1 :consolidated-from-event-count 3}]
-      (cp/process-command
-        (assoc ctx :command {:command/name :ontology/record-node-type-description
-                             :command/id (random-uuid) :command/timestamp (time/now)
-                             :target-id :llm :body body :request-id rid}))
+      (legacy/append-whole-bodies! ctx [[:node-type :llm body {:request-id rid}]])
       (let [outcome (ontology/get-consolidation-outcome ctx rid)]
         (is (= :description-updated (:status outcome)))
-        (is (= 1 (count (:events outcome)))))
-      (testing "the consolidator's body path threads the SAME request id into this command"
-        (let [cmd (#'logic/record-description-command
-                    :node-type :llm body nil rid)]
-          (is (= rid (:request-id cmd))))))))
-
+        (is (= 1 (count (:events outcome))))))))
 
 (def ^:private outcome-commands
-  #{:ontology/record-claim-deltas
-    :ontology/record-consolidation-failure
-    :ontology/record-consolidation-skip
-    :ontology/record-node-type-description
-    :ontology/record-node-instance-description
-    :ontology/record-tree-description
-    :ontology/record-tree-class-description})
+  #{:living-description/record-claim-deltas
+    :living-description/record-consolidation-failure
+    :living-description/record-consolidation-skip})
 
 (defn- make-orphan!
   "Drive a REAL request through the running processor and the real claim
@@ -406,7 +395,7 @@
             "a swept orphan is answered — sweeping twice would double-count")
         (testing "the durable record carries the sweep's evidence"
           (let [ev (->> (es/read (:event-store ctx)
-                                 {:types #{:ontology/description-consolidation-failed}
+                                 {:types #{:living-description/consolidation-failed}
                                   :tenant-id (:tenant-id ctx)})
                         (into [])
                         (filter #(= rid (:request-id %)))

@@ -37,13 +37,13 @@
 (deftest a-node-summary-update-counts-toward-its-workflow
   (is (= [[:workflow workflow-id]]
          (logic/relevant-learning-targets
-           {:event/type :ontology/node-instance-description-updated
+           {:event/type :living-description/node-instance-description-updated
             :target-type :node-instance
             :target-id [workflow-id finish-id]}))
       "a node summary changing is relevant to the workflow it belongs to")
   (is (= []
          (logic/relevant-learning-targets
-           {:event/type :ontology/node-type-description-updated
+           {:event/type :living-description/node-type-description-updated
             :target-type :node-type
             :target-id :repl-researcher}))
       "a node-type description is not a node summary of any workflow"))

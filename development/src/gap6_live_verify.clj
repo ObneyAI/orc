@@ -24,7 +24,8 @@
    max-decrease 0.2) were spec-chosen to err on the side of
    non-intervention — observed C-Loop-1 evolutions stayed well
    inside those bounds."
-  (:require [ai.obney.orc.evaluation.interface]
+  (:require [ai.obney.orc.orc-service.interface :as orc]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.judge-runtime]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -52,12 +53,12 @@
      :weaknesses-traits (mapv :trait (:weaknesses body))}))
 
 (defn- count-events [ctx t]
-  (count (into [] (es/read (:event-store ctx) {:types #{t} :tenant-id (:tenant-id ctx)}))))
+  (count (into [] (es/read (:event-store ctx) {:types (orc/name-types t) :tenant-id (:tenant-id ctx)}))))
 
 (defn- force-consolidation! [ctx wait-ms]
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/request-consolidation
+           {:command/name :living-description/request-consolidation
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :target-type :tree-class
@@ -113,7 +114,7 @@
         (let [final-snap (snapshot-body ctx "After Cycle-2 consolidation")
               rejections (count-events ctx :ontology/anti-recency-rejection)
               clamps (count-events ctx :ontology/anti-recency-clamp-applied)
-              updates (count-events ctx :ontology/tree-description-updated)
+              updates (count-events ctx :living-description/tree-description-updated)
               false-positive? (pos? rejections)
               pass? (and (not false-positive?)
                          (= 3 (:version final-snap)))]
@@ -129,7 +130,7 @@
           (println "  Final weaknesses traits:")
           (doseq [t (:weaknesses-traits final-snap)] (println "    -" t))
           (println)
-          (println "  :ontology/tree-description-updated events:" updates)
+          (println "  :living-description/tree-description-updated events:" updates)
           (println "  :ontology/anti-recency-rejection events:" rejections
                    (if (pos? rejections) "  ⚠ FALSE POSITIVE — Gap-6 BLOCKED a legitimate consolidation" "  ✓ no false-positive rejections"))
           (println "  :ontology/anti-recency-clamp-applied events:" clamps

@@ -6,8 +6,8 @@
    results emitted by the evaluation processors; the reflection model is the
    scripted provider, whose captured requests are the reflection's recorded
    inputs. The only direct writes are the node summaries a scenario needs to
-   exist already (`:ontology/record-node-instance-description`, the public
-   command the consolidator itself uses).
+   exist already (`ontology/record-seed!`), and the whole body of a delegated child's tree
+   summary, as a store from before claims held it (the legacy-history test support).
 
    Spec invariants, VERBATIM:
      TreeSummariesAreSwitchedOnPerWorkflow — \"A workflow has a tree summary
@@ -32,7 +32,7 @@
             [ai.obney.orc.orc-service.interface.schemas]
             [ai.obney.orc.orc-service.core.commands]
             [ai.obney.orc.orc-service.core.read-models]
-            [ai.obney.orc.evaluation.interface]
+            [ai.obney.orc.evaluation.interface :as evaluation]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
             [ai.obney.orc.evaluation.core.judge-runtime]
@@ -41,6 +41,7 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.todo-processors :as processors]
             [ai.obney.orc.ontology.core.logic :as logic]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.time.interface :as time]))
@@ -62,7 +63,9 @@
 
 (defn echo [{:keys [inputs]}] {:answer (str "E " (:request inputs))})
 
-(defn node-judge [_] {:score 0.9 :feedback "NODE-FEEDBACK"})
+(defn node-judge [_]
+  {:score 0.9
+   :feedback "NODE-FEEDBACK: the node produced its expected answer from the draft and the check passed against the observed value."})
 
 (defn root-judge [{:keys [inputs]}]
   (let [request (str (get-in inputs [:host-inputs :request]))]
@@ -160,7 +163,8 @@
 ;; ---------------------------------------------------------------------------
 
 (def ^:private reply
-  {:answer "ok" :draft "DRAFT-FROM-LLM" :operations []
+  {:answer "ok" :draft "DRAFT-FROM-LLM"
+   :operations [{:operation :add :kind :capability :content "answers the request from the draft"}]
    :capabilities ["x"]
    :strengths [{:trait "x" :good-when "x" :recommended-pattern "x" :confidence 1.0
                 :evidence-count 1 :first-observed-at "2026-06-08T00:00:00Z"
@@ -184,25 +188,41 @@
   (into [] (es/read (:event-store ctx) {:types types :tenant-id (:tenant-id ctx)})))
 
 (defn- relevant-for [ctx target-type]
-  (filterv #(= target-type (:target-type %)) (events-of ctx #{:ontology/relevant-learning-event-recorded})))
+  (filterv #(= target-type (:target-type %)) (events-of ctx #{:living-description/relevant-learning-event-recorded})))
+
+(defn- node-summary-changes
+  "A node summary changes by a claim decision on its node instance."
+  [ctx]
+  (filterv #(= :node-instance (:granularity %)) (events-of ctx #{:living-description/claim-deltas-recorded})))
 
 (defn- requests-for [ctx target-type]
-  (filterv #(= target-type (:target-type %)) (events-of ctx #{:ontology/consolidation-requested})))
+  (filterv #(= target-type (:target-type %)) (events-of ctx #{:living-description/consolidation-requested})))
 
 (defn- workflow-descriptions
+  "A tree summary changes by a claim decision on its workflow."
   ([ctx]
-   (filterv #(= :workflow (:target-type %)) (events-of ctx #{:ontology/tree-description-updated})))
+   (filterv #(= :workflow (:granularity %)) (events-of ctx #{:living-description/claim-deltas-recorded})))
   ([ctx sheet-id]
-   (filterv #(= sheet-id (:target-id %)) (workflow-descriptions ctx))))
+   (filterv #(= sheet-id (:target-identifier %)) (workflow-descriptions ctx))))
+
+(defn- workflow-answers
+  "Every durable answer to a consolidation of the workflow: a claim decision, a claim the
+   evidence guard excluded, a skip or a failure."
+  [ctx sheet-id]
+  (filterv #(= sheet-id (or (:target-identifier %) (:target-id %)))
+           (events-of ctx #{:living-description/claim-deltas-recorded
+                            :living-description/promotion-evidence-excluded
+                            :living-description/consolidation-skipped
+                            :living-description/consolidation-failed})))
 
 (defn- quiesce! [] (Thread/sleep 2000))
 
 (defn- set-learning! [ctx on?]
-  (command! ctx {:command/name :ontology/set-living-description-enabled :enabled? on?})
-  (is (h/settle-until! #(= on? (ontology/get-living-description-enabled? ctx)))))
+  (command! ctx {:command/name :evaluation/set-learning-judges-enabled :enabled? on?})
+  (is (h/settle-until! #(= on? (evaluation/get-learning-judges-enabled? ctx)))))
 
 (defn- track! [ctx sheet-id on?]
-  (command! ctx {:command/name :ontology/set-tree-tracking :sheet-id sheet-id :enabled? on?})
+  (command! ctx {:command/name :living-description/set-tree-tracking :sheet-id sheet-id :enabled? on?})
   (is (h/settle-until! #(= on? (ontology/get-tree-tracking? ctx sheet-id)))))
 
 (defn- quiet-thresholds!
@@ -210,7 +230,7 @@
    requested consolidations run."
   [ctx]
   (doseq [target-type [:node-type :node-instance :tree-fingerprint :tree-class :workflow]]
-    (command! ctx {:command/name :ontology/set-consolidation-threshold
+    (command! ctx {:command/name :living-description/set-consolidation-threshold
                    :target-type target-type :threshold 1000000})))
 
 (defn- node-id-of [ctx sheet-id node-name]
@@ -226,28 +246,35 @@
    :avoid-when ["a"] :summary summary :version 1 :consolidated-from-event-count 0})
 
 (defn- record-node-summary! [ctx sheet-id node-id summary]
-  (command! ctx {:command/name :ontology/record-node-instance-description
-                 :target-id [sheet-id node-id] :body (body summary)}))
+  (let [result (ontology/record-seed! ctx :node-instance {:target-id [sheet-id node-id] :body (body summary)})]
+    (is (not (:cognitect.anomalies/category result)) (pr-str result))
+    result))
+
+(defn- record-workflow-seed! [ctx sheet-id summary]
+  (let [result (ontology/record-seed! ctx :workflow {:target-id sheet-id :body (body summary)})]
+    (is (not (:cognitect.anomalies/category result)) (pr-str result))
+    result))
 
 (defn- long-text [marker n]
   (str marker " " (apply str (repeat (quot n 12) "alpha-bravo-1 ")) marker "-END"))
 
 (defn- reflection-text
-  "The text of every reflection request the scripted provider received (the
-   workflows' own llm nodes are not reflections)."
+  "The text of every reflection request about a workflow the scripted provider received (the
+   workflows' own llm nodes are not reflections, and a node's reflection is not a tree
+   summary's)."
   [provider]
   (->> (orc/scripted-provider-requests provider)
        (map (fn [r] (->> (:messages r)
                          (map (fn [m] (let [c (:content m)]
                                         (if (string? c) c (apply str (keep :text c)))))))))
        (map #(str/join "\n" %))
-       (filter #(str/includes? % "consolidating an evolving description"))
+       (filter #(str/includes? % "The target is a WORKFLOW"))
        (str/join "\n")))
 
 (defn- consolidate-on-demand! [ctx provider sheet-id]
-  (command! ctx {:command/name :ontology/request-consolidation
+  (command! ctx {:command/name :living-description/request-consolidation
                  :target-type :workflow :target-id sheet-id :on-demand? true})
-  (is (h/settle-until! #(seq (workflow-descriptions ctx sheet-id)) :timeout-ms 90000) "the tree summary landed")
+  (is (h/settle-until! #(seq (workflow-answers ctx sheet-id)) :timeout-ms 90000) "the consolidation was answered")
   (reflection-text provider))
 
 (defn- await-scores! [ctx n]
@@ -264,7 +291,7 @@
       (is (false? (ontology/get-tree-tracking? ctx a)) "off by default")
       (track! ctx a true)
       (track! ctx a true)
-      (is (= 1 (count (events-of ctx #{:ontology/tree-tracking-set})))
+      (is (= 1 (count (events-of ctx #{:living-description/tree-tracking-set})))
           "switching on twice records the switch once")
       (is (true? (ontology/get-tree-tracking? ctx a)))
       (is (false? (ontology/get-tree-tracking? ctx b)) "per workflow")
@@ -274,7 +301,7 @@
       (track! ctx a false)
       (is (false? (ontology/get-tree-tracking? ctx a)))
       (track! ctx a false)
-      (is (= 2 (count (events-of ctx #{:ontology/tree-tracking-set}))))
+      (is (= 2 (count (events-of ctx #{:living-description/tree-tracking-set}))))
       (testing "the switch is replayable: a read model rebuilt from the store gives the same answer"
         (track! ctx b true)
         (rmp/l1-clear!)
@@ -284,14 +311,14 @@
   (with-ctx [ctx]
     (is (= 1 (ontology/get-consolidation-threshold ctx :workflow)))
     (is (= 10 (ontology/get-consolidation-threshold ctx :node-instance)))
-    (command! ctx {:command/name :ontology/set-consolidation-threshold
+    (command! ctx {:command/name :living-description/set-consolidation-threshold
                    :target-type :workflow :threshold 3})
     (is (h/settle-until! #(= 3 (ontology/get-consolidation-threshold ctx :workflow))))))
 
 (deftest judging-some-nodes-without-tree-tracking-gives-only-node-summaries
   (with-ctx [ctx]
     (set-learning! ctx true)
-    (command! ctx {:command/name :ontology/set-consolidation-threshold
+    (command! ctx {:command/name :living-description/set-consolidation-threshold
                    :target-type :node-instance :threshold 1})
     (let [nj (orc/build-workflow! ctx (judge-workflow "node-judge"))
           sheet (orc/build-workflow! ctx (tree-workflow {:node-judge-sheet nj}))
@@ -311,7 +338,7 @@
 (deftest each-node-summary-change-of-a-tracked-workflow-refreshes-its-tree-summary-once
   (with-ctx [ctx]
     (set-learning! ctx true)
-    (command! ctx {:command/name :ontology/set-consolidation-threshold
+    (command! ctx {:command/name :living-description/set-consolidation-threshold
                    :target-type :node-instance :threshold 1})
     (let [nj (orc/build-workflow! ctx (judge-workflow "node-judge"))
           sheet (orc/build-workflow! ctx (tree-workflow {:node-judge-sheet nj}))
@@ -321,10 +348,15 @@
       (is (h/settle-until! #(some? (ontology/get-description ctx :workflow sheet)) :timeout-ms 120000)
           "the tree summary follows the node summary")
       (quiesce!)
-      (let [[update] (events-of ctx #{:ontology/node-instance-description-updated})
+      (is (seq (ontology/get-claims ctx :workflow sheet)) "the tree summary is kept as claims")
+      (is (every? #(not= :workflow (:target-type %))
+                  (events-of ctx #{:living-description/tree-description-updated}))
+          "no whole body is written to a workflow")
+      (let [updates (node-summary-changes ctx)
+            [update] updates
             [relevant] (relevant-for ctx :workflow)]
-        (is (= 1 (count (events-of ctx #{:ontology/node-instance-description-updated}))))
-        (is (= [sheet finish-id] (:target-id update)))
+        (is (= 1 (count updates)))
+        (is (= [sheet finish-id] (:target-identifier update)))
         (is (= 1 (count (relevant-for ctx :workflow))) "one node summary change, one relevant learning event")
         (is (= (:event/id update) (:source-event-id relevant))
             "the relevant event names the node summary change it answers")
@@ -338,7 +370,7 @@
           (is (= 1 (count (requests-for ctx :workflow))))
           (is (= 1 (count (workflow-descriptions ctx)))))
         (testing "a second run does not refresh it: only a node summary change does"
-          (command! ctx {:command/name :ontology/set-consolidation-threshold
+          (command! ctx {:command/name :living-description/set-consolidation-threshold
                          :target-type :node-instance :threshold 1000000})
           (is (h/settle-until! #(= 1000000 (ontology/get-consolidation-threshold ctx :node-instance))))
           (is (= :success (:status (execute! ctx sheet "second request"))))
@@ -351,7 +383,7 @@
           nj (orc/build-workflow! ctx (judge-workflow "node-judge"))
           sheet (orc/build-workflow! ctx (tree-workflow {:node-judge-sheet nj}))
           finish-id (node-id-of ctx sheet "finish")]
-      (is (false? (ontology/get-living-description-enabled? ctx)))
+      (is (false? (evaluation/get-learning-judges-enabled? ctx)))
       (track! ctx sheet true)
       (is (= :success (:status (execute! ctx sheet "off request"))))
       (record-node-summary! ctx sheet finish-id "NODE-SUMMARY-WHILE-OFF")
@@ -360,7 +392,7 @@
       (is (empty? (relevant-for ctx :workflow)) "a node summary change counts only while the setting is on")
       (is (empty? (requests-for ctx :workflow)))
       (let [text (consolidate-on-demand! ctx provider sheet)]
-        (is (seq (workflow-descriptions ctx)) "an on-demand request consolidates whatever the setting")
+        (is (seq (workflow-answers ctx sheet)) "an on-demand request consolidates whatever the setting")
         (is (str/includes? text "NODE-SUMMARY-WHILE-OFF"))))))
 
 (deftest an-on-demand-request-consolidates-an-untracked-workflow-with-no-node-summaries
@@ -376,19 +408,26 @@
         (is (= ["prep" "draft" "side" "finish"]
                (mapv :node-name (:nodes (first (:recent-events ev)))))
             "every node that completed, in order (a composite no judge is attached to records no completion)")
-        (is (str/includes? text "ASK-WITH-NO-JUDGES") "an unscored run is still a chosen, complete run on demand")))))
+        (is (str/includes? text "ASK-WITH-NO-JUDGES") "an unscored run is still a chosen, complete run on demand")
+        (testing "no judged run: the runs ground a descriptive claim, as an unproven candidate"
+          (is (= [:observed-runs]
+                 (mapv :evidence-basis (mapcat :deltas (workflow-descriptions ctx sheet)))))
+          (is (= [:candidate] (mapv :status (ontology/get-claims ctx :workflow sheet))))
+          (is (some? (ontology/get-description ctx :workflow sheet)))
+          (is (empty? (filter #(= sheet (:target-identifier %))
+                              (events-of ctx #{:living-description/promotion-evidence-excluded})))))))))
 
 (deftest runs-under-an-optimization-origin-never-count-or-enter-the-window
   (testing "origin runs never count toward a tree summary"
     (with-ctx [ctx]
       (set-learning! ctx true)
-      (command! ctx {:command/name :ontology/set-consolidation-threshold :target-type :node-instance :threshold 1})
+      (command! ctx {:command/name :living-description/set-consolidation-threshold :target-type :node-instance :threshold 1})
       (let [nj (orc/build-workflow! ctx (judge-workflow "node-judge"))
             sheet (orc/build-workflow! ctx (tree-workflow {:node-judge-sheet nj}))]
         (track! ctx sheet true)
         (dotimes [_ 3] (is (= :success (:status (execute! ctx sheet "origin request" :origin true)))))
         (quiesce!)
-        (is (empty? (events-of ctx #{:ontology/node-instance-description-updated})))
+        (is (empty? (node-summary-changes ctx)))
         (is (empty? (relevant-for ctx :workflow)))
         (is (empty? (requests-for ctx :workflow))))))
   (testing "origin runs are not in the window of a requested consolidation"
@@ -419,7 +458,7 @@
       (set-learning! ctx true)
       (quiet-thresholds! ctx)
       (track! ctx sheet true)
-      (command! ctx {:command/name :ontology/set-learning-run-selection
+      (command! ctx {:command/name :living-description/set-learning-run-selection
                      :target-type :workflow :failed 1 :lowest-scored 1 :highest-scored 1
                      :recent 0 :on-demand? true})
       (record-node-summary! ctx sheet finish-id "NODE-SUMMARY-FINISH")
@@ -486,7 +525,7 @@
         (set-learning! ctx true)
         (quiet-thresholds! ctx)
         (track! ctx sheet true)
-        (command! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 30000})
+        (command! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens 30000})
         (execute! ctx sheet "LOW-NARROW-REQUEST" :padding (long-text "UNRELATED-SIDE" 90000))
         (await-scores! ctx 2)
         (let [text (consolidate-on-demand! ctx provider sheet)
@@ -518,7 +557,7 @@
         (set-learning! ctx true)
         (quiet-thresholds! ctx)
         (track! ctx sheet true)
-        (command! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 30000})
+        (command! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens 30000})
         (execute! ctx sheet "LOW-SMALL-REQUEST")
         (execute! ctx sheet (long-text "HIGH-HUGE" 200000))
         (await-scores! ctx 4)
@@ -537,12 +576,13 @@
     (let [provider (::provider ctx)
           child (orc/build-workflow! ctx (child-workflow))
           parent (orc/build-workflow! ctx (parent-workflow child))]
+      (legacy-history/append-whole-bodies! ctx [[:workflow child (body "CHILD-TREE-SUMMARY")]])
+      (let [cut (ontology/cut-over! ctx)]
+        (is (not (:cognitect.anomalies/category cut)) (pr-str cut)))
       (set-learning! ctx true)
       (quiet-thresholds! ctx)
       (track! ctx parent true)
       (track! ctx child true)
-      (command! ctx {:command/name :ontology/record-workflow-description
-                     :target-id child :body (body "CHILD-TREE-SUMMARY")})
       (is (h/settle-until! #(some? (ontology/get-description ctx :workflow child))))
       (dotimes [i 2] (is (= :success (:status (execute! ctx parent (str "parent request " i))))))
       (let [ev (processors/gather-learning-evidence ctx :workflow parent)
@@ -551,6 +591,9 @@
         (is (= [child] (mapv :sheet-id (:delegated-summaries ev))))
         (is (= "CHILD-TREE-SUMMARY" (get-in (first (:delegated-summaries ev)) [:body :summary])))
         (is (str/includes? text "CHILD-TREE-SUMMARY"))
+        (testing "the child's whole body converts at the consolidation and its tree summary reads as it did"
+          (is (seq (ontology/get-claims ctx :workflow child)))
+          (is (= "CHILD-TREE-SUMMARY" (:summary (ontology/get-description ctx :workflow child)))))
         (is (not-any? #(= child (:sheet-id %)) nodes) "the child's nodes are not in the parent's runs")
         (is (not (str/includes? text "CHILD-INNER-ONLY")) "nor are the child's recorded values")
         (is (= child (:delegated-to-tracked (first (filter #(= "delegate-child" (:node-name %)) nodes))))
@@ -597,7 +640,7 @@
             expected (logic/select-evidence-window all constants budget)]
         (is (= 200 (count all)) "the reference reads every run")
         (is (= 4 (count (:selected expected))) "the budget holds a handful")
-        (command! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens budget})
+        (command! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens budget})
         (is (h/settle-until! #(= budget (ontology/get-evidence-token-budget ctx))))
         (reset! examined [])
         (let [ev (processors/gather-learning-evidence ctx :workflow sheet)
@@ -674,13 +717,13 @@
           (is (every? #(= 45 (count (:nodes %))) (:recent-events ev))
               "a line of facts for every one of the 45 nodes, judged or not")
           (testing "at 60000 tokens"
-            (command! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 60000})
+            (command! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens 60000})
             (is (h/settle-until! #(= 60000 (ontology/get-evidence-token-budget ctx))))
             (let [tight (measure-both! ctx "large tree, 60000-token budget" sheet)]
               (is (<= (:predicted-prompt-tokens tight) 60000)
                   "the facts of six runs fill this budget, leaving no room for a chosen run")))
           (testing "under a tighter budget the 45-node runs are narrowed to the judged nodes, their producers and failures"
-            (command! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 100000})
+            (command! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens 100000})
             (is (h/settle-until! #(= 100000 (ontology/get-evidence-token-budget ctx))))
             (let [tight (measure-both! ctx "large tree, 100000-token budget" sheet)]
               (is (pos? (count (:narrowed-runs tight))))
@@ -691,8 +734,7 @@
             parent (orc/build-workflow! ctx (parent-workflow child))]
         (track! ctx parent true)
         (track! ctx child true)
-        (command! ctx {:command/name :ontology/record-workflow-description
-                       :target-id child :body (body "child tree summary for the measurement")})
+        (record-workflow-seed! ctx child "child tree summary for the measurement")
         (is (h/settle-until! #(some? (ontology/get-description ctx :workflow child))))
         (dotimes [i 5] (execute! ctx parent (str "delegated request " i)))
         (let [ev (measure-both! ctx "tracked delegated child (5 runs)" parent)]
@@ -703,7 +745,7 @@
       (let [nj (orc/build-workflow! ctx (judge-workflow "node-judge"))
             rj (orc/build-workflow! ctx (judge-workflow "root-judge"))
             sheet (orc/build-workflow! ctx (tree-workflow {:node-judge-sheet nj :root-judge-sheet rj}))]
-        (command! ctx {:command/name :ontology/set-evidence-token-budget :budget-tokens 30000})
+        (command! ctx {:command/name :living-description/set-evidence-token-budget :budget-tokens 30000})
         (execute! ctx sheet "LOW-OVERSIZE-A" :padding (long-text "UNRELATED-SIDE" 90000))
         (execute! ctx sheet (long-text "HIGH-HUGE" 200000))
         (execute! ctx sheet "plain small request")

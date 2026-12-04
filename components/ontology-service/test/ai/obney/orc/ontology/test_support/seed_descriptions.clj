@@ -13,9 +13,7 @@
    `components/ontology-service/scripts/regen-seeds.clj` — see the script for
    details. The shim itself doesn't author seed bodies; it just provides
    the historical access pattern for in-tree dev tests."
-  (:require [ai.obney.orc.ontology.core.commands :as commands]
-            [ai.obney.grain.command-processor-v2.interface :as cp]
-            [ai.obney.grain.time.interface :as time]
+  (:require [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.test-support.seed-principles :as principles]
             [ai.obney.orc.orc-service.core.logic :as service-logic]))
@@ -252,23 +250,10 @@
 
 
 (defn seed-one!
-  "Emit a single description seed via the appropriate command.
-
-   Kept for backward compatibility with description-events-test which
-   exercises per-granularity dispatch in isolation. New callers should
-   prefer `(ontology/seed-baseline-corpus! ctx)` for the full corpus."
-  [ctx granularity {:keys [target-id body]}]
-  (let [cmd-name (case granularity
-                   :node-type        :ontology/record-node-type-description
-                   :node-instance    :ontology/record-node-instance-description
-                   :tree-fingerprint :ontology/record-tree-description
-                   :tree-class       :ontology/record-tree-class-description)]
-    (cp/process-command
-      (assoc ctx :command {:command/name cmd-name
-                           :command/id (random-uuid)
-                           :command/timestamp (time/now)
-                           :target-id target-id
-                           :body body}))))
+  "Record a single seed at `granularity` as authored claims (`ontology/record-seed!`). Callers
+   that want the full corpus use `(ontology/seed-baseline-corpus! ctx)`."
+  [ctx granularity seed]
+  (ontology/record-seed! ctx granularity seed))
 
 (defn seed-all!
   "Backward-compatible alias for `(ontology/seed-baseline-corpus! ctx)`.

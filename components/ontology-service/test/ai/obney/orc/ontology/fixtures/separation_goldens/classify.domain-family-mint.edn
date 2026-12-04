@@ -1,0 +1,136 @@
+{:golden :classify/domain-family-mint,
+ :seam ai.obney.orc.ontology.interface/classify-task,
+ :why
+ "A task on a NEW domain: no family shares its label, the nearest families are shown to the merge judge, and a :new verdict mints a family under the matched shape at its derived (stable) identity.",
+ :inputs
+ {:opts {:task-signature "plan a chess opening study schedule for a club player", :threshold 0.7},
+  :vocabulary
+  ["recipe"
+   "scale"
+   "batch"
+   "bake"
+   "cookie"
+   "bread"
+   "marathon"
+   "running"
+   "mileage"
+   "week"
+   "race"
+   "chess"
+   "opening"
+   "study"
+   "document"
+   "extract"
+   "date"
+   "summary"
+   "meal"
+   "keto"
+   "plan"
+   "carb"
+   "shopping"
+   "training"],
+  :seed
+  [{:op :mint-domain-child,
+    :parent-tree-id #uuid "00000000-0000-4000-8000-000000000090",
+    :child-tree-id #uuid "00000000-0000-4000-8000-000000000301",
+    :domain-label "recipe-scaling",
+    :birth-description
+    "Domain family \"recipe-scaling\". Purpose: scale a tested baking recipe to a new batch size and flag ingredients that do not scale linearly. Birth task: scale my cookie recipe from 24 to 96 cookies."}
+   {:op :mint-domain-child,
+    :parent-tree-id #uuid "00000000-0000-4000-8000-000000000091",
+    :child-tree-id #uuid "00000000-0000-4000-8000-000000000302",
+    :domain-label "marathon-training-plan",
+    :birth-description
+    "Domain family \"marathon-training-plan\". Purpose: build a weekly running schedule toward a race date from the runner's current mileage. Birth task: a 16-week marathon plan."}],
+  :colbert-documents
+  [{:document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+    :granularity :tree-class,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :content "SchedulePlan: sequence study or training blocks over weeks.",
+    :score 0.9,
+    :rank 1}],
+  :reranker-answers
+  [{:document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+    :fitness-score 0.95,
+    :reasoning "A weekly study schedule matches the plan shape.",
+    :domain-coverage :uncovered,
+    :domain-label "Chess Opening Study Plan",
+    :domain-reasoning "No existing family covers chess study."}],
+  :merge-judge
+  {:kind :new, :reasoning "Chess study is a different subject matter from running or baking."},
+  :fresh-uuid #uuid "00000000-0000-4000-8000-000000009999"},
+ :output
+ {:result
+  {:assigned-tree-id #uuid "ce21d9e9-2e84-3c9b-80f4-8b1a94882e17",
+   :merge-verdict
+   {:kind :new, :reasoning "Chess study is a different subject matter from running or baking."},
+   :parent-tree-id #uuid "00000000-0000-4000-8000-000000000100",
+   :domain-label "chess-opening-study-plan",
+   :rerank-fallback? false,
+   :reasoning "A weekly study schedule matches the plan shape.",
+   :outcome :matched,
+   :domain-verdict
+   {:domain-coverage :uncovered,
+    :domain-label "Chess Opening Study Plan",
+    :domain-reasoning "No existing family covers chess study."},
+   :top-candidates
+   [{:rerank-source :reranker,
+     :domain-penalty-sans-content 0.0,
+     :positive-signal :good-when,
+     :document-metadata
+     {:granularity :tree-class,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"},
+     :domain-label "Chess Opening Study Plan",
+     :content "SchedulePlan: sequence study or training blocks over weeks.",
+     :domain-coverage :uncovered,
+     :rank 1,
+     :reasoning "A weekly study schedule matches the plan shape.",
+     :cos-good-with-content 0.5,
+     :domain-reasoning "No existing family covers chess study.",
+     :cos-good 0.0,
+     :domain-penalty-with-content 0.0,
+     :cos-avoid-with-content 0.0,
+     :score 0.9,
+     :cos-avoid-sans-content 0.0,
+     :fitness-score 0.95,
+     :document-id ":tree-class:00000000-0000-4000-8000-000000000100",
+     :domain-penalty 0.0,
+     :cos-good-sans-content 0.0,
+     :cos-avoid 0.0}],
+   :domain-children-considered [],
+   :confidence 0.95,
+   :ranked-candidates
+   [{:target-id "00000000-0000-4000-8000-000000000100",
+     :granularity :tree-class,
+     :rerank-source :reranker,
+     :fitness-score 0.95,
+     :score 0.9}],
+   :was-fresh-mint? true,
+   :assigned-via :mint-domain-child},
+  :calls
+  {:colbert
+   [{:query "plan a chess opening study schedule for a club player",
+     :k 20,
+     :classes ["learning:TreeClass" "learning:TreeFingerprint"],
+     :exclude-classes ["learning:BehavioralSubtree" "learning:DomainFamily"]}],
+   :reranker
+   [{:query "plan a chess opening study schedule for a club player",
+     :intent
+     "I'm classifying a task to find the best-matching tree-class. Return the candidate whose recommended pattern best fits the task's structural shape and inputs/outputs. Weight domain / subject-matter fit, not only structural shape: if a candidate's avoid-when matches what the task is doing, down-rank it even if its shape fits. Higher fitness = better tree-class match.",
+     :candidate-ids [":tree-class:00000000-0000-4000-8000-000000000100"],
+     :existing-domain-labels ["marathon-training-plan" "recipe-scaling"],
+     :model nil}],
+   :merge-judge
+   [{:signature "plan a chess opening study schedule for a club player",
+     :reasoning "No existing family covers chess study.",
+     :candidates
+     [{:id #uuid "00000000-0000-4000-8000-000000000302",
+       :label "marathon-training-plan",
+       :description
+       "Domain family \"marathon-training-plan\". Purpose: build a weekly running schedule toward a race date from the runner's current mileage. Birth task: a 16-week marathon plan."}
+      {:id #uuid "00000000-0000-4000-8000-000000000301",
+       :label "recipe-scaling",
+       :description
+       "Domain family \"recipe-scaling\". Purpose: scale a tested baking recipe to a new batch size and flag ingredients that do not scale linearly. Birth task: scale my cookie recipe from 24 to 96 cookies."}]}]}}}

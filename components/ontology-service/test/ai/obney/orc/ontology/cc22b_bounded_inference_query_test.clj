@@ -44,7 +44,7 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [ai.obney.orc.colbert.core.logic :as colbert-logic]
+            [ai.obney.ontology.colbert :as colbert]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.evaluation.interface.schemas]
@@ -59,12 +59,23 @@
             [ai.obney.grain.time.interface :as time]))
 
 
-(def ^:private enc (delay (colbert-logic/get-encoder (colbert-logic/resolve-model-dir))))
+(def ^:private model
+  "The description model at ORC's configured query rows, through the library's ColBERT companion."
+  (delay (colbert/model (colbert/encoder {})
+                        {:maximum-query-tokens (:maximum-query-tokens logic/description-model-settings)})))
 
-(defn- tok [s] (count (colbert-logic/encode-ids @enc (str s))))
+(defn- tok
+  "Word-piece tokens: the truncation report counts them plus [CLS] [Q] [SEP]."
+  [s]
+  (- (:query-token-count (colbert/query-truncation @model (str s))) 3))
 
 (defn- budget []
-  (- (colbert-logic/configured-maximum-query-tokens) colbert-logic/query-specials))
+  (- (colbert/maximum-query-tokens @model) 3))
+
+(defn- query-fits?
+  "The production budget predicate over the host's truncation report."
+  []
+  (logic/query-fits-fn {:description-query-truncation #(colbert/query-truncation @model %)}))
 
 ;; =============================================================================
 ;; Fixtures
@@ -97,7 +108,7 @@
    no exclusion report), not a missing-var error."
   [body claims]
   (if-let [f (seam)]
-    (f body claims)
+    (f body claims {:query-fits? (query-fits?)})
     {:query (old-builder body)
      :rendered-claim-ids ::unreported
      :excluded-claim-ids ::unreported}))
@@ -222,10 +233,11 @@
         f (seam)]
     (is (some? f) "the CC-22b seam must exist before wiring can be proven")
     (when f
-      (let [expected (:query (f body claims))
+      (let [expected (:query (f body claims {:query-fits? (query-fits?)}))
             b (budget)
-            captured (atom {})]
-        (with-redefs [read-models/get-claims (fn [_ctx _g _t] claims)
+            captured (atom {})
+            host {:description-query-truncation #(colbert/query-truncation @model %)}]
+        (with-redefs [read-models/learning-claims (fn [_ctx _g _t] claims)
                       ontology/classify-task
                       (fn [_ctx {:keys [task-signature]}]
                         (swap! captured assoc :parent task-signature)
@@ -234,8 +246,8 @@
                       (fn [_ctx {:keys [task-signature]}]
                         (swap! captured assoc :behavioral task-signature)
                         {:behaviors [{:behavior-id (random-uuid) :was-fresh-mint? false}]})]
-          (processors/maybe-hydrate-parent-tree-id {} :tree-fingerprint target-id nil body)
-          (processors/maybe-hydrate-behavioral-subtree-ids {} :tree-fingerprint target-id nil body))
+          (processors/maybe-hydrate-parent-tree-id host :tree-fingerprint target-id nil body)
+          (processors/maybe-hydrate-behavioral-subtree-ids host :tree-fingerprint target-id nil body))
         (testing "the parent-inference call site"
           (is (= expected (:parent @captured))
               "classify-task must receive the bounded de-duplicated query for a claim-backed target")
@@ -251,7 +263,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cc22b-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store :cache cache :tenant-id (random-uuid)
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)

@@ -20,6 +20,7 @@
             [ai.obney.orc.ontology.core.commands :as commands]
             [clojure.test :refer [deftest testing is]]
             [ai.obney.orc.ontology.interface :as ontology]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy-history]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
             [ai.obney.orc.evaluation.interface.schemas]
             [ai.obney.orc.evaluation.core.commands]
@@ -37,7 +38,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cc3-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store :cache cache :tenant-id (random-uuid)
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
@@ -214,16 +215,12 @@
   (with-test-ctx [ctx]
     (let [legacy (random-uuid)
           assembled (random-uuid)]
-      (cp/process-command
-        (assoc ctx :command
-               {:command/name :ontology/record-tree-class-description
-                :command/id (random-uuid)
-                :command/timestamp (time/now)
-                :target-id legacy
-                :body {:capabilities ["legacy capability"] :strengths [] :weaknesses []
-                       :representative-uses [] :avoid-when []
-                       :summary "written before claims existed"
-                       :version 1 :consolidated-from-event-count 3}}))
+      (legacy-history/append-whole-bodies!
+        ctx [[:tree-class legacy {:capabilities ["legacy capability"] :strengths [] :weaknesses []
+                                  :representative-uses [] :avoid-when []
+                                  :summary "written before claims existed"
+                                  :version 1 :consolidated-from-event-count 3}]])
+      (ontology/cut-over! ctx)
       (record! ctx assembled [(delta :add {:kind :capability :content "assembled capability"})])
       (is (= ["legacy capability"] (:capabilities (body ctx legacy))))
       (is (some #{"assembled capability"} (:capabilities (body ctx assembled))))

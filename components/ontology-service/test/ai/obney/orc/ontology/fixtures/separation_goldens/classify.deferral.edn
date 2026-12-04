@@ -1,0 +1,104 @@
+{:golden :classify/deferral,
+ :seam ai.obney.orc.ontology.interface/classify-task,
+ :why
+ "The reranker could not rank (its answer table is empty, so the join falls back to raw ColBERT ordering stamped :colbert-fallback): the classifier DEFERS -- nothing is assigned, the outcome is :uncertain -- rather than reading a nil fitness as 0.0 and minting.",
+ :inputs
+ {:opts {:task-signature "summarise the quarterly board minutes", :threshold 0.7},
+  :vocabulary
+  ["recipe"
+   "scale"
+   "batch"
+   "bake"
+   "cookie"
+   "bread"
+   "marathon"
+   "running"
+   "mileage"
+   "week"
+   "race"
+   "chess"
+   "opening"
+   "study"
+   "document"
+   "extract"
+   "date"
+   "summary"
+   "meal"
+   "keto"
+   "plan"
+   "carb"
+   "shopping"
+   "training"],
+  :colbert-documents
+  [{:document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+    :granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000100",
+    :content "ChunkedExtraction: per-chunk :llm extraction then aggregate.",
+    :score 0.8,
+    :rank 1}
+   {:document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000101",
+    :granularity :tree-fingerprint,
+    :target-id #uuid "00000000-0000-4000-8000-000000000101",
+    :content "SequentialPipeline: chain :llm calls.",
+    :score 0.6,
+    :rank 2}],
+  :reranker-answers [],
+  :fresh-uuid #uuid "00000000-0000-4000-8000-000000009999"},
+ :output
+ {:result
+  {:assigned-tree-id nil,
+   :confidence 0.0,
+   :top-candidates
+   [{:content "ChunkedExtraction: per-chunk :llm extraction then aggregate.",
+     :score 0.8,
+     :rank 1,
+     :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000100",
+     :document-metadata
+     {:granularity :tree-fingerprint,
+      :target-id "00000000-0000-4000-8000-000000000100",
+      :confidence 1.0,
+      :last-update "2026"},
+     :reasoning nil,
+     :fitness-score nil,
+     :rerank-source :colbert-fallback}
+    {:content "SequentialPipeline: chain :llm calls.",
+     :score 0.6,
+     :rank 2,
+     :document-id ":tree-fingerprint:00000000-0000-4000-8000-000000000101",
+     :document-metadata
+     {:granularity :tree-fingerprint,
+      :target-id "00000000-0000-4000-8000-000000000101",
+      :confidence 1.0,
+      :last-update "2026"},
+     :reasoning nil,
+     :fitness-score nil,
+     :rerank-source :colbert-fallback}],
+   :ranked-candidates
+   [{:target-id "00000000-0000-4000-8000-000000000100",
+     :granularity :tree-fingerprint,
+     :rerank-source :colbert-fallback,
+     :score 0.8}
+    {:target-id "00000000-0000-4000-8000-000000000101",
+     :granularity :tree-fingerprint,
+     :rerank-source :colbert-fallback,
+     :score 0.6}],
+   :reasoning "Reranker fell back to raw ColBERT; classification deferred (uncertain).",
+   :outcome :uncertain,
+   :parent-tree-id nil,
+   :rerank-fallback? true},
+  :calls
+  {:colbert
+   [{:query "summarise the quarterly board minutes",
+     :k 20,
+     :classes ["learning:TreeClass" "learning:TreeFingerprint"],
+     :exclude-classes ["learning:BehavioralSubtree" "learning:DomainFamily"]}],
+   :reranker
+   [{:query "summarise the quarterly board minutes",
+     :intent
+     "I'm classifying a task to find the best-matching tree-class. Return the candidate whose recommended pattern best fits the task's structural shape and inputs/outputs. Weight domain / subject-matter fit, not only structural shape: if a candidate's avoid-when matches what the task is doing, down-rank it even if its shape fits. Higher fitness = better tree-class match.",
+     :candidate-ids
+     [":tree-fingerprint:00000000-0000-4000-8000-000000000100"
+      ":tree-fingerprint:00000000-0000-4000-8000-000000000101"],
+     :existing-domain-labels [],
+     :model nil}],
+   :merge-judge []}}}

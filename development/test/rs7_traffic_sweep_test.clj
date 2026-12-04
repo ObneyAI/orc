@@ -367,11 +367,11 @@
     :classified-event {:behavioral-subtrees [{:was-fresh-mint? true}]}}
    {:slug "002-marathon-v02" :pass 1 :status :ok :variant 2
     :assigned-via :match :assigned-tree-id a-id :corpus-group "marathon" :corpus-in-domain? false
-    :reached-via :index-match :newborn-in-index? true :elapsed-ms 1200 :usage {:total-tokens 400}
+    :reached-via :index-match :elapsed-ms 1200 :usage {:total-tokens 400}
     :classified-event {:behavioral-subtrees [{:was-fresh-mint? false :behavior-id :b1}]}}
    {:slug "003-marathon-v03" :pass 1 :status :ok :variant 3
     :assigned-via :match :assigned-tree-id a-id :corpus-group "marathon" :corpus-in-domain? false
-    :reached-via :index-match :newborn-in-index? false :elapsed-ms 900 :usage {:total-tokens 300}}
+    :reached-via :index-match :elapsed-ms 900 :usage {:total-tokens 300}}
    {:slug "004-legal-v01" :pass 1 :status :ok :variant 1
     :assigned-via :match :assigned-tree-id seed-id :corpus-group "legal-issue-detection"
     :corpus-in-domain? true :reached-via :seed-match :elapsed-ms 800 :usage {:total-tokens 200}}
@@ -404,8 +404,6 @@
         (is (= 1 (:mint-count marathon)))))
     (testing "behavioral fresh-mint rate over the two behavioral entries"
       (is (= 0.5 (:behavioral-fresh-mint-rate a))))
-    (testing "newborn-in-index rate over index-match/graph-land/walk-down candidates"
-      (is (= 0.5 (:newborn-in-index-rate a))))
     (testing "manifest completeness — every accepted slug had a record"
       (is (= [] (:missing-slugs a))))
     (testing "manifest completeness catches a slug that never got a record"

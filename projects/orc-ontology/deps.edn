@@ -12,14 +12,18 @@
 
         ;; The ontology / general-memory stack — explicitly self-describing:
         ;;   ontology    → event-sourced concept graph + DJL embeddings +
-        ;;                 evolutionary builder + self-improving write-side
-        ;;   orc-service → the engine its discovery/builder sheets run on
+        ;;                 learning ontology + self-improving write side
+        ;;   orc-service → the engine the ontology's trees run on
         ;;   langfuse    → orc-service's tracing layer
         ;; NO colbert, NO Python. Retrieval runs on graph BFS + DJL embeddings.
-        ;; ColBERT (Layer 5) is resolved lazily — add the orc-colbert package
-        ;; to light up the third retrieval signal.
+        ;; ColBERT is the ontology library's companion: a host adds it and
+        ;; declares its indexes.
         orc/llm         {:local/root "../../components/llm"}
         orc/ontology-service    {:local/root "../../components/ontology-service"}
+        ;; The ontology library is declared here, at the top level: each companion names it by a
+        ;; relative path inside its own checkout, which tools.deps cannot compare with a Git
+        ;; coordinate, and a top-level coordinate wins without comparing.
+        ai.obney/ontology {:git/url "https://github.com/ObneyAI/ontology.git" :git/sha "96a07f5d54f1488b57bebc84434ea14e7ec941d4"}
         orc/orc-service {:local/root "../../components/orc-service"}
         orc/file-store  {:local/root "../../components/file-store"}
         orc/langfuse    {:local/root "../../components/langfuse"}}

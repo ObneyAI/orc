@@ -19,6 +19,7 @@
    Real grain: the real completion command, the real registered enrichment
    processor, assertions read the claim set and the assembled body back."
   (:require [clojure.test :refer [deftest testing is use-fixtures]]
+            [ai.obney.orc.evaluation.interface]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.interface.schemas]
             [ai.obney.orc.orc-service.core.commands]
@@ -29,6 +30,7 @@
             [ai.obney.orc.ontology.core.commands]
             [ai.obney.orc.ontology.core.read-models]
             [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.test-support.legacy-history :as legacy]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.query-processor.interface :as qp]
@@ -36,8 +38,7 @@
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
-            [ai.obney.grain.time.interface :as time]
-            [ai.obney.orc.ontology.core.queries :as ontology-queries]))
+            [ai.obney.grain.time.interface :as time]))
 
 (defn- stub-predict-fixture [f]
   (with-redefs [llm/predict
@@ -53,7 +54,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/cc6-cv2-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         base-ctx {:event-store event-store :cache cache :tenant-id (random-uuid)
                   :event-pubsub ps
                   :command-registry (cp/global-command-registry)
@@ -75,8 +76,20 @@
     (let [f (java.io.File. dir)]
       (when (.exists f) (doseq [c (.listFiles f)] (.delete c)) (.delete f)))))
 
+(defn- with-learning-on
+  "These tests describe learning: an emitted pattern recorded as a claim and its campaign
+   corroboration are written only while the tenant's learning setting is on, so the context
+   turns it on with the real command."
+  [ctx]
+  (cp/process-command
+    (assoc ctx :command {:command/name :evaluation/set-learning-judges-enabled
+                         :command/id (random-uuid)
+                         :command/timestamp (time/now)
+                         :enabled? true}))
+  ctx)
+
 (defmacro with-test-ctx [[sym] & body]
-  `(let [~sym (create-context)] (try ~@body (finally (stop-context ~sym)))))
+  `(let [~sym (with-learning-on (create-context))] (try ~@body (finally (stop-context ~sym)))))
 
 (def ^:private emitted-tree
   [:sequence
@@ -165,7 +178,7 @@
 (defn- tree-class-body-writes [ctx class-id]
   (->> (es/read (:event-store ctx)
                 {:tenant-id (:tenant-id ctx)
-                 :types #{:ontology/tree-description-updated}})
+                 :types #{:living-description/tree-description-updated}})
        (into [])
        (filterv #(and (= :tree-class (:target-type %))
                       (= class-id (:target-id %))))))
@@ -174,8 +187,8 @@
 (deftest emitted-dsl-lands-as-a-strength-claim
   (testing "after an emit the class gains a :strength claim whose
             :recommendation is the emitted worked-DSL; the assembled body
-            surfaces it as :recommended-pattern; harvest still ships it; and NO
-            whole-body tree-class write happened"
+            surfaces it as :recommended-pattern; and NO whole-body tree-class
+            write happened"
     (with-test-ctx [ctx]
       (let [source-sheet-id (random-uuid)
             source-tick-id (random-uuid)
@@ -198,9 +211,6 @@
           (is (= (pr-str emitted-tree)
                  (:recommended-pattern (first (body-pattern-strengths ctx class-id))))
               "with :recommended-pattern = the emitted DSL")
-          (is (= (pr-str emitted-tree)
-                 (:recommended-pattern (ontology-queries/harvest-body body 12)))
-              "harvest still ships the real worked pattern")
           (is (some? (some #(clojure.string/includes? % signature)
                            (:representative-uses body)))
               "CV-1's signature survives the enrichment — it is a separate claim
@@ -273,21 +283,18 @@
       (let [source-sheet-id (random-uuid)
             source-tick-id (random-uuid)
             class-id (random-uuid)]
+        (legacy/append-whole-bodies!
+         ctx
+         [[:tree-class class-id {:summary "a long-consolidated class"
+                                 :capabilities ["extracts structured fields"
+                                                "handles multi-page inputs"]
+                                 :strengths [] :weaknesses []
+                                 :representative-uses ["invoice extraction"]
+                                 :avoid-when ["free-form prose"]
+                                 :version 9
+                                 :consolidated-from-event-count 120}]])
+        (ontology/cut-over! ctx)
         (classify! ctx source-sheet-id source-tick-id class-id)
-        (cp/process-command
-          (assoc ctx :command
-                 {:command/name :ontology/record-tree-class-description
-                  :command/id (random-uuid)
-                  :command/timestamp (time/now)
-                  :target-id class-id
-                  :body {:summary "a long-consolidated class"
-                         :capabilities ["extracts structured fields"
-                                        "handles multi-page inputs"]
-                         :strengths [] :weaknesses []
-                         :representative-uses ["invoice extraction"]
-                         :avoid-when ["free-form prose"]
-                         :version 9
-                         :consolidated-from-event-count 120}}))
         (Thread/sleep 200)
         (complete-emit! ctx source-sheet-id source-tick-id emitted-tree :success)
         (Thread/sleep 600)

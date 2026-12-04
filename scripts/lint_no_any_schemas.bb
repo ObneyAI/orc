@@ -33,18 +33,39 @@
         (when (and head (= :token (z/tag head)) (keyword? (z/sexpr head)))
           (z/sexpr head))))))
 
+(defn- schema-maps
+  "The schema map literals at `zloc`: the map itself, or the maps passed to the calls that
+   wrap it, such as `(names/with-legacy-aliases :events {...})`."
+  [zloc]
+  (case (z/tag zloc)
+    :map [zloc]
+    :list (mapcat schema-maps (take-while some? (iterate z/right (z/down zloc))))
+    []))
+
+(defn- map-entries
+  "[schema-key value-zloc] pairs of the map literal `map-zloc`."
+  [map-zloc]
+  (loop [k (z/down map-zloc) acc []]
+    (if (nil? k)
+      acc
+      (let [v (z/right k)]
+        (recur (some-> v z/right)
+               (conj acc [(z/sexpr k) v]))))))
+
 (defn- defschemas-map-entries
-  "For a `(defschemas name {...})` top-level form zloc, return
-   [schema-key value-zloc] pairs from its map literal."
+  "For a `(defschemas name ...)` top-level form zloc, return [schema-key value-zloc] pairs
+   from its schema maps, written directly or passed through wrapping calls."
   [form-zloc]
-  (let [map-zloc (some-> form-zloc z/down z/right z/right)]
-    (when (and map-zloc (= :map (z/tag map-zloc)))
-      (loop [k (z/down map-zloc) acc []]
-        (if (nil? k)
-          acc
-          (let [v (z/right k)]
-            (recur (some-> v z/right)
-                   (conj acc [(z/sexpr k) v]))))))))
+  (when-let [value-zloc (some-> form-zloc z/down z/right z/right)]
+    (mapcat map-entries (schema-maps value-zloc))))
+
+(defn- enum-member?
+  "True when `zloc` is a value listed in an `[:enum ...]`, not a schema."
+  [zloc]
+  (let [parent (z/up zloc)
+        head (some-> parent z/down)]
+    (and parent (= :vector (z/tag parent))
+         head (= :token (z/tag head)) (= :enum (z/sexpr head)))))
 
 (defn- defschemas-form? [zloc]
   (and (= :list (z/tag zloc))
@@ -58,7 +79,7 @@
        (mapcat defschemas-map-entries)
        (mapcat (fn [[schema-key value-zloc]]
                  (for [zloc (node-seq (z/string value-zloc))
-                       :when (any-token? zloc)]
+                       :when (and (any-token? zloc) (not (enum-member? zloc)))]
                    {:file file :schema-key schema-key :field (field-name zloc)})))))
 
 ;; --- File walking ---

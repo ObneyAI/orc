@@ -29,7 +29,7 @@
    short-circuit, the shown-candidates membership check, fail-closed on a
    neighbourhood-read exception).
 
-   Seam 3 (reranker) — the instruction byte-pin and `parse-merge-answer`.
+   Seam 3 (reranker) — the instruction byte-pin.
 
    Seam 4 (rs3-style durable) — a merge landing records no concept and
    carries the verdict on the classified event."
@@ -43,7 +43,9 @@
             [ai.obney.orc.ontology.test-helpers :as th]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
-            [ai.obney.grain.time.interface :as time]))
+            [ai.obney.grain.time.interface :as time]
+            [ai.obney.ontology.colbert :as colbert]
+            [ai.obney.ontology.index-store :as index-store]))
 
 
 (defn- tree-class-candidate
@@ -321,27 +323,8 @@
       (is (str/includes? instr "\"verdict\""))
       (is (str/includes? instr "\"family\"")))))
 
-(deftest parse-merge-answer-accepts-a-map
-  (testing "function calling returns a MAP — the RS-P3 run-1 defect this must not repeat"
-    (is (= {:merge_reasoning "shares both axes" :verdict "same" :family "abc"}
-           (#'logic/parse-merge-answer
-            {:merge_reasoning "shares both axes" :verdict "same" :family "abc"})))))
-
-(deftest parse-merge-answer-accepts-a-json-string
-  (testing "a JSON string, optionally with surrounding prose/fences, still parses"
-    (is (= {:merge_reasoning "r" :verdict "new" :family nil}
-           (#'logic/parse-merge-answer
-            "```json\n{\"merge_reasoning\": \"r\", \"verdict\": \"new\", \"family\": null}\n```")))))
-
-(deftest parse-merge-answer-malformed-input-returns-nil
-  (testing "unparseable / absent input returns nil -> caller reads as :unknown"
-    (is (nil? (#'logic/parse-merge-answer "not json at all")))
-    (is (nil? (#'logic/parse-merge-answer nil)))
-    (is (nil? (#'logic/parse-merge-answer 42)))))
-
-
 (defn- mint-command [parent-id child-id label]
-  {:command/name :ontology/mint-domain-child
+  {:command/name :classification/mint-domain-child
    :command/id (random-uuid)
    :command/timestamp (time/now)
    :parent-tree-id parent-id
@@ -360,7 +343,7 @@
                             :types #{:ontology/concept-created}}))))
 
 (defn- assign-command [result]
-  (merge {:command/name :ontology/assign-task-class
+  (merge {:command/name :classification/assign-task-class
           :command/id (random-uuid)
           :command/timestamp (time/now)
           :source-sheet-id (random-uuid)
@@ -376,7 +359,7 @@
   (testing "a REAL minted family exists tenant-wide; a second, DIFFERENTLY-
             labelled task on an UNRELATED shape is judged (stubbed judge)
             :same as that family -> the classification lands on it, mints
-            NO new concept, and the :ontology/task-classified event carries
+            NO new concept, and the :classification/task-classified event carries
             :merge-verdict"
     (th/with-test-context [base]
       (let [ctx (assoc base :command-registry (cp/global-command-registry))
@@ -397,20 +380,30 @@
                          :threshold 0.7}))
               cmd-result (dispatch! ctx (assign-command result))
               events (:command-result/events cmd-result)
-              classified-ev (some #(when (= :ontology/task-classified (:event/type %)) %) events)]
+              classified-ev (some #(when (= :classification/task-classified (:event/type %)) %) events)]
           (is (= :land-on-domain-child (:assigned-via result)) "sanity: a merge landing")
           (is (= family-id (:assigned-tree-id result)))
           (is (= {:kind :same :family family-id} (:merge-verdict result)))
           (is (= baseline (concept-created-count ctx))
               "a merge landing records NO new concept — no mint")
-          (is (some? classified-ev) "the assign command emitted :ontology/task-classified")
+          (is (some? classified-ev) "the assign command emitted :classification/task-classified")
           (is (= {:kind :same :family family-id} (:merge-verdict classified-ev)))
           (is (= family-id (:assigned-tree-id classified-ev))))))))
 
 
+(defn- with-family-index
+  "The context with the family index of full descriptions, encoded by the late-interaction `model`."
+  [ctx model]
+  (assoc ctx :ontology/store-id (random-uuid)
+         :ontology/index-store (index-store/directory-index-store
+                                (.toFile (java.nio.file.Files/createTempDirectory "family-index-" (make-array java.nio.file.attribute.FileAttribute 0))))
+         :ontology/indexes {logic/family-index-id (logic/family-index-definition model)}))
+
 (deftest nearest-families-finds-real-born-families-by-meaning
   (th/with-test-context [base]
-    (let [ctx (assoc base :command-registry (cp/global-command-registry))
+    (with-open [encoder ^java.lang.AutoCloseable (colbert/encoder {})]
+    (let [ctx (with-family-index (assoc base :command-registry (cp/global-command-registry))
+                  (colbert/model encoder ontology/description-model-settings))
           recipe-id (random-uuid) marathon-id (random-uuid) shape-id (random-uuid)
           birth (fn [child label description]
                   (dispatch! ctx (assoc (mint-command shape-id child label)
@@ -430,7 +423,7 @@
             (str "both born families are found, nothing else: " (pr-str found)))
         (is (= recipe-id (first ids)) "the recipe family ranks first for a recipe-scaling task")
         (is (not (contains? (set ids) shape-id)) "the ordinary shape class is never shown to the judge")
-        (is (every? #(seq (:description %)) found) "each family carries its own birth description")))))
+        (is (every? #(seq (:description %)) found) "each family carries its own birth description"))))))
 
 (deftest a-same-verdict-stands-only-on-both-axes
   (is (= :same (logic/combine-merge-verdict :same "yes" "yes")))

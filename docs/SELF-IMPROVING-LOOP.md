@@ -169,44 +169,54 @@ and what does *not*:**
 - `:recursive? true` is what turns on **iteration and mid-tree
   failure recovery** (Phase 1 ↔ Phase 2 looping). Without it the
   researcher emits one tree and returns the Phase-2 result directly.
-- The **write side** — the counts that trigger consolidation and the
-  consolidator rewriting a pattern body — is gated *separately* by the
-  tenant's learning setting, `get-living-description-enabled?` (set via the
-  `:ontology/set-living-description-enabled` command; default `false`).
-  While it is off nothing counts toward a description, a threshold request
-  already queued ends in a `:learning-off` skip, and an on-demand request is
-  still honoured. Reading (`:auto-classify?`) and writing (Living
-  Descriptions) are independent: you can prepend from the corpus without
-  evolving it, or evolve it without a researcher reading from it. The full
-  loop needs both turned on.
+- The **write side** is gated *separately* by the tenant's learning
+  setting: the learning-judges switch of the evaluation component
+  (`get-learning-judges-enabled?`, set with the
+  `:evaluation/set-learning-judges-enabled` command; default `false`). It
+  decides whether the five default learning judges run for `:repl-researcher`
+  nodes, and whether anything counts toward a description. While it is off
+  nothing counts, a threshold request already queued ends in a `:learning-off`
+  skip, and an on-demand request is still honoured. Reading
+  (`:auto-classify?`) and writing (Living Descriptions) are independent: you
+  can prepend from the corpus without evolving it, or evolve it without a
+  researcher reading from it. The full loop needs both turned on.
 - What counts, while the setting is on: a `:repl-researcher`'s completions
   count toward its node type, its node in its workflow, the tree it emitted
   and its task family. Any other node counts only through its **learning
   judges**: each scored result that carries feedback counts toward that node
   in its workflow, so a node without such judges never consolidates (a
   monitoring-only judge, or a result without feedback, never counts). Each
-  counted event is recorded as an `:ontology/relevant-learning-event-recorded`
-  event, so the count of any target is auditable from the store. Work done for
-  an assessment or an optimization, every child run of it, and a
-  consolidation's own reflection never count.
+  counted event is recorded as a
+  `:living-description/relevant-learning-event-recorded` event, so the count
+  of any target is auditable from the store. Work done for an assessment or an
+  optimization, every child run of it, and a consolidation's own reflection
+  never count.
 - A workflow can also have a **tree summary**: the Living Description of the
   whole workflow, rolled up from its node summaries rather than from raw data.
   It exists only while **tree tracking** is switched on for the workflow
-  (`:ontology/set-tree-tracking`, per workflow and per tenant, default off;
-  read with `get-tree-tracking?`) and the learning setting is on; judging some
-  nodes of a workflow without tracking gives those nodes summaries and nothing
-  more. Each change of one of the workflow's node summaries counts toward the
-  tree summary (`(get-description ctx :workflow sheet-id)`; its consolidation
-  threshold defaults to one), never each run. Its reflection reads the node
-  summaries, a line of facts for every node of every run in the window (judged
-  or not), a few chosen complete runs with every node's recorded inputs and
-  outputs, and the feedback of a judge attached to the root. A run's score is
-  the root judge's when there is one, else the mean of its learning judges'
-  scores. A delegated workflow that is itself tracked contributes its tree
-  summary instead of its runs; an untracked one has its nodes in the parent's
-  runs. An on-demand request for a workflow consolidates it whatever the setting,
-  tracking or judges, from the facts and chosen runs alone when no node summary
-  exists yet.
+  (`:living-description/set-tree-tracking`, per workflow and per tenant,
+  default off; read with `get-tree-tracking?`) and the learning setting is on;
+  judging some nodes of a workflow without tracking gives those nodes
+  summaries and nothing more. Each change of one of the workflow's node
+  summaries counts toward the tree summary
+  (`(get-description ctx :workflow sheet-id)`; its consolidation threshold
+  defaults to one), never each run. Its reflection reads the node summaries, a
+  line of facts for every node of every run in the window (judged or not), a
+  few chosen complete runs with every node's recorded inputs and outputs, and
+  the feedback of a judge attached to the root. A run's score is the root
+  judge's when there is one, else the mean of its learning judges' scores. A
+  delegated workflow that is itself tracked contributes its tree summary
+  instead of its runs; an untracked one has its nodes in the parent's runs. An
+  on-demand request for a workflow consolidates it whatever the setting,
+  tracking or judges, from the facts and chosen runs alone when no node
+  summary exists yet.
+- A reflection's prompt is bounded by the evidence token budget. When the run
+  facts and the chosen complete runs together exceed it, the facts take at
+  most the **evidence fact share** of what the budget leaves after the fixed
+  instructions and summaries (half unless the tenant sets another share from 0
+  to 1) and the chosen runs are guaranteed the rest; space either side leaves
+  unused goes to the other. A chosen run the model call cannot represent is
+  left out whole and recorded, and no recorded value is ever cut short.
 - A static `:llm` node in the same tree is untouched by `:auto-classify?` —
   that's GEPA's territory (see
   [Two orthogonal improvement actuators](#two-orthogonal-improvement-actuators)).
@@ -216,8 +226,9 @@ and what does *not*:**
   *uncertain* task (reranker fallback) is skipped entirely — no class is
   assigned (see
   [How novelty is handled](#2-how-novelty-is-handled--detect-and-defer--the-emergence-loop)).
-  The behavioral `mint-behavior!` primitive remains **model-initiated**,
-  not flag-initiated — enabling the flags makes it *possible*, and the
+  The behavioral `mint-behavior!` primitive is **model-initiated**,
+  not flag-initiated. It is offered only while the tenant's learning
+  setting is on; enabling the flags makes it *possible*, and the
   references the prepend surfaces *inform* (not gate) when the model uses
   it. References inform new and adjacent behaviors regardless of whether a
   match cleared threshold.
@@ -359,8 +370,8 @@ evidence-grounded loop** (ADR 0015):
 - If your workflow runs tasks that align with the shipped seed corpus,
   expect the loop to feel useful from day one.
 - If your workflow runs tasks far outside the shipped corpus, expect
-  to author your own corpus seeds via `:ontology/record-tree-description`
-  (and possibly `:ontology/mint-behavioral-subtree` if your work needs
+  to author your own corpus seeds with `ontology/record-seed!`
+  (and possibly `:classification/mint-behavioral-subtree` if your work needs
   new behavioral categories). The mint affordance is real and works;
   it just rarely fires from the agent side today without curator
   involvement.
@@ -596,8 +607,8 @@ truncated, with its declared key bindings — see
 [`RLM-GUIDE.md`](RLM-GUIDE.md#pattern-injection-via-r-inject-auto-classify).
 
 The references the prepend surfaces **inform** the design — they do not
-gate it. The behavioral `(mint-behavior! ...)` primitive remains
-available for the model to contribute an adjacent or specialized behavior
+gate it. While the tenant's learning setting is on, the behavioral
+`(mint-behavior! ...)` primitive is available for the model to contribute an adjacent or specialized behavior
 informed by those references (see
 [`RLM-GUIDE.md`](RLM-GUIDE.md#behavioral-mints--contributing-new-patterns-to-the-corpus)),
 but the corpus grows primarily by capturing emitted trees and accruing
@@ -690,7 +701,7 @@ for its sheet, tick and node:
 
 Read this to confirm which pattern was rendered (each candidate at the
 body version the render read), and the classified event on the same tick
-(`:ontology/task-classified`: outcome, `:assigned-via`, the domain verdict,
+(`:classification/task-classified`: outcome, `:assigned-via`, the domain verdict,
 label and any domain-axis deferral) for why. The full rendered block is
 recorded as `:rendered-block` only when `:injection-capture-rendered-block?
 true` is set on the context.
@@ -809,7 +820,8 @@ injection flow rather than the current corpus-driven prepend loop.
     ┌──────────────────────────────────────────────────────────────────┐    │
     │ 7. LIVING DESCRIPTION CONSOLIDATION                              │    │
     │  rolling aggregator (threshold: ~10 events) fires consolidator   │    │
-    │  LLM → :ontology/*-description-updated → ColBERT async re-index │────┘
+    │  LLM → :living-description/*-description-updated; the index      │────┘
+    │  catches up on read                                              │
     │  Pattern body version increments; next matching task sees a      │
     │  richer prepend with updated strengths, weaknesses, and DSL      │
     └──────────────────────────────────────────────────────────────────┘
@@ -833,9 +845,10 @@ injection flow rather than the current corpus-driven prepend loop.
    the model's instruction before Phase 1 starts.
 4. **Post-execution body evolution** (stage 7): after the tree runs,
    execution events and judge scores feed the Living Description loop.
-   Strength/weakness confidence counts increment; when the pattern hits
-   the consolidation threshold a consolidator cycle updates the pattern
-   body so the next matching task sees enriched examples.
+   Counted events accumulate toward the pattern's targets while the learning
+   setting is on; when a target hits the consolidation threshold a
+   consolidator cycle updates the pattern body so the next matching task
+   sees enriched examples.
 
 **What `:recursive? true` activates** (stage 5):
 
@@ -917,13 +930,15 @@ missing or empty.
 1. Is `:auto-classify? true` set on the `:repl-researcher`'s `:rlm` config?
 2. Has `seed-baseline-corpus!` been called? Without seeds, the classifier
    has nothing to retrieve against.
-3. Has the ColBERT index been built? Call `bootstrap-reindex!` after
-   seeding. Without a built index, `search-descriptions` returns `[]` and
-   the prepend is silently skipped — the researcher still runs, just
-   without a corpus prepend.
+3. Does the host's context define the description index
+   (`description-index-id` in `:ontology/indexes`)? Without it,
+   `search-descriptions` returns `[]` and the prepend is skipped — the
+   researcher still runs, just without a corpus prepend. The index catches
+   up to the learning ontology on each search, so seeding needs no separate
+   index build.
 4. Read the injection record for the tick
    (`rm/get-injection-record ctx sheet-id tick-id node-id`) and the
-   `:ontology/task-classified` event on the same tick. Together they record
+   `:classification/task-classified` event on the same tick. Together they record
    which pattern was rendered, the classification outcome and provenance,
    the domain verdict, and the reranker's reasoning verbatim.
 
@@ -933,9 +948,6 @@ missing or empty.
 ;; Verify the corpus has been seeded and a known pattern is readable
 (ontology/get-description ctx :tree-class some-known-pattern-id)
 ;; Should return a non-nil body; nil means corpus is empty or unseeded.
-
-;; Trigger index rebuild if the index is stale or missing
-(ontology/bootstrap-reindex! ctx)
 ```
 
 #### Pattern body not evolving after runs
@@ -948,12 +960,16 @@ strengths or weaknesses.
 
 1. Are judges firing? Check the event store for `:judge/score-emitted`
    events tagged with the sheet's tick. If no judge events exist,
-   the Living Description opt-in may not be on, or the judges may not
+   the learning-judges switch may be off, or the judges may not
    be auto-attached.
-2. Has the consolidation threshold been hit? The default is ~10 events
-   accumulated per pattern target before a consolidation cycle fires.
-   Early runs may not trigger a cycle — check the event count.
-3. Read the description history to see the last consolidation timestamp.
+2. Is the learning setting on? Nothing counts toward a description while
+   `get-learning-judges-enabled?` is false, and a threshold request handled
+   then ends in a `:learning-off` consolidation skip.
+3. Has the consolidation threshold been hit? The default is ~10 counted
+   events (`:living-description/relevant-learning-event-recorded`) per
+   pattern target before a consolidation cycle fires. Early runs may not
+   trigger a cycle — check the event count.
+4. Read the description history to see the last consolidation timestamp.
 
 ```clojure
 ;; Check version and history
@@ -1030,7 +1046,7 @@ shapes side-by-side in the same codebase.
   that feeds the consolidator
 - [`GETTING-STARTED.md`](GETTING-STARTED.md) — Phase 4 (GEPA prompt
   optimization) and Phase 6 (self-improving loop setup with seed corpus
-  and ColBERT index bootstrapping)
+  and the description index)
 - [`GEPA-GUIDE.md`](GEPA-GUIDE.md) — the *other* improvement actuator:
   optimizing static `:llm` instruction strings via Pareto selection and
   reflective mutation (orthogonal to `:auto-classify?`; see

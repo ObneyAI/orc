@@ -23,6 +23,8 @@
             [ai.obney.grain.kv-store.interface :as kv]
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.grain.time.interface :as time]
+            [ai.obney.orc.ontology.core.commands :as commands]
+            [ai.obney.grain.event-store-v3.interface.protocol :as store-protocol]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]))
 
 (def ^:private body-reply
@@ -82,10 +84,6 @@
   (is (= #{:function} (consolidated-wire-modes :node-type body-reply
                                                {:ontology-consolidator-output-mode :function-calling}))))
 
-(deftest a-tree-summary-reflects-in-the-configured-request-mode
-  (is (= #{:marker} (consolidated-wire-modes :workflow body-reply
-                                             {:ontology-consolidator-output-mode :marker}))))
-
 (deftest a-claim-reflection-uses-the-configured-request-mode
   (is (= #{:marker} (consolidated-wire-modes :tree-class claim-reply
                                              {:ontology-consolidator-output-mode :marker}))))
@@ -96,23 +94,20 @@
 
 (deftest with-no-request-mode-the-reflection-workflows-are-the-ones-built-without-the-setting
   (doseq [model [nil "model-a"]]
-    (is (= (logic/reflection-workflow model) (logic/reflection-workflow model nil)))
-    (is (= (logic/workflow-reflection-workflow model) (logic/workflow-reflection-workflow model nil)))
-    (is (= (logic/claim-reflection-workflow model) (logic/claim-reflection-workflow model nil))))
-  (let [names [(:workflow-name (logic/reflection-workflow nil nil))
-               (:workflow-name (logic/reflection-workflow nil :marker))
-               (:workflow-name (logic/reflection-workflow nil :function-calling))
-               (:workflow-name (logic/workflow-reflection-workflow nil :marker))
-               (:workflow-name (logic/claim-reflection-workflow nil :marker))]]
+    (is (= (logic/claim-reflection-workflow model) (logic/claim-reflection-workflow model nil)))
+    (is (= (logic/claim-reflection-workflow model nil) (logic/claim-reflection-workflow model nil nil))))
+  (let [names [(:workflow-name (logic/claim-reflection-workflow nil nil))
+               (:workflow-name (logic/claim-reflection-workflow nil :marker))
+               (:workflow-name (logic/claim-reflection-workflow nil :function-calling))]]
     (is (= (count names) (count (set names))) "each request mode owns its own workflow name")))
 
 (defn- request-consolidation! [ctx target-type target-id]
   (cp/process-command
-    (assoc ctx :command {:command/name :ontology/request-consolidation
+    (assoc ctx :command {:command/name :living-description/request-consolidation
                          :command/id (random-uuid) :command/timestamp (time/now)
                          :target-type target-type :target-id target-id
                          :on-demand? true}))
-  (->> (es/read (:event-store ctx) {:types #{:ontology/consolidation-requested}
+  (->> (es/read (:event-store ctx) {:types #{:living-description/consolidation-requested}
                                     :tenant-id (:tenant-id ctx)})
        (into [])
        (filter #(= target-id (:target-id %)))
@@ -128,13 +123,13 @@
           (do (Thread/sleep 50) (recur)))))))
 
 (defn- failures-of [ctx rid]
-  (->> (es/read (:event-store ctx) {:types #{:ontology/description-consolidation-failed}
+  (->> (es/read (:event-store ctx) {:types #{:living-description/consolidation-failed}
                                     :tenant-id (:tenant-id ctx)})
        (into [])
        (filter #(= rid (:request-id %)))))
 
 (deftest an-invalid-request-mode-ends-the-request-in-one-invalid-setting-outcome
-  (doseq [target-type [:node-type :workflow :tree-class]]
+  (doseq [target-type [:node-type :tree-class]]
     (let [provider (keyword (str "crm-" (random-uuid)))
           _ (llm/register-provider! provider {:provider :scripted :reply-fn (fn [_] body-reply)})
           ctx (create-context {:llm-provider provider :ontology-consolidator-output-mode :bogus})
@@ -154,3 +149,41 @@
           (is (= 1 (count (failures-of ctx rid))) "the sweep adds no second outcome")
           (is (= 1 (count (:events (ontology/get-consolidation-outcome ctx rid))))))
         (finally (stop-context ctx))))))
+
+(defn- record-legacy-claim!
+  "A claim an earlier ORC recorded for a tree class under its earlier event name,
+   before the learning ontology existed: a history that is not cut over."
+  [ctx target]
+  (store-protocol/append
+   (:event-store ctx)
+   {:tenant-id (:tenant-id ctx)
+    :events [(es/->event {:type :ontology/claim-deltas-recorded
+                          :tags #{[:claim-target (logic/claim-target-uuid :tree-class target)]}
+                          :body {:granularity :tree-class :target-identifier target
+                                 :deltas [{:operation :add :kind :capability :content "Reconciles payments."
+                                           :episodes [] :from-legacy-corpus true}]
+                                 :evidence-event-count 0 :claim-set-version 0
+                                 :recorded-at "2026-01-01T00:00:00Z"}})]}))
+
+(deftest an-invalid-request-mode-is-refused-before-the-history-is-cut-over
+  (let [provider (keyword (str "crm-" (random-uuid)))
+        _ (llm/register-provider! provider {:provider :scripted :reply-fn (fn [_] claim-reply)})
+        ctx (create-context {:llm-provider provider :ontology-consolidator-output-mode :bogus})
+        target (random-uuid)
+        cut-over-calls (atom 0)
+        real-cut-over commands/cut-over!]
+    (try
+      (record-legacy-claim! ctx target)
+      (with-redefs [commands/cut-over! (fn [c] (swap! cut-over-calls inc) (real-cut-over c))]
+        (processors/consolidate! ctx :tree-class target))
+      (let [read-type (fn [t] (into [] (es/read (:event-store ctx) {:types #{t} :tenant-id (:tenant-id ctx)})))
+            failures (read-type :living-description/consolidation-failed)]
+        (is (= [:invalid-setting] (mapv :reason failures)))
+        (is (= [0] (mapv :attempts failures)))
+        (is (empty? (read-type :living-description/consolidation-skipped))
+            "an invalid setting is a failure, not a :history-not-cut-over skip")
+        (is (zero? @cut-over-calls) "the history is not replayed for a refused setting")
+        (is (empty? (read-type :living-description/learning-history-replayed))
+            "no replay marker or batch was appended")
+        (is (empty? (llm/scripted-provider-requests provider)) "no model call was made"))
+      (finally (stop-context ctx)))))

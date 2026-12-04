@@ -4,7 +4,7 @@
    Covers:
    - Optional :scope, :composes-into, :parent-behavior on description-body
    - :behavioral-subtree value on the ontology-scope enum
-   - Optional :behavioral-subtrees on :ontology/task-classified + :ontology/assign-task-class
+   - Optional :behavioral-subtrees on :classification/task-classified + :classification/assign-task-class
    - Reactive processor projects behavioral-subtree concepts +
      behavior:composes-into edges into :ontology/concepts
    - 11 hand-authored top-level behavioral-subtree seeds with the audit
@@ -16,11 +16,13 @@
      concepts PLUS the expected behavior:composes-into edges
 
    R02 stays UNCHANGED — no R02 seeds deprecated, no R02 tests modified."
-  (:require [ai.obney.orc.ontology.core.todo-processors :as processors]
-            [ai.obney.orc.ontology.core.read-models :as read-models]
-            [ai.obney.orc.ontology.core.queries :as queries]
-            [ai.obney.orc.ontology.core.commands :as commands]
+  (:require [ai.obney.orc.ontology.core.logic :as logic]
             [ai.obney.orc.ontology.test-support.seed-descriptions]
+            [ai.obney.orc.ontology.core.todo-processors]
+            [ai.obney.orc.ontology.core.read-models]
+            [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.ontology.interface :as lib]
+            [clojure.string :as str]
             [clojure.test :refer [deftest testing is]]
             [malli.core :as m]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -41,7 +43,7 @@
   (let [ps (pubsub/start {:type :core-async :topic-fn :event/type})
         event-store (es/start {:conn {:type :in-memory} :event-pubsub ps :logger nil})
         cache-dir (str "/tmp/r05a-test-" (random-uuid))
-        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test"}))
+        cache (kv/start (lmdb/->KV-Store-LMDB {:storage-dir cache-dir :db-name "test" :map-size (* 8 1024 1024 1024)}))
         tenant-id (random-uuid)]
     {:event-store event-store
      :cache cache
@@ -162,25 +164,25 @@
    :was-fresh-mint? false})
 
 (deftest task-classified-event-body-accepts-behavioral-subtrees
-  (let [event-schema (get @schema-util/registry* :ontology/task-classified)
-        cmd-schema (get @schema-util/registry* :ontology/assign-task-class)]
+  (let [event-schema (get @schema-util/registry* :classification/task-classified)
+        cmd-schema (get @schema-util/registry* :classification/assign-task-class)]
 
-    (testing ":ontology/task-classified validates WITHOUT :behavioral-subtrees (legacy)"
+    (testing ":classification/task-classified validates WITHOUT :behavioral-subtrees (legacy)"
       (is (m/validate event-schema (valid-task-classified-body))
           "Legacy task-classified events without :behavioral-subtrees remain valid"))
 
-    (testing ":ontology/task-classified validates WITH :behavioral-subtrees"
+    (testing ":classification/task-classified validates WITH :behavioral-subtrees"
       (is (m/validate event-schema
                       (assoc (valid-task-classified-body)
                              :behavioral-subtrees
                              [{:behavior-id (random-uuid) :confidence 0.85}]))
           ":behavioral-subtrees vector of maps is accepted"))
 
-    (testing ":ontology/assign-task-class validates WITHOUT :behavioral-subtrees"
+    (testing ":classification/assign-task-class validates WITHOUT :behavioral-subtrees"
       (is (m/validate cmd-schema (valid-assign-task-class-body))
           "Legacy command without :behavioral-subtrees remains valid"))
 
-    (testing ":ontology/assign-task-class validates WITH :behavioral-subtrees"
+    (testing ":classification/assign-task-class validates WITH :behavioral-subtrees"
       (is (m/validate cmd-schema
                       (assoc (valid-assign-task-class-body)
                              :behavioral-subtrees
@@ -189,62 +191,62 @@
 
 
 (defn- emit-behavioral-subtree-description!
-  "Dispatch :ontology/record-tree-description with a description body
-   carrying :scope :behavioral-subtree. The defcommand wraps it; the
-   event lands; we then drive the R05a processor over it."
+  "Record a seed with `ontology/record-seed!` whose description body carries
+   :scope :behavioral-subtree, which makes the target a behavior; the events
+   land, and we then drive the R05a processor over them."
   [ctx target-id {:keys [parent-behavior composes-into]}]
-  (cp/process-command
-    (assoc ctx :command
-           {:command/name :ontology/record-tree-description
-            :command/id (random-uuid)
-            :command/timestamp (time/now)
-            :target-id target-id
-            :body (cond-> {:capabilities ["x"]
-                           :strengths []
-                           :weaknesses []
-                           :representative-uses ["x"]
-                           :avoid-when ["x"]
-                           :summary "x"
-                           :version 1
-                           :consolidated-from-event-count 1
-                           :scope :behavioral-subtree}
-                    parent-behavior (assoc :parent-behavior parent-behavior)
-                    composes-into (assoc :composes-into composes-into))})))
+  (ontology/record-seed!
+    ctx :tree-fingerprint
+    {:target-id target-id
+     :body (cond-> {:capabilities ["x"]
+                    :strengths []
+                    :weaknesses []
+                    :representative-uses ["x"]
+                    :avoid-when ["x"]
+                    :summary "x"
+                    :version 1
+                    :consolidated-from-event-count 1
+                    :scope :behavioral-subtree}
+             parent-behavior (assoc :parent-behavior parent-behavior)
+             composes-into (assoc :composes-into composes-into))}))
 
-(defn- run-behavioral-subtree-processor!
-  "Drive the new R05a processor by reading every
-   :ontology/tree-description-updated event in the store and invoking
-   the handler on each. Mirrors the run-tree-class-processor! pattern."
+(defn- behavioral-subtree-uri
+  "A behavior's target in the learning ontology (granularity :tree-fingerprint)."
+  [target-id]
+  (logic/learning-target-uri :tree-fingerprint target-id))
+
+(defn- tree-class-uri
+  "A structural shell's target in the learning ontology."
+  [target-id]
+  (logic/learning-target-uri :tree-class target-id))
+
+(def ^:private behavior-class (:behavioral-subtree learning/learning-target-classes))
+
+(defn- concept-of [ctx uri]
+  (lib/get-concept-by-uri ctx learning/learning-ontology-id uri))
+
+(defn- edges
+  "Every stated link of the learning ontology as [source predicate target]."
   [ctx]
-  (let [handler #'processors/on-behavioral-subtree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
-      (handler (assoc ctx :event e)))))
-
-(defn- behavioral-subtree-uri [target-id]
-  (str "behavioral-subtree:" target-id))
-
-(defn- tree-class-uri [target-id]
-  (str "tree-class:" target-id))
+  (into #{} (map (juxt :source-uri :predicate :target-uri))
+        (lib/get-relationships ctx learning/learning-ontology-id)))
 
 
-(deftest processor-creates-behavioral-subtree-concept
+(deftest recording-creates-behavioral-subtree-target
   (with-test-ctx [ctx]
     (let [behavior-id (random-uuid)
           _ (emit-behavioral-subtree-description! ctx behavior-id {})
-          _ (run-behavioral-subtree-processor! ctx)
-          concepts (rmp/project ctx :ontology/concepts)
           uri (behavioral-subtree-uri behavior-id)]
-      (testing "concept exists at behavioral-subtree:<id> URI"
-        (is (contains? concepts uri)
-            (str "Expected concept at URI " uri " to be lazy-created")))
-      (testing "concept has :scope :behavioral-subtree"
-        (is (= :behavioral-subtree (get-in concepts [uri :scope]))
-            "Concept's scope is :behavioral-subtree, not :tree-class")))))
+      (testing "a target exists at the behavior's learning URI"
+        (is (some? (concept-of ctx uri))
+            (str "Expected a learning target at URI " uri)))
+      (testing "the target is a BehavioralSubtree, not a plain tree class"
+        (is (= behavior-class (:entity-type (concept-of ctx uri))))
+        (is (nil? (concept-of ctx (tree-class-uri behavior-id)))
+            "the behavior is not a tree-class target")))))
 
 
-(deftest processor-emits-composes-into-edges
+(deftest recording-emits-composes-into-edges
   (with-test-ctx [ctx]
     (let [behavior-id (random-uuid)
           shell-id-1 (random-uuid)
@@ -252,101 +254,60 @@
           _ (emit-behavioral-subtree-description!
               ctx behavior-id
               {:composes-into [shell-id-1 shell-id-2]})
-          _ (run-behavioral-subtree-processor! ctx)
-          concepts (rmp/project ctx :ontology/concepts)
           behavior-uri (behavioral-subtree-uri behavior-id)
           shell-uri-1 (tree-class-uri shell-id-1)
           shell-uri-2 (tree-class-uri shell-id-2)
-          composes-into (get-in concepts [behavior-uri :composes-into] #{})]
-      (testing "behavior:composes-into edge to first shell exists"
-        (is (contains? composes-into shell-uri-1)
-            "Expected behavior:composes-into edge to first structural shell"))
-      (testing "behavior:composes-into edge to second shell exists"
-        (is (contains? composes-into shell-uri-2)
-            "Expected behavior:composes-into edge to second structural shell"))
-      (testing "shell's :composed-by reverse edge contains the behavior"
-        (is (contains? (get-in concepts [shell-uri-1 :composed-by] #{}) behavior-uri)
-            "Expected reverse edge from shell back to behavior (for R05b traversal)"))
+          composes #(contains? (edges ctx) [%1 learning/composes-into-property %2])]
+      (testing "composesInto link to first shell exists"
+        (is (composes behavior-uri shell-uri-1)
+            "Expected a composesInto link to the first structural shell"))
+      (testing "composesInto link to second shell exists"
+        (is (composes behavior-uri shell-uri-2)
+            "Expected a composesInto link to the second structural shell"))
+      (testing "shell's composedOf reverse link contains the behavior"
+        (is (contains? (edges ctx) [shell-uri-1 learning/composed-of-property behavior-uri])
+            "Expected reverse link from shell back to behavior (for R05b traversal)"))
       (testing "string fingerprint shells also accepted"
         (let [behavior-id-2 (random-uuid)
               shell-str "seed:tree:ChunkedExtraction"]
           (emit-behavioral-subtree-description!
             ctx behavior-id-2
             {:composes-into [shell-str]})
-          (run-behavioral-subtree-processor! ctx)
-          (let [concepts (rmp/project ctx :ontology/concepts)
-                uri (behavioral-subtree-uri behavior-id-2)
-                ci (get-in concepts [uri :composes-into] #{})]
-            (is (contains? ci (tree-class-uri shell-str))
-                "Expected behavior:composes-into edge to string-fingerprint shell")))))))
+          (is (composes (behavioral-subtree-uri behavior-id-2) (tree-class-uri shell-str))
+              "Expected composesInto link to string-fingerprint shell"))))))
 
 
-(deftest processor-emits-skos-broader-to-parent-behavior
+(deftest recording-emits-skos-broader-to-parent-behavior
   (with-test-ctx [ctx]
     (let [parent-id (random-uuid)
           child-id (random-uuid)]
       (emit-behavioral-subtree-description! ctx parent-id {})
       (emit-behavioral-subtree-description! ctx child-id
                                             {:parent-behavior parent-id})
-      (run-behavioral-subtree-processor! ctx)
-      (let [concepts (rmp/project ctx :ontology/concepts)
-            parent-uri (behavioral-subtree-uri parent-id)
+      (let [parent-uri (behavioral-subtree-uri parent-id)
             child-uri (behavioral-subtree-uri child-id)]
-        (testing "child's :broader set contains parent's URI"
-          (is (contains? (get-in concepts [child-uri :broader]) parent-uri)
+        (testing "child's broader link points at the parent's URI"
+          (is (contains? (edges ctx) [child-uri "skos:broader" parent-uri])
               "Expected SKOS broader link from child to parent"))
         (testing "top-level (no parent-behavior) gets created but no broader link"
-          (is (contains? concepts parent-uri)
-              "Top-level parent concept exists")
-          (is (empty? (get-in concepts [parent-uri :broader] #{}))
-              "Top-level parent has no :broader set"))))))
+          (is (some? (concept-of ctx parent-uri))
+              "Top-level parent target exists")
+          (is (not-any? #(= parent-uri (first %)) (filter #(= "skos:broader" (second %)) (edges ctx)))
+              "Top-level parent has no broader link"))))))
 
 
-(deftest processor-idempotent-on-repeat
-  (with-test-ctx [ctx]
-    (let [behavior-id (random-uuid)
-          shell-id (random-uuid)
-          parent-id (random-uuid)]
-      (emit-behavioral-subtree-description! ctx parent-id {})
-      (emit-behavioral-subtree-description!
-        ctx behavior-id
-        {:composes-into [shell-id]
-         :parent-behavior parent-id})
-      (run-behavioral-subtree-processor! ctx)
-      (let [concepts-after-first (rmp/project ctx :ontology/concepts)
-            _ (run-behavioral-subtree-processor! ctx)
-            concepts-after-second (rmp/project ctx :ontology/concepts)
-            behavior-uri (behavioral-subtree-uri behavior-id)]
-        (testing "re-running on the same event doesn't change concept count"
-          (is (= (count concepts-after-first) (count concepts-after-second))
-              "Concept count unchanged after second run"))
-        (testing "re-running doesn't duplicate :broader entries"
-          (is (= (count (get-in concepts-after-first [behavior-uri :broader] #{}))
-                 (count (get-in concepts-after-second [behavior-uri :broader] #{})))
-              ":broader set unchanged after second run"))))))
-
-
-(deftest c2d1-processor-skips-behavioral-subtree-events
+(deftest behavioral-description-does-not-leak-into-the-tree-class-granularity
   (with-test-ctx [ctx]
     (let [behavior-id (random-uuid)
           shell-id (random-uuid)
           _ (emit-behavioral-subtree-description!
               ctx behavior-id
-              {:composes-into [shell-id]})
-          c2d1-handler #'processors/on-tree-description-updated-project-concept
-          _ (doseq [e (into [] (es/read (:event-store ctx)
-                                        {:tenant-id (:tenant-id ctx)
-                                         :types #{:ontology/tree-description-updated}}))]
-              (c2d1-handler (assoc ctx :event e)))
-          concepts (rmp/project ctx :ontology/concepts)
-          tree-class-uri-1 (tree-class-uri behavior-id)
-          behavioral-uri (behavioral-subtree-uri behavior-id)]
-      (testing "C-2d-1 processor doesn't project the behavioral concept under tree-class:<id>"
-        (is (not (contains? concepts tree-class-uri-1))
-            "Behavioral-subtree event must not leak into tree-class URI namespace"))
-      (testing "And without the R05a processor running, no behavioral-subtree concept exists yet"
-        (is (not (contains? concepts behavioral-uri))
-            "Only the R05a processor creates behavioral-subtree:<id> concepts")))))
+              {:composes-into [shell-id]})]
+      (testing "a behavioral description is not a tree-class target of its own id"
+        (is (nil? (concept-of ctx (tree-class-uri behavior-id)))
+            "Behavioral-subtree event must not leak into the tree-class granularity"))
+      (testing "it is a behavior target"
+        (is (some? (concept-of ctx (behavioral-subtree-uri behavior-id))))))))
 
 
 (deftest behavioral-seeds-present-and-well-formed
@@ -471,55 +432,44 @@
               (str name " (" fp ") referenced by at least one behavioral seed's :composes-into")))))))
 
 
-(defn- drive-both-processors!
-  "Synchronously drive C-2d-1's tree-class processor AND R05a's
-   behavioral-subtree processor over every tree-description-updated
-   event in the store. Mirrors the existing tree-class projector
-   drive pattern used in r02_flat_pattern_children_test.clj."
-  [ctx]
-  (let [c2d1 #'processors/on-tree-description-updated-project-concept
-        r05a #'processors/on-behavioral-subtree-description-updated-project-concept]
-    (doseq [e (into [] (es/read (:event-store ctx)
-                                {:tenant-id (:tenant-id ctx)
-                                 :types #{:ontology/tree-description-updated}}))]
-      (c2d1 (assoc ctx :event e))
-      (r05a (assoc ctx :event e)))))
-
 (deftest end-to-end-seed-all-projects-both-layers
   (with-test-ctx [ctx]
     (require 'ai.obney.orc.ontology.test-support.seed-descriptions)
     (let [seed-all! #'ai.obney.orc.ontology.test-support.seed-descriptions/seed-all!
           _ (seed-all! ctx)
-          _ (drive-both-processors! ctx)
-          concepts (rmp/project ctx :ontology/concepts)
-          by-scope (group-by :scope (vals concepts))]
+          concepts (lib/get-concepts ctx {:ontology-id learning/learning-ontology-id})
+          by-uri (into {} (map (juxt :uri identity)) concepts)
+          links (edges ctx)]
 
-      (testing "tree-class concept count UNCHANGED from R02 baseline (23 tree-class concepts)"
-        (is (= 23 (count (get by-scope :tree-class)))
-            "R02 stays unchanged — 23 tree-class concepts after seed-all!"))
+      (testing "tree-class target count UNCHANGED from R02 baseline (23 tree-class targets)"
+        (is (= 23 (count (filter #(str/starts-with? (str (:uri %)) "learning-target:tree-class:") concepts)))
+            "R02 stays unchanged — 23 tree-class targets after seed-all!"))
 
-      (testing "17 behavioral-subtree concepts created (12 abstract parents + 5 E3 coding children)"
-        (is (= 17 (count (get by-scope :behavioral-subtree)))
-            "17 behavioral-subtree concepts — 12 abstract parents + 5 E3 coding children"))
+      (testing "17 behavioral-subtree targets created (12 abstract parents + 5 E3 coding children)"
+        (is (= 17 (count (filter #(= behavior-class (:entity-type %)) concepts)))
+            "17 behavioral-subtree targets — 12 abstract parents + 5 E3 coding children"))
 
-      (testing "behavior:composes-into edges exist on every behavioral seed"
+      (testing "composesInto links exist on every behavioral seed"
         (require 'ai.obney.orc.ontology.test-support.seed-descriptions)
         (let [seeds-ns (find-ns 'ai.obney.orc.ontology.test-support.seed-descriptions)
               seed (fn [sym] @(ns-resolve seeds-ns sym))
               all-bh (seed 'all-behavioral-subtree-seeds)]
           (doseq [s all-bh]
             (let [uri (behavioral-subtree-uri (:target-id s))
-                  ci (get-in concepts [uri :composes-into] #{})]
+                  ci (into #{} (comp (filter #(and (= uri (first %)) (= learning/composes-into-property (second %))))
+                                     (map #(nth % 2)))
+                           links)]
               (is (= (count (get-in s [:body :composes-into])) (count ci))
                   (str uri " has all " (count (get-in s [:body :composes-into]))
-                       " composes-into edges from its seed"))))))
+                       " composes-into links from its seed"))))))
 
-      (testing "shells carry :composed-by reverse edges from behaviors that compose into them"
+      (testing "shells carry composedOf reverse links from behaviors that compose into them"
         (require 'ai.obney.orc.ontology.test-support.seed-descriptions)
         (let [seeds-ns (find-ns 'ai.obney.orc.ontology.test-support.seed-descriptions)
               seed (fn [sym] @(ns-resolve seeds-ns sym))
               draft-critique (seed 'draft-critique-task-class-id)
               critique-uri (behavioral-subtree-uri (seed 'critique-behavior-id))
               shell-uri (tree-class-uri draft-critique)]
-          (is (contains? (get-in concepts [shell-uri :composed-by]) critique-uri)
-              "draft-critique shell's :composed-by contains critique behavior"))))))
+          (is (contains? links [shell-uri learning/composed-of-property critique-uri])
+              "draft-critique shell's composedOf contains critique behavior")
+          (is (some? (get by-uri shell-uri))))))))

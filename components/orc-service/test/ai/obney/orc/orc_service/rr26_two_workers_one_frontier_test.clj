@@ -23,6 +23,12 @@
             [cognitect.anomalies :as anom]
             [ai.obney.orc.orc-service.core.commands :as service-commands]))
 
+(defn- an-hour-later
+  "The recovering worker's view an hour after the crashed owner last renewed:
+   that lease has expired (OwnedWorkIsNotAbandoned)."
+  [ctx]
+  (assoc ctx :orc/clock-fn #(.plusSeconds (java.time.Instant/now) 3600)))
+
 (defn- iteration-commit-command
   [sheet-id tick-id node-id resume-state iteration-record]
   {:command/id (random-uuid)
@@ -132,7 +138,7 @@
                     _ (reset! worker-a a)
                     b (start-second-execution-worker base-ctx)
                     _ (reset! worker-b b)
-                    scan (sheet/resume-in-progress! ctx)]
+                    scan (sheet/resume-in-progress! (an-hour-later ctx))]
                 (is (= 1 (count (filter :resumed? scan))) (pr-str scan))
                 (is (.await ready 5 java.util.concurrent.TimeUnit/SECONDS)
                     "both workers receive the one start and reach the frontier claim")

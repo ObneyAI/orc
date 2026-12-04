@@ -31,10 +31,9 @@
      OPENROUTER_API_KEY=... \\
      clojure -M:dev -m el1b-convergence-capture-proto"
   (:require [runner]
+            [ai.obney.ontology.interface :as ontology-lib]
             [ai.obney.orc.ontology.interface :as ont]
-            [ai.obney.orc.ontology.core.todo-processors :as ont-tp]
             [ai.obney.orc.ontology.core.read-models :as rm]
-            [ai.obney.orc.colbert.interface :as colbert]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.ontology.core.logic :as ontology-logic]
@@ -100,19 +99,13 @@
 (defn cand-class-id [c] (target-id->uuid (-> c :document-metadata :target-id)))
 
 (defn record-class! [ctx id body]
-  (cp/process-command
-    (assoc ctx :command
-           {:command/id (random-uuid)
-            :command/timestamp (time/now)
-            :command/name :ontology/record-tree-class-description
-            :target-id id
-            :body body})))
+  (ont/record-seed! ctx :tree-class {:target-id id :body body}))
 
 (defn tick-class! [ctx id n]
   (dotimes [_ n]
     (cp/process-command
       (assoc ctx :command
-             {:command/name :ontology/assign-task-class
+             {:command/name :classification/assign-task-class
               :command/id (random-uuid)
               :command/timestamp (time/now)
               :source-sheet-id (random-uuid)
@@ -136,11 +129,10 @@
         sem-by-id (into {} (keep (fn [c] (when-let [id (cand-class-id c)]
                                            (when (tree-class? c) [id (or (:score c) 0.0)])))
                                  raw))
-        intent-batch (mapv (fn [[id s]] {:uri id :score s}) fit-by-id)
-        semantic-batch (mapv (fn [[id s]] {:uri id :score s}) sem-by-id)
-        batches (filterv seq [intent-batch semantic-batch])
-        fused (when (seq batches) (ontology-logic/graph-compute-rrf-scores batches))
-        [top-id rank-score] (first fused)
+        ranked (fn [by-id] (->> by-id (sort-by val >) (mapv (fn [[id _]] {:uri id}))))
+        lists (into {} (filter (comp seq val)) {:intent (ranked fit-by-id) :semantic (ranked sem-by-id)})
+        fused (when (seq lists) (ontology-lib/fuse lists))
+        {top-id :uri rank-score :score} (first fused)
         fit (get fit-by-id top-id 0.0)
         sem (get sem-by-id top-id 0.0)]
     (when (and top-id (>= fit fit-gate) (>= sem sem-gate))
@@ -159,22 +151,18 @@
           sig-oneoff (build-sig oneoff-instruction)]
 
       (println "\n############ 0. RULE-OUT-HARNESS ############")
-      (let [idxs (filter #(= "ontology-descriptions" (:index-name %)) (colbert/list-indexes ctx))]
-        (println "ontology-descriptions indexes built:" (count idxs)))
       (let [tf (ont/search-descriptions ctx
                  {:query sig-a :granularity :tree-fingerprint
                   :rerank-with-intent classifier-intent :k 5})]
         (println ":tree-fingerprint hits:" (count tf)
                  " all-tf? =" (and (seq tf) (every? #(= :tree-fingerprint (-> % :document-metadata :granularity)) tf))))
 
-      (println "\n############ 1. RECORD variant-A class + rebuild ############")
+      (println "\n############ 1. RECORD variant-A class ############")
       (let [r (record-class! ctx variant-a-class-id variant-a-body)]
         (println "record A events:" (count (:command-result/events r)) " error:" (pr-str (:command-result/error r))))
       (tick-class! ctx variant-a-class-id 12)
       (Thread/sleep 400)
       (println "A consolidation total:" (rm/get-consolidation-total ctx :tree-class variant-a-class-id))
-      (ont-tp/force-rebuild! ctx)
-      (Thread/sleep 1200)
 
       (println "\n############ 2. PART 1: variant-B convergence ############")
       (let [b-result (ont/classify-task ctx {:task-signature sig-b :threshold 0.7 :walk-down? false})]
@@ -231,8 +219,6 @@
       (record-class! ctx oneoff-class-id oneoff-body)
       (tick-class! ctx oneoff-class-id 1)
       (Thread/sleep 300)
-      (ont-tp/force-rebuild! ctx)
-      (Thread/sleep 1200)
       (let [gate 5
             total-before (rm/get-consolidation-total ctx :tree-class oneoff-class-id)
             raw (ont/search-descriptions ctx
@@ -269,5 +255,4 @@
       (.printStackTrace t))
     (finally
       (try (runner/stop!) (catch Throwable _ nil))
-      (try (colbert/stop-bridge!) (catch Throwable _ nil))
       (shutdown-agents))))

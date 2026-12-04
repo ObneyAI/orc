@@ -109,7 +109,7 @@
                       :domain-reasoning "irrelevant")]
       (with-redefs [ontology/search-descriptions (fn [_ _] [candidate])
                     queries/get-consolidation-total* (fn [_ _ _] 0)
-                    ontology/get-narrower-concepts
+                    logic/get-narrower-concepts
                     (fn [_ uri]
                       (if (= uri (str "tree-class:" parent-id))
                         #{(str "tree-class:" child-id)}

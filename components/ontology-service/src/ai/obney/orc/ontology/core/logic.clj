@@ -1,37 +1,25 @@
 (ns ai.obney.orc.ontology.core.logic
   "Ontology data, retrieval, classification and source transformations."
-  (:require [ai.obney.grain.event-store-v3.interface :as es]
+  (:require [ai.obney.orc.ontology.core.learning-ontology :as learning]
+            [ai.obney.orc.orc-service.interface :as names]
+            [ai.obney.ontology.embed-djl :as embed-djl]
+            [ai.obney.ontology.embedder :as embedder]
+            [ai.obney.ontology.interface :as ontology-lib]
+            [ai.obney.ontology.late-interaction :as li]
+            [ai.obney.ontology.reranker :as ontology-reranker]
+            [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.integrations.interface :as integrations]
             [ai.obney.orc.ontology.interface.schemas :as schemas]
             [ai.obney.orc.orc-service.interface :as orc]
-            [cheshire.core :as cheshire]
-            [clojure.data.csv :as csv]
-            [clojure.data.json :as json]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.pprint]
             [clojure.set :as set]
             [clojure.string :as str]
-            [clojure.walk :as walk]
             [com.brunobonacci.mulog :as u]
-            [litellm.router :as litellm-router]
-            [malli.core :as m])
-  (:import ai.djl.huggingface.translator.TextEmbeddingTranslatorFactory
-           ai.djl.repository.zoo.Criteria
-           java.io.File
-           java.security.MessageDigest))
-
-;; --- Interface ---
-
-(defn colbert-fn
-  "Lazily resolve a fn from the colbert component. Returns nil when colbert
-   is not on the classpath, so the ontology builds and runs without it — the
-   ColBERT-backed Living-Description search simply returns no results, while
-   graph + embedding retrieval is unaffected. (ColBERT is an optional Layer-5
-   upgrade; see COMPONENT-MAP.md.)"
-  [fn-name]
-  (integrations/capability :colbert (keyword fn-name)))
+            [malli.core :as m]
+            [malli.error :as me]))
 
 ;; --- Static ontology ---
 
@@ -44,7 +32,6 @@
      :label "Failure"
      :description "Root concept for all failure types"
      :scope :failure}
-
 
     {:uri "failure:Grounding"
      :label "Grounding Failure"
@@ -69,7 +56,6 @@
      :description "Missing required content or aspects - entities, details, or coverage"
      :scope :failure
      :broader ["failure:Root"]}
-
 
     {:uri "failure:Hallucination"
      :label "Hallucination"
@@ -106,7 +92,6 @@
      :broader ["failure:Grounding"]
      :indicators ["wrong source" "misattributed" "credited to wrong"]}
 
-
     {:uri "failure:FormatViolation"
      :label "Format Violation"
      :description "Output in wrong format - JSON instead of markdown, etc."
@@ -135,7 +120,6 @@
      :broader ["failure:InstructionFollowing"]
      :indicators ["out of scope" "beyond request" "unasked for"]}
 
-
     {:uri "failure:LogicalGap"
      :label "Logical Gap"
      :description "Missing reasoning step - conclusion doesn't follow from premises"
@@ -163,7 +147,6 @@
      :scope :failure
      :broader ["failure:Reasoning"]
      :indicators ["false equivalence" "not comparable" "unlike comparison"]}
-
 
     {:uri "failure:MissingEntity"
      :label "Missing Entity"
@@ -510,27 +493,6 @@
      (get-concepts-by-scope scope)
      (get-all-static-concepts))))
 
-(defn latest-ontology-descriptions-index
-  "Return the most-recently-created active ColBERT index with name
-   'ontology-descriptions', or nil if none exists."
-  [ctx]
-  (let [candidates (filter #(= "ontology-descriptions" (:index-name %))
-                           (if-let [list-indexes (colbert-fn 'list-indexes)]
-                             (list-indexes ctx)
-                             []))]
-    (when (seq candidates)
-      (last (sort-by :created-at candidates)))))
-
-(defn granularity-name
-  "Granularity field round-trips through ColBERT's Python bridge as a
-   JSON string, so a stored value of `:node-type` comes back as
-   \"node-type\". Compare by name to bridge that gap."
-  [v]
-  (cond
-    (keyword? v) (name v)
-    (string? v)  v
-    :else        (str v)))
-
 (defn normalize-search-result
   "`colbert/search` returns snake_case keys (`:document_id`,
    `:document_metadata`) — the result shape frozen when the signal moved
@@ -615,6 +577,173 @@
     (try (java.util.UUID/fromString bare)
          (catch Exception _ bare))))
 
+(defn learning-target-uri
+  "The identity of a description target in the learning ontology, qualified by its
+   granularity, so one identifier at two granularities is two targets. It carries a
+   `learning-target:` prefix so it never shares a URI with the managed graph's concept
+   for the same tree-class or behavioral subtree, which readers key by URI."
+  [granularity id]
+  (str "learning-target:" (name granularity) ":" id))
+
+(defn learning-target-uri->target-id
+  "The identifier a learning target's URI carries: the part after `learning-target:<granularity>:`,
+   as a UUID when it parses as one and the bare string otherwise. The inverse of
+   `learning-target-uri` for the identifier, as `tree-class-uri->target-id` is for the managed
+   graph's `tree-class:` URI."
+  [uri]
+  (let [bare (if (string? uri)
+               (if-let [[_ id] (re-matches #"learning-target:[^:]+:(.*)" uri)] id uri)
+               uri)]
+    (try (java.util.UUID/fromString bare)
+         (catch Exception _ bare))))
+
+(defn learning-target-ref
+  "The `[granularity target-id]` a learning target's URI names: the exact inverse of
+   `learning-target-uri` for every identifier the schemas allow. A node type is a keyword
+   (the URI holds `(str keyword)`, namespace included); a node instance is a `[uuid uuid]`
+   tuple (the URI holds its printed form, read back as EDN); any other identifier is a UUID
+   when it parses as one, else the string, as `learning-target-uri->target-id` has it."
+  [uri]
+  (let [[_ granularity-name id] (re-matches #"(?s)learning-target:([^:]+):(.*)" uri)
+        granularity (keyword granularity-name)]
+    [granularity
+     (case granularity
+       :node-type (keyword (subs id 1))
+       :node-instance (edn/read-string id)
+       (learning-target-uri->target-id id))]))
+
+(defn checked-graph-result [result]
+  (if (:cognitect.anomalies/category result)
+    (throw (ex-info (:cognitect.anomalies/message result) result))
+    result))
+
+(defn retrieval-failure
+  "The retrieval-signal failure an exception carries, or nil. Description search recalls through
+   the library's late-interaction signal, and a failed signal fails the search with an anomaly of
+   category fault naming the signal. Only that anomaly counts: any other exception is not a
+   retrieval failure. Returns `{:signal :late-interaction :message <the cause>}`."
+  [e]
+  (let [data (ex-data e)]
+    (when (and (= :cognitect.anomalies/fault (:cognitect.anomalies/category data))
+               (= :late-interaction (:signal data)))
+      {:signal :late-interaction
+       :message (or (:cognitect.anomalies/message data) (ex-message e))})))
+
+(defn- learning-read
+  "A read of the learning ontology, checked: an anomaly throws, except that a tenant with no
+   learning ontology yet holds no families, so `absent` stands for the read."
+  [result absent]
+  (if (= :cognitect.anomalies/not-found (:cognitect.anomalies/category result))
+    absent
+    (checked-graph-result result)))
+
+(defn- learning-families
+  "The domain families in the learning ontology, as their concepts: the targets of class
+   `learning:DomainFamily`, newest first, at most `limit` of them. A concept carries its
+   `:label`, `:description`, `:created-at` and its `:broader` target URIs. A failed read
+   propagates."
+  [ctx limit]
+  (learning-read
+   (ontology-lib/get-concepts ctx {:ontology-id learning/learning-ontology-id
+                                   :class learning/learning-domain-family-class
+                                   :order :newest
+                                   :limit limit})
+   []))
+
+(def undescribed-attribute
+  "The attribute a placeholder target carries, `false`, while it holds only its bare identifier
+   as its label: a target a link names before any decision describes it. A target that
+   gets its domain label or its description no longer carries it."
+  :described?)
+
+(defn- family-concept-id
+  "The family identifier of a learning concept, or nil when its label is blank or the concept is
+   marked undescribed, the placeholder a target holds before it is labelled."
+  [concept]
+  (let [label (:label concept)]
+    (when (and (string? label) (not (str/blank? label))
+               (not (false? (get-in concept [:attributes undescribed-attribute]))))
+      (learning-target-uri->target-id (:uri concept)))))
+
+(defn- learning-family-target
+  "The learning concept of the target `target-id` when it is a domain family, nil when it is
+   another kind of target or does not exist."
+  [ctx target-id]
+  (let [concept (learning-read
+                 (ontology-lib/get-concept-by-uri ctx learning/learning-ontology-id
+                                                  (learning-target-uri :tree-class target-id))
+                 nil)]
+    (when (and (map? concept) (= learning/learning-domain-family-class (:entity-type concept)))
+      concept)))
+
+(defn- learning-family-concept
+  "The learning concept of the labelled family with `target-id`, nil when the target is not a
+   domain family, has no domain label, or does not exist."
+  [ctx target-id]
+  (when-let [concept (learning-family-target ctx target-id)]
+    (when (family-concept-id concept) concept)))
+
+(defn- broader-parent-id [concept]
+  (when-let [broader-uri (first (:broader concept))]
+    (learning-target-uri->target-id broader-uri)))
+
+(defn- learning-parent-family-concepts
+  "The learning concepts of the domain families that are `skos:broader` the tree-class target
+   `parent-target-id`: the concepts of class `learning:DomainFamily` whose direct parent is
+   its target, in one read of the learning ontology. A failed read propagates."
+  [ctx parent-target-id]
+  (learning-read
+   (ontology-lib/get-concepts ctx {:ontology-id learning/learning-ontology-id
+                                   :broader-uri (learning-target-uri :tree-class parent-target-id)
+                                   :class learning/learning-domain-family-class})
+   []))
+
+(defn- learning-incoming-source-ids
+  "The identifiers of the sources of incoming `property` links on the learning targets
+   `target-uris`, in the id types the sources carry, read together. A tenant with no learning
+   ontology yet holds none. A failed read propagates."
+  [ctx property target-uris]
+  (into []
+        (map (comp learning-target-uri->target-id :source-uri))
+        (learning-read
+         (ontology-lib/get-relationships ctx learning/learning-ontology-id
+                                         {:property property
+                                          :concepts (vec target-uris)
+                                          :direction :incoming})
+         [])))
+
+(defn structural-composers
+  "The ids of the behaviors that compose into the structural context `structural-context`: the
+   sources of incoming `learning:composesInto` on the tree class of that id and on the observed
+   tree of that id, read together. The managed graph conflated the two, so a composer of either
+   counts."
+  [ctx structural-context]
+  (into #{}
+        (learning-incoming-source-ids ctx "learning:composesInto"
+                                      (mapv #(learning-target-uri % structural-context)
+                                            [:tree-class :tree-fingerprint]))))
+
+(defn learning-behavior-ancestor-ids
+  "The identifiers, as Strings, of the behaviors above the behavior `behavior-id` in the
+   learning ontology, nearest first: the behaviors reached by following `skos:broader` through
+   behaviors only, in one walk of the library's `ancestors`. A parent that is not a behavior
+   ends the chain, as does a behavior with no parent. Empty when the behavior has no parent
+   behavior or does not exist. A failed read propagates."
+  [ctx behavior-id]
+  (let [prefix "learning-target:tree-fingerprint:"
+        found (learning-read
+               (ontology-lib/ancestors ctx learning/learning-ontology-id
+                                       {:concept (learning-target-uri :tree-fingerprint behavior-id)
+                                        :properties ["skos:broader"]})
+               [])
+        by-depth (->> found
+                      (filter #(str/starts-with? (:uri %) prefix))
+                      (group-by :depth))]
+    (->> (iterate inc 1)
+         (map by-depth)
+         (take-while some?)
+         (mapv #(subs (:uri (first %)) (count prefix))))))
+
 ;; --- Task classifier ---
 
 (def default-classify-behaviors-top-n
@@ -682,10 +811,10 @@
                 c')))
           annotated)))
 
-(def ^:private tree-axis-names #{"tree-class" "tree-fingerprint"})
+(def ^:private tree-axis-names #{:tree-class :tree-fingerprint})
 
 (defn- tree-axis-target [c]
-  (let [g (granularity-name (-> c :document-metadata :granularity))]
+  (let [g (-> c :document-metadata :granularity)]
     (when (contains? tree-axis-names g)
       (str (-> c :document-metadata :target-id)))))
 
@@ -701,7 +830,7 @@
   [rows]
   (let [by-target (group-by tree-axis-target (filter tree-axis-target rows))
         pick (fn [t] (let [rs (get by-target t)]
-                       (or (some #(when (= "tree-class" (granularity-name (-> % :document-metadata :granularity))) %) rs)
+                       (or (some #(when (= :tree-class (-> % :document-metadata :granularity)) %) rs)
                            (first rs))))
         reps (loop [[r & more] rows seen #{} out []]
                (if-not r
@@ -764,274 +893,6 @@
       (second (str/split uri #":" 2))
       uri)))
 
-(defn- uri->prefix
-  "Extract prefix from a URI like 'failure:Hallucination' -> 'failure'"
-  [uri]
-  (when uri
-    (if (str/includes? uri ":")
-      (first (str/split uri #":" 2))
-      nil)))
-
-(defn- escape-turtle-string
-  "Escape special characters in Turtle string literals."
-  [s]
-  (when s
-    (-> s
-        (str/replace "\\" "\\\\")
-        (str/replace "\"" "\\\"")
-        (str/replace "\n" "\\n")
-        (str/replace "\r" "\\r")
-        (str/replace "\t" "\\t"))))
-
-(defn- concept->turtle
-  "Serialize a single concept to Turtle triples.
-   Returns a string of Turtle statements."
-  [{:keys [uri label description scope broader narrower related indicators]}]
-  (let [prefix (or (uri->prefix uri) "ex")
-        local-name (uri->local-name uri)]
-    (str
-     prefix ":" local-name " a skos:Concept ;\n"
-     "  skos:prefLabel \"" (escape-turtle-string label) "\"@en ;\n"
-     (when (seq description)
-       (str "  skos:definition \"" (escape-turtle-string description) "\"@en ;\n"))
-     (when scope
-       (str "  skos:scopeNote \"" (name scope) "\"@en ;\n"))
-     (when (seq broader)
-       (str "  skos:broader "
-            (str/join " , " (map #(let [p (or (uri->prefix %) "ex")
-                                        n (uri->local-name %)]
-                                   (str p ":" n))
-                                 broader))
-            " ;\n"))
-     (when (seq narrower)
-       (str "  skos:narrower "
-            (str/join " , " (map #(let [p (or (uri->prefix %) "ex")
-                                        n (uri->local-name %)]
-                                   (str p ":" n))
-                                 narrower))
-            " ;\n"))
-     (when (seq related)
-       (str "  skos:related "
-            (str/join " , " (map #(let [p (or (uri->prefix %) "ex")
-                                        n (uri->local-name %)]
-                                   (str p ":" n))
-                                 related))
-            " ;\n"))
-     (when (seq indicators)
-       (str/join ""
-                 (map #(str "  skos:hiddenLabel \"" (escape-turtle-string %) "\"@en ;\n")
-                      indicators)))
-     "  .\n")))
-
-(defn serialization-concepts->turtle
-  "Serialize a collection of concepts to SKOS Turtle format.
-
-   Arguments:
-   - concepts: Map of URI -> concept-map (from concepts read model)
-   - opts: Options map with:
-     - :base-uri - Base URI for the ontology
-     - :include-scheme? - Whether to include ConceptScheme (default true)"
-  [concepts & [{:keys [base-uri include-scheme?]
-                :or {base-uri "http://obney.ai/workshop/ontology/"
-                     include-scheme? true}}]]
-  (let [concept-list (if (map? concepts) (vals concepts) concepts)
-        prefixes-str (format-prefixes (all-prefixes))
-        scheme-str (when include-scheme?
-                     (str "\n# Concept Scheme\n"
-                          "<" base-uri "scheme> a skos:ConceptScheme ;\n"
-                          "  skos:prefLabel \"ObneyAI Workshop Ontology\"@en ;\n"
-                          "  dcterms:description \"Three-layer ontology: Failure, Success, Problem Domain\"@en ;\n"
-                          "  .\n"))
-        concepts-str (str "\n# Concepts\n"
-                          (str/join "\n" (map concept->turtle concept-list)))]
-    (str prefixes-str "\n" (or scheme-str "") concepts-str)))
-
-;; --- Interface ---
-
-(defn interface-concepts->turtle
-  "Serialize concepts to SKOS Turtle format.
-   Arguments:
-   - concepts: Map of URI -> concept-map
-   - opts: {:base-uri \"...\" :include-scheme? true/false}"
-  [concepts & [opts]]
-  (serialization-concepts->turtle concepts opts))
-
-;; --- Serialization ---
-
-(defn- sanitize-local-name
-  "Convert a label or URI fragment to a valid local name.
-   Removes non-alphanumeric characters and ensures valid identifier."
-  [s]
-  (when s
-    (-> s
-        (str/replace #"[^a-zA-Z0-9_-]" "")
-        (str/replace #"^(\d)" "_$1"))))
-
-(defn- strength->turtle
-  "Serialize a tree strength as OWL individual."
-  [tree-uri {:keys [pattern confidence evidence-count avg-score]}]
-  (let [pattern-local (sanitize-local-name (uri->local-name pattern))]
-    (str "tree:" tree-uri "_strength_" pattern-local " a tree:Strength ;\n"
-         "  tree:forTree tree:" tree-uri " ;\n"
-         "  tree:pattern " (or (uri->prefix pattern) "pattern") ":" (uri->local-name pattern) " ;\n"
-         "  tree:confidence \"" confidence "\"^^xsd:double ;\n"
-         (when evidence-count
-           (str "  tree:evidenceCount \"" evidence-count "\"^^xsd:integer ;\n"))
-         (when avg-score
-           (str "  tree:avgScore \"" avg-score "\"^^xsd:double ;\n"))
-         "  .\n")))
-
-(defn- weakness->turtle
-  "Serialize a tree weakness as OWL individual."
-  [tree-uri {:keys [failure subtype frequency severity triggers]} idx]
-  (let [failure-local (sanitize-local-name (uri->local-name failure))]
-    (str "tree:" tree-uri "_weakness_" failure-local "_" idx " a tree:Weakness ;\n"
-         "  tree:forTree tree:" tree-uri " ;\n"
-         "  tree:failureType failure:" (uri->local-name failure) " ;\n"
-         (when subtype
-           (str "  tree:failureSubtype failure:" (uri->local-name subtype) " ;\n"))
-         "  tree:frequency \"" frequency "\"^^xsd:double ;\n"
-         "  tree:severity \"" (name severity) "\" ;\n"
-         (when (seq triggers)
-           (str "  tree:triggers \""
-                (escape-turtle-string (str/join ", " triggers))
-                "\" ;\n"))
-         "  .\n")))
-
-(defn- problem-mapping->turtle
-  "Serialize a problem mapping as OWL individual."
-  [tree-uri {:keys [problem-uri success-rate execution-count]}]
-  (let [problem-local (sanitize-local-name (uri->local-name problem-uri))]
-    (str "tree:" tree-uri "_solves_" problem-local " a tree:ProblemMapping ;\n"
-         "  tree:forTree tree:" tree-uri " ;\n"
-         "  tree:problemType problem:" (uri->local-name problem-uri) " ;\n"
-         "  tree:successRate \"" success-rate "\"^^xsd:double ;\n"
-         "  tree:executionCount \"" execution-count "\"^^xsd:integer ;\n"
-         "  .\n")))
-
-(defn serialization-tree-profile->turtle
-  "Serialize a tree profile to OWL Turtle format.
-
-   Arguments:
-   - profile: Tree profile map from tree-profiles read model
-   - opts: Options map (reserved for future use)"
-  [{:keys [tree-id strengths weaknesses solves domain-knowledge]} & [_opts]]
-  (let [tree-uri (str tree-id)
-        tree-str (str "# Tree Profile: " tree-id "\n"
-                      "tree:" tree-uri " a tree:TreeProfile ;\n"
-                      "  rdfs:label \"Tree " tree-uri "\" ;\n"
-                      "  .\n\n")
-        strengths-str (when (seq strengths)
-                        (str "# Strengths\n"
-                             (str/join "\n"
-                                       (map #(strength->turtle tree-uri %) strengths))
-                             "\n"))
-        weaknesses-str (when (seq weaknesses)
-                         (str "# Weaknesses\n"
-                              (str/join "\n"
-                                        (map-indexed (fn [idx w]
-                                                       (weakness->turtle tree-uri w idx))
-                                                     weaknesses))
-                              "\n"))
-        mappings-str (when (seq solves)
-                       (str "# Problem Mappings\n"
-                            (str/join "\n"
-                                      (map #(problem-mapping->turtle tree-uri %) solves))
-                            "\n"))]
-    (str tree-str
-         (or strengths-str "")
-         (or weaknesses-str "")
-         (or mappings-str ""))))
-
-;; --- Interface ---
-
-(defn interface-tree-profile->turtle
-  "Serialize a single tree profile to OWL Turtle format."
-  [profile & [opts]]
-  (serialization-tree-profile->turtle profile opts))
-
-;; --- Serialization ---
-
-(defn serialization-tree-profiles->turtle
-  "Serialize multiple tree profiles to OWL Turtle format."
-  [profiles & [opts]]
-  (let [prefixes-str (format-prefixes (all-prefixes))
-        ontology-decl (str "\n# Tree Profile Ontology\n"
-                           "tree:TreeProfile a owl:Class ;\n"
-                           "  rdfs:label \"Tree Profile\" ;\n"
-                           "  rdfs:comment \"Profile capturing a tree's strengths, weaknesses, and capabilities\" .\n\n"
-                           "tree:Strength a owl:Class ;\n"
-                           "  rdfs:label \"Strength\" .\n\n"
-                           "tree:Weakness a owl:Class ;\n"
-                           "  rdfs:label \"Weakness\" .\n\n"
-                           "tree:ProblemMapping a owl:Class ;\n"
-                           "  rdfs:label \"Problem Mapping\" .\n\n")
-        profiles-str (str/join "\n"
-                               (map #(serialization-tree-profile->turtle %) (vals profiles)))]
-    (str prefixes-str "\n" ontology-decl profiles-str)))
-
-;; --- Interface ---
-
-(defn interface-tree-profiles->turtle
-  "Serialize multiple tree profiles to OWL Turtle format."
-  [profiles & [opts]]
-  (serialization-tree-profiles->turtle profiles opts))
-
-;; --- Serialization ---
-
-(defn- node-pattern->turtle
-  "Serialize a learned pattern as OWL individual."
-  [node-type pattern-type effective? {:keys [pattern metrics evidence-count]} idx]
-  (let [id (str (name node-type) "_" (name pattern-type) "_"
-                (if effective? "eff" "ineff") "_" idx)]
-    (str "pattern:" id " a pattern:LearnedPattern ;\n"
-         "  pattern:nodeType \"" (name node-type) "\" ;\n"
-         "  pattern:patternType \"" (name pattern-type) "\" ;\n"
-         "  pattern:effective " (if effective? "true" "false") " ;\n"
-         "  pattern:description \"" (escape-turtle-string pattern) "\" ;\n"
-         (when evidence-count
-           (str "  pattern:evidenceCount \"" evidence-count "\"^^xsd:integer ;\n"))
-         (when-let [sr (:success-rate metrics)]
-           (str "  pattern:successRate \"" sr "\"^^xsd:double ;\n"))
-         (when-let [avg (:avg-score metrics)]
-           (str "  pattern:avgScore \"" avg "\"^^xsd:double ;\n"))
-         "  .\n")))
-
-(defn serialization-node-experiences->turtle
-  "Serialize node learning experiences to OWL Turtle format.
-
-   Arguments:
-   - experiences: Map from node-experiences read model"
-  [experiences & [_opts]]
-  (let [prefixes-str (format-prefixes (all-prefixes))
-        ontology-decl (str "\n# Pattern Learning Ontology\n"
-                           "pattern:LearnedPattern a owl:Class ;\n"
-                           "  rdfs:label \"Learned Pattern\" ;\n"
-                           "  rdfs:comment \"A pattern learned from node execution traces\" .\n\n")
-        patterns-str
-        (str/join "\n"
-                  (for [[node-type pattern-types] experiences
-                        [pattern-type {:keys [effective ineffective]}] pattern-types
-                        :let [eff-patterns (map-indexed
-                                            (fn [idx p]
-                                              (node-pattern->turtle node-type pattern-type true p idx))
-                                            (or effective []))
-                              ineff-patterns (map-indexed
-                                              (fn [idx p]
-                                                (node-pattern->turtle node-type pattern-type false p idx))
-                                              (or ineffective []))]]
-                    (str/join "\n" (concat eff-patterns ineff-patterns))))]
-    (str prefixes-str "\n" ontology-decl patterns-str)))
-
-;; --- Interface ---
-
-(defn interface-node-experiences->turtle
-  "Serialize node learning experiences to OWL Turtle format."
-  [experiences & [opts]]
-  (serialization-node-experiences->turtle experiences opts))
-
-;; --- Static ontology ---
-
 (def static-ontology-dimension->failure-uri
   "Maps evaluation dimension names to root failure concept URIs."
   {"Grounding" "failure:Grounding"
@@ -1043,564 +904,15 @@
 
 ;; --- Classifier ---
 
-(def classifier-dimension->failure-uri
-  "Maps evaluation dimension names to root failure concept URIs. Delegates to
-   the static ontology's dictionary so this classifier and
-   static/get-failure-concept-for-dimension cannot drift apart (RR-32)."
-  static-ontology-dimension->failure-uri)
-
-;; --- Static ontology ---
-
-(defn static-ontology-get-narrower-concepts
-  "Get all concepts that have the given URI as a broader concept."
-  [broader-uri]
-  (filter #(some #{broader-uri} (:broader %)) (get-all-static-concepts)))
-
-;; --- Classifier ---
-
-(def subtype-indicators
-  "Maps failure subtypes to their indicator patterns.
-   Indicators are phrases that suggest this specific failure type."
-  {
-   "failure:Hallucination" ["hallucinated" "made up" "invented" "fabricated" "not in source"
-                            "no evidence" "unsupported claim" "imagined"]
-   "failure:FactHallucination" ["wrong number" "incorrect date" "false claim" "wrong fact"
-                                "incorrect value" "made up statistic"]
-   "failure:RelationshipHallucination" ["no relationship" "invented connection" "false link"
-                                        "wrong relationship" "doesn't connect"]
-   "failure:Contradiction" ["contradicts" "opposite" "inconsistent" "conflicts with"
-                            "disagrees with" "contrary to"]
-   "failure:Misattribution" ["wrong source" "misattributed" "credited to wrong"
-                             "incorrect attribution" "wrong author"]
-
-   "failure:FormatViolation" ["wrong format" "invalid JSON" "not markdown" "malformed"
-                              "invalid syntax" "format error" "parse error"]
-   "failure:ConstraintViolation" ["too long" "too short" "exceeded limit" "out of range"
-                                  "over limit" "under limit" "word count"]
-   "failure:RequirementMissed" ["missing required" "did not include" "omitted required"
-                                "forgot to include" "missing mandatory"]
-   "failure:ScopeViolation" ["out of scope" "beyond request" "unasked for" "off topic"
-                             "irrelevant" "not requested"]
-
-   "failure:LogicalGap" ["missing step" "doesn't follow" "unexplained leap" "gap in logic"
-                         "skipped reasoning" "unclear connection"]
-   "failure:UnjustifiedLeap" ["unjustified" "no support" "leap in logic" "unsupported conclusion"
-                              "baseless claim" "unsubstantiated"]
-   "failure:CircularReasoning" ["circular" "tautology" "assumes conclusion" "begging the question"
-                                "self-referential" "proves itself"]
-   "failure:FalseEquivalence" ["false equivalence" "not comparable" "unlike comparison"
-                               "apples and oranges" "incomparable"]
-
-   "failure:MissingEntity" ["missing" "omitted" "not included" "left out" "forgot"
-                            "skipped" "absent"]
-   "failure:InsufficientDetail" ["too brief" "lacks detail" "superficial" "shallow"
-                                 "not enough detail" "needs more"]
-   "failure:TruncatedOutput" ["truncated" "cut off" "incomplete" "ended abruptly"
-                              "stopped early" "unfinished"]
-   "failure:PartialCoverage" ["partial" "only covered" "missed aspects" "incomplete coverage"
-                              "didn't address"]})
-
-(defn- score-indicator-match
-  "Score how well feedback text matches a failure subtype's indicators.
-   Returns a score between 0 and 1."
-  [feedback indicators]
-  (when (and (seq feedback) (seq indicators))
-    (let [feedback-lower (str/lower-case feedback)
-          matches (filter #(str/includes? feedback-lower (str/lower-case %)) indicators)
-          match-count (count matches)]
-      (if (pos? match-count)
-        (min 1.0 (* match-count 0.3))
-        0.0))))
-
-(defn find-specific-subtype
-  "Find the most specific failure subtype based on feedback text.
-   Returns the subtype URI or nil if no specific subtype matches."
-  [base-failure-uri feedback]
-  (when (and base-failure-uri (seq feedback))
-    (let [narrower-uris (map :uri (static-ontology-get-narrower-concepts base-failure-uri))
-          all-subtypes (concat narrower-uris
-                               (mapcat #(map :uri (static-ontology-get-narrower-concepts %)) narrower-uris))
-          scored (->> all-subtypes
-                      (map (fn [uri]
-                             (when-let [indicators (get subtype-indicators uri)]
-                               {:uri uri
-                                :score (score-indicator-match feedback indicators)})))
-                      (filter some?)
-                      (filter #(pos? (:score %)))
-                      (sort-by :score >))]
-      (when-let [best (first scored)]
-        (when (>= (:score best) 0.3)
-          (:uri best))))))
-
-(defn- dimension->confidence
-  "Convert dimension score to failure confidence.
-   Lower scores = higher confidence in the failure."
-  [score threshold]
-  (if (< score threshold)
-    (- 1.0 (/ score threshold))
-    0.0))
-
-(defn classifier-classify-evaluation
-  "Classify evaluation results into failure ontology URIs.
-
-   Arguments:
-   - evaluation-result: Map with :score and :dimensions
-     - :score - Overall score (0.0-1.0)
-     - :dimensions - Vector of {:name :score :feedback}
-
-   Options:
-   - :threshold - Score below which to flag as failure (default 0.7)
-   - :min-confidence - Minimum confidence to include (default 0.1)
-
-   Returns:
-   {:failures [{:uri \"failure:Hallucination\"
-                :confidence 0.8
-                :evidence \"feedback text\"
-                :dimension \"Grounding\"}]
-    :primary-failure-uri \"failure:Hallucination\"
-    :overall-score 0.5}"
-  [evaluation-result & [{:keys [threshold min-confidence]
-                         :or {threshold 0.7
-                              min-confidence 0.1}}]]
-  (let [{:keys [score dimensions]} evaluation-result
-        failures (->> dimensions
-                      (filter #(< (:score %) threshold))
-                      (filter #(contains? classifier-dimension->failure-uri (:name %)))
-                      (map (fn [{:keys [name score feedback]}]
-                             (let [base-uri (get classifier-dimension->failure-uri name)
-                                   confidence (dimension->confidence score threshold)
-                                   subtype (find-specific-subtype base-uri feedback)]
-                               {:uri (or subtype base-uri)
-                                :base-uri base-uri
-                                :subtype-uri subtype
-                                :confidence confidence
-                                :evidence feedback
-                                :dimension name
-                                :dimension-score score})))
-                      (filter #(>= (:confidence %) min-confidence))
-                      (sort-by :confidence >)
-                      vec)]
-    {:failures failures
-     :primary-failure-uri (some-> failures first :uri)
-     :overall-score score
-     :threshold threshold}))
+;; --- Interface ---
 
 ;; --- Interface ---
 
-(defn interface-classify-evaluation
-  "Classify evaluation results into failure ontology URIs.
-
-   Arguments:
-   - evaluation-result: Map with :score and :dimensions
-     - :score - Overall score (0.0-1.0)
-     - :dimensions - Vector of {:name :score :feedback}
-
-   Options:
-   - :threshold - Score below which to flag as failure (default 0.7)
-   - :min-confidence - Minimum confidence to include (default 0.1)
-
-   Returns:
-   {:failures [{:uri :confidence :evidence :dimension}]
-    :primary-failure-uri \"failure:Hallucination\"
-    :overall-score 0.5}"
-  [evaluation-result & [opts]]
-  (classifier-classify-evaluation evaluation-result opts))
-
-;; --- Classifier ---
-
-(defn classifier-classify-trace-evaluations
-  "Classify multiple trace evaluations, grouping failures by type.
-   Useful for aggregating patterns across many executions.
-
-   Arguments:
-   - evaluations: Seq of {:trace-id :evaluation-result}
-
-   Returns:
-   {:by-failure {\"failure:Hallucination\" [{:trace-id ... :confidence ...}]}
-    :summary {:total-traces N :failed-traces N :by-dimension {...}}}"
-  [evaluations & [opts]]
-  (let [classified (map (fn [{:keys [trace-id evaluation-result]}]
-                          {:trace-id trace-id
-                           :classification (classifier-classify-evaluation evaluation-result opts)})
-                        evaluations)
-        by-failure (->> classified
-                        (mapcat (fn [{:keys [trace-id classification]}]
-                                  (map (fn [f]
-                                         (assoc f :trace-id trace-id))
-                                       (:failures classification))))
-                        (group-by :uri))
-        total (count classified)
-        failed (count (filter #(seq (-> % :classification :failures)) classified))
-        by-dimension (->> classified
-                          (mapcat #(-> % :classification :failures))
-                          (group-by :dimension)
-                          (map (fn [[dim fs]]
-                                 [dim {:count (count fs)
-                                       :avg-confidence (/ (reduce + (map :confidence fs)) (count fs))}]))
-                          (into {}))]
-    {:by-failure by-failure
-     :summary {:total-traces total
-               :failed-traces failed
-               :failure-rate (when (pos? total) (double (/ failed total)))
-               :by-dimension by-dimension}}))
+;; --- Interface ---
 
 ;; --- Interface ---
 
-(defn interface-classify-trace-evaluations
-  "Classify multiple trace evaluations, grouping failures by type."
-  [evaluations & [opts]]
-  (classifier-classify-trace-evaluations evaluations opts))
-
-;; --- Graph ---
-
-(defn concepts->graph
-  "Convert concept read model to graph representation.
-
-   Args:
-     concepts: Map of URI -> concept-map from concepts read model
-
-   Returns:
-     {:nodes #{uri...} :edges {uri [{:to uri :predicate pred :weight w}...]}}"
-  [concepts]
-  (let [nodes (atom (set (keys concepts)))
-        edges (atom {})]
-    (doseq [[uri concept] concepts]
-      (doseq [broader-uri (:broader concept)]
-        (swap! nodes conj broader-uri)
-        (swap! edges update uri (fnil conj [])
-               {:to broader-uri :predicate "skos:broader" :weight 0.9})
-        (swap! edges update broader-uri (fnil conj [])
-               {:to uri :predicate "skos:narrower" :weight 0.85 :reverse true}))
-      (doseq [narrower-uri (:narrower concept)]
-        (swap! nodes conj narrower-uri)
-        (swap! edges update uri (fnil conj [])
-               {:to narrower-uri :predicate "skos:narrower" :weight 0.85})
-        (swap! edges update narrower-uri (fnil conj [])
-               {:to uri :predicate "skos:broader" :weight 0.9 :reverse true}))
-      (doseq [related-uri (:related concept)]
-        (swap! nodes conj related-uri)
-        (swap! edges update uri (fnil conj [])
-               {:to related-uri :predicate "skos:related" :weight 0.7})
-        (swap! edges update related-uri (fnil conj [])
-               {:to uri :predicate "skos:related" :weight 0.7 :reverse true})))
-    {:nodes @nodes
-     :edges @edges
-     :node-count (count @nodes)}))
-
-(def default-traversal-config
-  "Default configuration for graph traversal."
-  {:max-depth       3
-   :decay           0.5
-   :min-activation  0.01
-   :max-results     100
-   :bidirectional   true
-   :predicates      nil})
-
-(defn graph-bfs-spreading-activation
-  "BFS traversal with exponential decay activation scores.
-
-   Algorithm:
-   1. Initialize seeds with activation 1.0
-   2. Process nodes level by level (BFS)
-   3. For each node, propagate to neighbors:
-      neighbor_activation = current_activation × edge_weight × decay^depth
-   4. Stop when activation < min_activation or depth > max_depth
-   5. Return all visited nodes sorted by activation score
-
-   Args:
-     graph: Graph map with :nodes and :edges
-     seed-uris: Collection of starting URIs
-     config: Optional traversal config map
-
-   Returns:
-     Vector of {:uri :score :path :depth :source-seed :edge-type}"
-  [graph seed-uris & [config]]
-  (let [{:keys [max-depth decay min-activation max-results bidirectional predicates]
-         :or {max-depth 3 decay 0.5 min-activation 0.01 max-results 100 bidirectional true}}
-        (merge default-traversal-config config)
-
-        edges (:edges graph)
-        seed-set (set seed-uris)
-
-        activations (atom {})
-        paths (atom {})
-
-        queue (atom (into clojure.lang.PersistentQueue/EMPTY
-                          (for [seed seed-uris]
-                            [seed 1.0 0 seed [seed]])))]
-
-    (doseq [seed seed-uris]
-      (swap! activations assoc seed 1.0)
-      (swap! paths assoc seed {:path [seed] :depth 0 :source-seed seed :edge-type nil}))
-
-    (loop []
-      (when-let [item (first @queue)]
-        (swap! queue pop)
-        (let [[uri activation depth source-seed path] item]
-          (when (< depth max-depth)
-            (let [neighbors (get edges uri [])]
-              (doseq [{:keys [to predicate weight reverse]} neighbors
-                      :when (or (nil? predicates)
-                                (contains? (set predicates) predicate))
-                      :when (or bidirectional (not reverse))]
-                (let [new-activation (* activation weight (Math/pow decay depth))
-                      current-activation (get @activations to 0.0)]
-                  (when (and (> new-activation min-activation)
-                             (> new-activation current-activation))
-                    (swap! activations assoc to new-activation)
-                    (swap! paths assoc to {:path (conj path to)
-                                           :depth (inc depth)
-                                           :source-seed source-seed
-                                           :edge-type predicate})
-                    (swap! queue conj [to new-activation (inc depth) source-seed (conj path to)]))))))
-          (recur))))
-
-    (->> @activations
-         (map (fn [[uri score]]
-                (let [{:keys [path depth source-seed edge-type]} (get @paths uri)]
-                  {:uri uri
-                   :score score
-                   :path (or path [uri])
-                   :depth (or depth 0)
-                   :source-seed source-seed
-                   :edge-type edge-type})))
-         (sort-by :score >)
-         (take max-results)
-         vec)))
-
 ;; --- Interface ---
-
-(defn interface-bfs-spreading-activation
-  "BFS traversal with exponential decay activation scores.
-
-   Algorithm:
-   1. Initialize seeds with activation 1.0
-   2. Process nodes level by level (BFS)
-   3. For each node, propagate to neighbors:
-      neighbor_activation = current_activation × edge_weight × decay^depth
-   4. Stop when activation < min_activation or depth > max_depth
-   5. Return all visited nodes sorted by activation score
-
-   Args:
-     graph: Graph map with :nodes and :edges (or concept map to convert)
-     seed-uris: Collection of starting URIs
-     config: {:max-depth N :decay N :min-activation N :max-results N}
-
-   Returns:
-     Vector of {:uri :score :path :depth :source-seed :edge-type}"
-  [graph-or-concepts seed-uris & [config]]
-  (let [g (if (contains? graph-or-concepts :edges)
-            graph-or-concepts
-            (concepts->graph graph-or-concepts))]
-    (graph-bfs-spreading-activation g seed-uris config)))
-
-;; --- Graph ---
-
-(defn graph-link-expansion
-  "Fast 2-3 hop expansion for real-time suggestions.
-
-   Complexity: O(S × D) where S = seeds, D = avg degree
-   Use for: autocomplete, quick suggestions, low-latency scenarios
-
-   Args:
-     graph: Graph map with :nodes and :edges
-     seed-uris: Collection of starting URIs
-     opts: {:hops N} - Number of expansion hops (1-3)
-
-   Returns:
-     Vector of {:uri :score :path :depth}"
-  [graph seed-uris & {:keys [hops] :or {hops 2}}]
-  (let [hops (min 3 (max 1 hops))
-        edges (:edges graph)
-        seed-set (set seed-uris)
-
-        visited (atom (into {} (for [s seed-uris] [s {:score 1.0 :path [s] :depth 0}])))
-
-        frontier (atom seed-set)]
-
-    (doseq [hop (range 1 (inc hops))]
-      (let [new-frontier (atom #{})]
-        (doseq [uri @frontier]
-          (let [current-score (get-in @visited [uri :score] 1.0)
-                current-path (get-in @visited [uri :path] [uri])
-                neighbors (get edges uri [])]
-            (doseq [{:keys [to weight]} neighbors]
-              (let [new-score (* current-score weight (/ 1.0 hop))
-                    existing-score (get-in @visited [to :score] 0)]
-                (when (> new-score existing-score)
-                  (swap! visited assoc to {:score new-score
-                                           :path (conj current-path to)
-                                           :depth hop})
-                  (swap! new-frontier conj to))))))
-        (reset! frontier @new-frontier)))
-
-    (->> @visited
-         (map (fn [[uri {:keys [score path depth]}]]
-                {:uri uri
-                 :score score
-                 :path path
-                 :depth depth}))
-         (sort-by :score >)
-         vec)))
-
-;; --- Interface ---
-
-(defn interface-link-expansion
-  "Fast 2-3 hop expansion for real-time suggestions.
-
-   Use for: autocomplete, quick suggestions, low-latency scenarios
-
-   Args:
-     graph: Graph map with :nodes and :edges (or concept map)
-     seed-uris: Collection of starting URIs
-     opts: {:hops N} - Number of expansion hops (1-3)
-
-   Returns:
-     Vector of {:uri :score :path :depth}"
-  [graph-or-concepts seed-uris & {:keys [hops] :or {hops 2}}]
-  (let [g (if (contains? graph-or-concepts :edges)
-            graph-or-concepts
-            (concepts->graph graph-or-concepts))]
-    (graph-link-expansion g seed-uris :hops hops)))
-
-;; --- Graph ---
-
-(defn graph-compute-rrf-scores
-  "Reciprocal Rank Fusion for merging multiple ranked result lists.
-
-   Formula: score(d) = sum(1 / (k + rank_i))
-   where k = 60 (per original RRF paper)
-
-   Args:
-     batches: Vector of result batches, each batch is vector of {:uri :score}
-     opts: {:k N} - RRF constant (default 60)
-
-   Returns:
-     Vector of [uri fused-score] sorted by fused score descending"
-  [batches & {:keys [k] :or {k 60}}]
-  (let [
-        ranked-batches (for [batch batches]
-                         (->> batch
-                              (sort-by :score >)
-                              (map-indexed (fn [rank item] [(:uri item) rank]))))
-
-        rrf-scores (reduce
-                     (fn [acc ranked-list]
-                       (reduce (fn [a [uri rank]]
-                                 (update a uri (fnil + 0.0)
-                                         (/ 1.0 (+ k (inc rank)))))
-                               acc
-                               ranked-list))
-                     {}
-                     ranked-batches)]
-
-    (->> rrf-scores
-         (sort-by val >)
-         vec)))
-
-;; --- Interface ---
-
-(defn interface-compute-rrf-scores
-  "Reciprocal Rank Fusion for merging multiple ranked result lists.
-
-   Formula: score(d) = sum(1 / (k + rank_i))
-   where k = 60 (per original RRF paper)
-
-   Args:
-     batches: Vector of result batches, each batch is vector of {:uri :score}
-     opts: {:k N} - RRF constant (default 60)
-
-   Returns:
-     Vector of [uri fused-score] sorted by fused score descending"
-  [batches & {:keys [k] :or {k 60}}]
-  (graph-compute-rrf-scores batches :k k))
-
-;; --- Graph ---
-
-(defn graph-merge-batches
-  "Merge multiple search batches using RRF or weighted-sum fusion.
-
-   Args:
-     batches: Vector of result batches
-     opts: {:method \"rrf\"/\"weighted-sum\" :weights [...]}
-
-   Returns:
-     Vector of {:uri :score :sources}"
-  [batches & {:keys [method weights] :or {method "rrf"}}]
-  (case method
-    "rrf" (let [rrf-results (graph-compute-rrf-scores batches)]
-            (mapv (fn [[uri score]]
-                    {:uri uri
-                     :score score
-                     :sources (count (filter #(some (fn [r] (= (:uri r) uri)) %) batches))})
-                  rrf-results))
-
-    "weighted-sum"
-    (let [weights (or weights (repeat (count batches) 1.0))
-          uri-scores (atom {})]
-      (doseq [[batch weight] (map vector batches weights)
-              result batch]
-        (swap! uri-scores update (:uri result)
-               (fnil + 0.0) (* (:score result) weight)))
-      (->> @uri-scores
-           (sort-by val >)
-           (mapv (fn [[uri score]]
-                   {:uri uri :score score :sources 1}))))))
-
-;; --- Interface ---
-
-(defn interface-merge-batches
-  "Merge multiple search batches using RRF or weighted-sum fusion.
-
-   Args:
-     batches: Vector of result batches
-     opts: {:method \"rrf\"/\"weighted-sum\" :weights [...]}
-
-   Returns:
-     Vector of {:uri :score :sources}"
-  [batches & {:keys [method weights] :or {method "rrf"}}]
-  (graph-merge-batches batches :method method :weights weights))
-
-;; --- Graph ---
-
-(defn graph-quick-search
-  "Quick graph search without full ORC workflow.
-
-   Args:
-     graph: Graph map or concept map
-     seed-uris: Vector of seed URIs
-     opts: {:strategy \"bfs\"/\"link_expansion\" :max-depth N :decay N :hops N}
-
-   Returns:
-     Vector of {:uri :score :path :depth}"
-  [graph seed-uris & {:keys [strategy max-depth decay hops]
-                      :or {strategy "bfs" max-depth 3 decay 0.5 hops 2}}]
-  (let [
-        g (if (contains? graph :edges)
-            graph
-            (concepts->graph graph))
-        config {:max-depth max-depth :decay decay}]
-    (case strategy
-      "bfs" (graph-bfs-spreading-activation g seed-uris config)
-      "link_expansion" (graph-link-expansion g seed-uris :hops hops)
-      (graph-bfs-spreading-activation g seed-uris config))))
-
-;; --- Interface ---
-
-(defn interface-quick-search
-  "Quick graph search without full ORC workflow.
-
-   Args:
-     graph: Graph map or concept map
-     seed-uris: Vector of seed URIs
-     opts: {:strategy \"bfs\"/\"link_expansion\" :max-depth N :decay N :hops N}
-
-   Returns:
-     Vector of {:uri :score :path :depth}"
-  [graph seed-uris & {:keys [strategy max-depth decay hops]
-                      :or {strategy "bfs" max-depth 3 decay 0.5 hops 2}}]
-  (graph-quick-search graph seed-uris
-                      :strategy strategy :max-depth max-depth :decay decay :hops hops))
 
 ;; --- Static ontology ---
 
@@ -1613,373 +925,71 @@
 
 ;; --- Retrieval ---
 
-(defn build-static-concept-graph
-  "Build concept graph from static ontology only (no event store required)."
-  []
-  (let [all-concepts (get-all-static-concepts)
-        all-relationships (get-all-static-relationships)
-
-        concept-map (reduce (fn [acc c]
-                              (assoc acc (:uri c)
-                                     {:uri (:uri c)
-                                      :label (:label c)
-                                      :scope (:scope c)
-                                      :broader (set (or (:broader c) []))
-                                      :narrower #{}
-                                      :related #{}}))
-                            {}
-                            all-concepts)
-
-        concept-map (reduce (fn [acc c]
-                              (reduce (fn [a broader-uri]
-                                        (update-in a [broader-uri :narrower]
-                                                   (fnil conj #{}) (:uri c)))
-                                      acc
-                                      (or (:broader c) [])))
-                            concept-map
-                            all-concepts)
-
-        concept-map (reduce (fn [acc {:keys [source target predicate]}]
-                              (case predicate
-                                "skos:related"
-                                (-> acc
-                                    (update-in [source :related] (fnil conj #{}) target)
-                                    (update-in [target :related] (fnil conj #{}) source))
-                                acc))
-                            concept-map
-                            all-relationships)]
-
-    (concepts->graph concept-map)))
-
-(defn retrieval-expand-concept-neighborhood
-  "Expand from seed concept URIs using BFS spreading activation.
-
-   Args:
-     seed-uris: Collection of starting concept URIs
-     opts: {:max-depth N :decay N :graph graph} - optional graph, otherwise uses static
-
-   Returns:
-     Vector of {:uri :score :path :depth} sorted by score"
-  [seed-uris & {:keys [max-depth decay graph]
-                :or {max-depth 2 decay 0.6}}]
-  (let [g (or graph (build-static-concept-graph))]
-    (graph-bfs-spreading-activation g seed-uris
-                                    {:max-depth max-depth
-                                     :decay decay
-                                     :min-activation 0.01})))
-
 ;; --- Interface ---
 
-(defn interface-expand-concept-neighborhood
-  "Expand from seed concept URIs using BFS spreading activation.
-
-   Args:
-     seed-uris: Collection of starting concept URIs
-     opts: {:max-depth N :decay N :graph graph}
-
-   Returns:
-     Vector of {:uri :score :path :depth} sorted by score"
-  [seed-uris & {:keys [max-depth decay graph]
-                :or {max-depth 2 decay 0.6}}]
-  (retrieval-expand-concept-neighborhood seed-uris
-                                         :max-depth max-depth
-                                         :decay decay
-                                         :graph graph))
-
-;; --- Graph ---
-
-(defn graph-compute-temporal-relevance
-  "Compute temporal relevance score.
-
-   Returns:
-   - 1.0 for current year
-   - 1.1 for future years (slight boost)
-   - Decaying score for past years (min 0.1)
-   - 0.5 for entities without temporal info"
-  [entity-year reference-year & {:keys [decay-per-year] :or {decay-per-year 0.15}}]
-  (cond
-    (nil? entity-year) 0.5
-    (= entity-year reference-year) 1.0
-    (> entity-year reference-year) 1.1
-    :else (max 0.1 (- 1.0 (* (- reference-year entity-year) decay-per-year)))))
-
 ;; --- Interface ---
-
-(defn interface-compute-temporal-relevance
-  "Compute temporal relevance score.
-
-   Returns:
-   - 1.0 for current year
-   - 1.1 for future years (slight boost)
-   - Decaying score for past years (min 0.1)
-   - 0.5 for entities without temporal info"
-  [entity-year reference-year & {:keys [decay-per-year] :or {decay-per-year 0.15}}]
-  (graph-compute-temporal-relevance entity-year reference-year
-                                    :decay-per-year decay-per-year))
 
 ;; --- Read models ---
 
-(def read-models-concept-events
-  "Events that affect the concept graph read model"
-  #{
-    :ontology/concept-created
-    :ontology/concept-updated
-    :ontology/relationship-created
-    :evolutionary/concepts-extracted
-    :evolutionary/relationships-extracted})
-
 ;; --- Interface ---
-
-(def interface-concept-events
-  "Event types that affect the concept graph."
-  read-models-concept-events)
 
 ;; --- Read models ---
 
-(def read-models-tree-profile-events
-  "Events that affect tree profile read model"
-  #{:ontology/tree-strength-recorded
-    :ontology/tree-weakness-recorded
-    :ontology/tree-problem-mapping-created
-    :ontology/tree-problem-mapping-updated
-    :ontology/domain-knowledge-added})
-
 ;; --- Interface ---
-
-(def interface-tree-profile-events
-  "Event types that affect tree profiles."
-  read-models-tree-profile-events)
-
-;; --- Read models ---
-
-(def read-models-node-learning-events
-  "Events that affect node-level learning read model"
-  #{:ontology/node-pattern-learned})
-
-;; --- Interface ---
-
-(def interface-node-learning-events
-  "Event types that affect node learning."
-  read-models-node-learning-events)
-
-;; --- Read models ---
-
-(def ontology-events
-  "Events that affect the ontology lifecycle"
-  #{:ontology/ontology-created})
-
-(def discovery-events
-  "Events for ontology discovery/extension"
-  #{:ontology/failure-subtype-discovered})
-
-(def read-models-all-ontology-events
-  "All events for full ontology reconstruction"
-  (set/union ontology-events
-             read-models-concept-events
-             read-models-tree-profile-events
-             read-models-node-learning-events
-             discovery-events))
-
-;; --- Interface ---
-
-(def interface-all-ontology-events
-  "All ontology-related event types."
-  read-models-all-ontology-events)
-
-;; --- Read models ---
-
-(def read-models-embedding-events
-  "Events that affect embedding read models"
-  #{:ontology/concept-embedded
-    :ontology/tree-profile-embedded
-    :ontology/evaluation-embedded
-    :ontology/embedding-model-configured})
-
-;; --- Interface ---
-
-(def interface-embedding-events
-  "Event types that affect embedding read models."
-  read-models-embedding-events)
 
 ;; --- Embedding ---
 
-(def default-model-id
-  "Default embedding model - all-MiniLM-L6-v2 produces 384-dim embeddings."
-  "sentence-transformers/all-MiniLM-L6-v2")
-
-(defonce ^{:private true :doc "Map of model-id -> loaded DJL model. Thread-safe atom."}
-  embedding-models
+(defonce ^{:private true
+           :doc "model-id -> the library companion's embedder, one per model per process."}
+  companion-embedders
   (atom {}))
 
-(defn- load-embedding-model-internal
-  "Load a DJL embedding model by model-id.
-
-   Args:
-     model-id: HuggingFace model identifier (e.g., 'sentence-transformers/all-MiniLM-L6-v2')
-
-   Returns:
-     Loaded DJL ZooModel"
+(defn- companion-embedder
+  "The shared companion embedder for model-id, created on first request. Creating one loads
+   nothing; its model loads on its first embed and is never closed. The one stored in the atom
+   is returned, so a creation lost to a swap! retry is never handed out."
   [model-id]
-  (println "[DJL] Loading embedding model:" model-id)
-  (let [model-url (str "djl://ai.djl.huggingface.pytorch/" model-id)
-        criteria (-> (Criteria/builder)
-                     (.setTypes String (Class/forName "[F"))
-                     (.optModelUrls model-url)
-                     (.optEngine "PyTorch")
-                     (.optTranslatorFactory (TextEmbeddingTranslatorFactory.))
-                     (.build))
-        model (.loadModel criteria)]
-    (println "[DJL] Model loaded successfully:" model-id)
-    model))
+  (-> (swap! companion-embedders
+             (fn [m] (if (contains? m model-id)
+                       m
+                       (assoc m model-id (embed-djl/embedder {:model-id model-id})))))
+      (get model-id)))
 
-(defn embedding-get-embedding-model
-  "Get an embedding model by ID, loading it if necessary.
+(defn penalty-embedder
+  "The Embedder the domain penalty embeds with: the context's :domain-penalty-embedder when
+   present, else the library's sentence-transformer companion for the config's
+   :embedding-model (default: the companion's), shared by the process."
+  [ctx config]
+  (or (:domain-penalty-embedder ctx)
+      (companion-embedder (or (:embedding-model config) embed-djl/default-model-id))))
 
-   Thread-safe with double-checked locking pattern.
-
-   Args:
-     model-id: Optional model identifier (default: all-MiniLM-L6-v2)
-
-   Returns:
-     Loaded DJL ZooModel"
-  ([]
-   (embedding-get-embedding-model default-model-id))
-  ([model-id]
-   (if-let [model (get @embedding-models model-id)]
-     model
-     (locking embedding-models
-       (if-let [model (get @embedding-models model-id)]
-         model
-         (let [model (load-embedding-model-internal model-id)]
-           (swap! embedding-models assoc model-id model)
-           model))))))
+(defn- embed-one
+  "ORC's per-text embedding policy over an Embedder: a nil or blank text has no vector and
+   never reaches the embedder; one text per call; a failure is logged and the text has no
+   vector. Returns a vector of doubles, or nil."
+  [embedder text]
+  (when (and text (not (str/blank? text)))
+    (try
+      (mapv double (first (embedder/embed-texts embedder [text])))
+      (catch Exception e
+        (u/log :ai.obney.orc.ontology.core.domain-penalty/embedding-failed
+               :model-id (try (embedder/model-id embedder) (catch Exception _ nil))
+               :error (.getMessage e))
+        nil))))
 
 (defn embedding-embed-text
-  "Generate an embedding vector for text.
+  "Generate an embedding vector for text through the library's companion embedder.
 
    Args:
      text: String to embed
-     opts: Optional map with :model-id (default: all-MiniLM-L6-v2)
+     opts: Optional map with :model-id (default: the companion's default model)
 
    Returns:
-     Vector of doubles (384 dimensions for default model), or nil on error."
+     Vector of doubles, or nil for a blank text or when embedding fails."
   ([text]
    (embedding-embed-text text {}))
-  ([text {:keys [model-id] :or {model-id default-model-id}}]
-   (when (and text (not (str/blank? text)))
-     (try
-       (let [model (embedding-get-embedding-model model-id)]
-         (with-open [predictor (.newPredictor model)]
-           (mapv double (.predict predictor text))))
-       (catch Exception e
-         (println "[DJL] Error generating embedding:" (.getMessage e))
-         nil)))))
-
-;; --- Interface ---
-
-(defn interface-embed-text
-  "Generate an embedding vector for text.
-
-   Args:
-     text: String to embed
-     opts: {:model-id \"sentence-transformers/all-MiniLM-L6-v2\"}
-
-   Returns:
-     Vector of doubles (384 dimensions for default model), or nil on error."
-  [text & [opts]]
-  (embedding-embed-text text (or opts {})))
-
-;; --- Embedding ---
-
-(defn embedding-embed-texts-batch
-  "Generate embeddings for multiple texts.
-
-   Args:
-     texts: Collection of strings to embed
-     opts: Optional map with :model-id
-
-   Returns:
-     Vector of embedding vectors (same order as input)"
-  ([texts]
-   (embedding-embed-texts-batch texts {}))
-  ([texts opts]
-   (when (seq texts)
-     (println "[DJL] Generating embeddings for" (count texts) "texts")
-     (mapv #(embedding-embed-text % opts) texts))))
-
-;; --- Interface ---
-
-(defn interface-embed-texts-batch
-  "Generate embeddings for multiple texts.
-
-   Args:
-     texts: Collection of strings to embed
-     opts: {:model-id \"...\"}
-
-   Returns:
-     Vector of embedding vectors"
-  [texts & [opts]]
-  (embedding-embed-texts-batch texts (or opts {})))
-
-;; --- Embedding ---
-
-(defn embedding-concept->embedding-text
-  "Convert a concept to text suitable for embedding.
-
-   Combines specified fields into a single text string.
-
-   Args:
-     concept: Concept map with :label, :description, :indicators, etc.
-     fields: Set of field keywords to include (default: #{:label :description})
-
-   Returns:
-     Combined text string for embedding"
-  ([concept]
-   (embedding-concept->embedding-text concept #{:label :description}))
-  ([concept fields]
-   (let [parts (remove str/blank?
-                       [(when (contains? fields :label)
-                          (:label concept))
-                        (when (contains? fields :description)
-                          (:description concept))
-                        (when (and (contains? fields :indicators)
-                                   (seq (:indicators concept)))
-                          (str "Indicators: " (str/join ", " (:indicators concept))))
-                        (when (and (contains? fields :triggers)
-                                   (seq (:triggers concept)))
-                          (str "Triggers: " (str/join ", " (:triggers concept))))])]
-     (str/join ". " parts))))
-
-;; --- Interface ---
-
-(defn interface-concept->embedding-text
-  "Convert a concept to text suitable for embedding.
-
-   Combines specified fields into a single text string.
-
-   Args:
-     concept: Concept map with :label, :description, :indicators, etc.
-     fields: Set of field keywords to include (default: #{:label :description})
-
-   Returns:
-     Combined text string for embedding"
-  [concept & [fields]]
-  (embedding-concept->embedding-text concept (or fields #{:label :description})))
-
-(defn interface-get-embedding-model
-  "Get an embedding model by ID, loading it if necessary.
-
-   Thread-safe with double-checked locking pattern.
-
-   Args:
-     model-id: Optional model identifier (default: all-MiniLM-L6-v2)
-
-   Returns:
-     Loaded DJL ZooModel"
-  [& [model-id]]
-  (if model-id
-    (embedding-get-embedding-model model-id)
-    (embedding-get-embedding-model)))
+  ([text {:keys [model-id]}]
+   (embed-one (penalty-embedder {} {:embedding-model model-id}) text)))
 
 ;; --- Field analyzer workflow ---
 
@@ -2141,41 +1151,6 @@ Return your assessment as a JSON object with a 'fields' array containing one ass
 
 ;; --- Interface ---
 
-(defn analyze-fields-for-embedding
-  "Explicitly analyze schema to determine embeddable fields using LLM.
-
-   Unlike detect-embeddable-fields (heuristic-based), this uses an LLM
-   to examine actual data samples and determine which fields contain
-   semantic content worth embedding for similarity search.
-
-   This is an EXPLICIT step - call it BEFORE embedding to get recommendations.
-   Results can be reviewed, cached, or modified before use.
-
-   Workflow:
-   1. Call this function with schema + sample data
-   2. Review the recommended fields and reasoning
-   3. Optionally modify the field list
-   4. Use embed-with-fields to embed data
-
-   Args:
-     ctx: Application context with sheet service
-     schema: Malli [:map ...] schema to analyze
-     opts:
-       :sample-data - Sample records matching schema (recommended: 3-5)
-       :confidence-threshold - Min confidence to include (default: 0.7)
-       :sheet-id - Pre-built workflow sheet ID (optional, for reuse)
-
-   Returns:
-     {:embeddable-fields [:field1 :field2 ...]
-      :confidence-scores {:field1 0.92 :field2 0.85}
-      :reasoning {:field1 \"Contains natural language...\" ...}
-      :method :llm
-      :trace-id #uuid \"...\"}"
-  [ctx schema & {:keys [sample-data confidence-threshold sheet-id]
-                 :or {confidence-threshold 0.7}}]
-  (analyze-schema ctx sheet-id schema (or sample-data [])
-                               :confidence-threshold confidence-threshold))
-
 ;; --- Field analyzer ---
 
 (defn- get-type-name
@@ -2270,1744 +1245,11 @@ Return your assessment as a JSON object with a 'fields' array containing one ass
                         :value-stats stats})))
             entries))))
 
-(def ^:private likely-semantic-patterns
-  "Regex patterns that suggest semantic content in field names."
-  [#"(?i).*description.*"
-   #"(?i).*summary.*"
-   #"(?i).*content.*"
-   #"(?i).*text.*"
-   #"(?i).*message.*"
-   #"(?i).*note.*"
-   #"(?i).*comment.*"
-   #"(?i).*feedback.*"
-   #"(?i).*explanation.*"
-   #"(?i).*reasoning.*"
-   #"(?i).*narrative.*"
-   #"(?i).*instruction.*"])
-
-(def ^:private likely-non-semantic-patterns
-  "Regex patterns that suggest non-semantic content."
-  [#"(?i).*[-_]?id$"
-   #"(?i).*[-_]?uuid$"
-   #"(?i).*[-_]?at$"
-   #"(?i).*[-_]?date$"
-   #"(?i).*[-_]?time$"
-   #"(?i).*[-_]?url$"
-   #"(?i).*[-_]?uri$"
-   #"(?i).*[-_]?email$"
-   #"(?i).*[-_]?phone$"
-   #"(?i)^status$"
-   #"(?i)^type$"
-   #"(?i)^version$"])
-
-(defn heuristic-embeddable?
-  "Apply heuristics to determine if a field is likely embeddable.
-   Used as fallback when LLM unavailable."
-  [{:keys [field-name field-type sample-values value-stats]}]
-  (let [name-str (name field-name)]
-    (cond
-      (some #(re-matches % name-str) likely-non-semantic-patterns)
-      {:should-embed false
-       :confidence 0.8
-       :reasoning "Field name matches non-semantic pattern"}
-
-      (some #(re-matches % name-str) likely-semantic-patterns)
-      {:should-embed true
-       :confidence 0.8
-       :reasoning "Field name matches semantic pattern"}
-
-      (and (= field-type "string")
-           (:avg-length value-stats)
-           (> (:avg-length value-stats) 50))
-      {:should-embed true
-       :confidence 0.7
-       :reasoning "String field with substantial average length"}
-
-      (str/starts-with? (or field-type "") "vector<string>")
-      {:should-embed true
-       :confidence 0.6
-       :reasoning "Vector of strings likely contains semantic content"}
-
-      (not (or (= field-type "string")
-               (str/starts-with? (or field-type "") "vector<string>")))
-      {:should-embed false
-       :confidence 0.9
-       :reasoning "Non-string type not suitable for embedding"}
-
-      :else
-      {:should-embed false
-       :confidence 0.3
-       :reasoning "Unable to determine from heuristics alone"})))
-
-(defn field-analyzer-detect-embeddable-fields-heuristic
-  "Schema + data heuristic detection (no LLM).
-   Fallback when LLM analysis is unavailable."
-  [schema sample-data & {:keys [threshold] :or {threshold 0.6}}]
-  (let [field-candidates (analyze-schema-fields schema sample-data)
-        assessments (mapv (fn [fc]
-                            (merge fc (heuristic-embeddable? fc)))
-                          field-candidates)
-        embeddable (->> assessments
-                        (filter :should-embed)
-                        (filter #(>= (:confidence %) threshold))
-                        (sort-by :confidence >))]
-    {:embeddable-fields (mapv :field-name embeddable)
-     :confidence-scores (into {} (map (juxt :field-name :confidence) assessments))
-     :reasoning (into {} (map (juxt :field-name :reasoning) assessments))
-     :method :heuristic}))
-
 ;; --- Interface ---
-
-(defn interface-detect-embeddable-fields-heuristic
-  "Schema + data heuristic detection (no LLM).
-
-   Use this when:
-   - LLM analysis is not needed (simple/known schemas)
-   - LLM is unavailable or too slow
-   - Testing or development
-
-   Args:
-     schema: Malli schema to analyze
-     sample-data: Optional sample records
-     opts:
-       :threshold - Min confidence (default: 0.6)
-
-   Returns:
-     {:embeddable-fields [...]
-      :confidence-scores {...}
-      :reasoning {...}
-      :method :heuristic}"
-  [schema & [sample-data opts]]
-  (field-analyzer-detect-embeddable-fields-heuristic
-   schema (or sample-data [])
-   :threshold (or (:threshold opts) 0.6)))
 
 ;; --- Field analyzer ---
 
-(defn combine-fields-for-embedding
-  "Combine specified fields from a record into text for embedding.
-
-   Args:
-     record: Data record
-     fields: Collection of field names (keywords) to include
-
-   Returns:
-     Combined text string suitable for embedding"
-  [record fields]
-  (->> fields
-       (map (fn [field]
-              (let [v (get record field)]
-                (cond
-                  (nil? v) nil
-                  (string? v) v
-                  (sequential? v) (str/join ", " v)
-                  :else (pr-str v)))))
-       (remove str/blank?)
-       (str/join ". ")))
-
 ;; --- Interface ---
-
-(defn embed-with-fields
-  "Embed data using specified fields.
-
-   Combines the values of specified fields into text and generates an embedding.
-
-   Args:
-     data: Record to embed
-     fields: Collection of field names to include
-     opts: {:model-id \"...\"}
-
-   Returns:
-     Embedding vector (384 dimensions for default model)"
-  [data fields & {:keys [model-id] :as opts}]
-  (let [text (combine-fields-for-embedding data fields)]
-    (embedding-embed-text text (or opts {}))))
-
-(defn analyze-and-embed
-  "Convenience function: analyze schema and embed data in one call.
-
-   For simple cases where you don't need to review/modify the field selection.
-   Uses the hybrid approach: tries LLM analysis, falls back to heuristics.
-
-   Args:
-     ctx: Application context (or nil for heuristic-only)
-     schema: Malli schema
-     data: Record to embed
-     opts:
-       :sample-data - Sample records for analysis
-       :confidence-threshold - Min confidence (default: 0.7)
-       :fallback-to-heuristic - If true, use heuristics when LLM fails (default: true)
-
-   Returns:
-     {:embedding [...] (384-dim vector)
-      :fields-used [...]
-      :method :llm or :heuristic}"
-  [ctx schema data & {:keys [sample-data confidence-threshold fallback-to-heuristic]
-                      :or {confidence-threshold 0.7 fallback-to-heuristic true}}]
-  (let [analysis (if ctx
-                   (try
-                     (analyze-fields-for-embedding ctx schema
-                                                    :sample-data (or sample-data [data])
-                                                    :confidence-threshold confidence-threshold)
-                     (catch Exception e
-                       (when fallback-to-heuristic
-                         (interface-detect-embeddable-fields-heuristic schema [data]))))
-                   (interface-detect-embeddable-fields-heuristic schema [data]))
-        fields (:embeddable-fields analysis)
-        emb (when (seq fields)
-              (embed-with-fields data fields))]
-    {:embedding emb
-     :fields-used fields
-     :method (:method analysis)}))
-
-;; --- Read models ---
-
-(def read-models-learned-rule-events
-  "Events that affect the learned-rules read model"
-  #{:ontology/learned-rule-extracted})
-
-;; --- Interface ---
-
-(def interface-learned-rule-events
-  "Event types that affect the learned-rules read model"
-  read-models-learned-rule-events)
-
-;; --- Read models ---
-
-(def read-models-site-registry-events
-  "Events that affect site registry read model"
-  #{:site/registered
-    :site/trust-updated
-    :site/pattern-learned})
-
-;; --- Interface ---
-
-(def interface-site-registry-events
-  "Event types that affect site registry read model."
-  read-models-site-registry-events)
-
-;; --- Model pinning ---
-
-(defn pin-model
-  "Replace every explicitly model-backed node's model. With nil, preserve the
-  workflow's production default. This operates on the DSL definition before
-  it is built, so the pinned value becomes part of durable node metadata."
-  [workflow model]
-  (if-not model
-    workflow
-    (walk/postwalk
-     (fn [form]
-       (if (and (map? form) (contains? form :model))
-         (assoc form :model model)
-         form))
-     workflow)))
-
-;; --- Csv ontology ---
-
-(def ^:private csv-cell-schema
-  [:or :string :int :double :boolean])
-
-(def ^:private csv-row-schema
-  [:map-of :keyword csv-cell-schema])
-
-(def ^:private definition-info-schema
-  [:map
-   [:definition :string]
-   [:scope-note :string]
-   [:external-alignments [:vector :string]]])
-
-(def ^:private definition-result-schema
-  [:map
-   [:name :string]
-   [:source_columns [:vector :string]]
-   [:description :string]
-   [:definition :string]
-   [:scope-note :string]
-   [:external-alignments [:vector :string]]])
-
-(def ^:private hierarchy-result-schema
-  [:map
-   [:has-hierarchy :boolean]
-   [:hierarchy-type [:enum "ordering" "containment" "specialization" "none"]]
-   [:hierarchy-relationships [:vector [:map [:broader :string] [:narrower :string]]]]
-   [:top-level [:vector :string]]
-   [:reasoning :string]])
-
-(def ^:private property-mapping-schema
-  [:map
-   [:column :string]
-   [:suggested_name :string]
-   [:property_type :string]
-   [:description :string]])
-
-(def csv-to-ontology-pipeline
-  "Complete CSV-to-ontology pipeline with 6-phase enrichment.
-
-   Maps 1:1 to Python CSVOntologyBuilder + CSVEnrichmentPipeline phases:
-   1. Structure Analysis (code - rule-based)
-   2. Schema Analysis (LLM: AnalyzeCSVSchema)
-   3. Definition Generation (LLM: EnrichEntityDefinition per class)
-   4. Hierarchy Enrichment (LLM: SuggestHierarchy per categorical column)
-   5. Relationship Discovery (LLM: DiscoverImplicitRelationships)
-   6. Quality Validation (LLM: DetectAmbiguity + ValidateColumnMapping)
-   7-9. TBox/ABox construction and serialization (code)"
-
-  (orc/workflow "csv-to-ontology"
-
-    (orc/blackboard
-      ;; === Inputs ===
-      {:csv-path [:string {:description "Path to the CSV file to process"}]
-       :csv-data [:vector {:description "Parsed CSV data as vector of maps"} csv-row-schema]
-       :entity-column [:string {:description "Column to use as entity label/identifier"}]
-       :entity-type [:string {:description "Class name for instances (e.g., 'Program', 'Student')"}]
-       :base-uri [:string {:description "Ontology namespace URI (e.g., 'http://example.org/ontology#')"}]
-
-       ;; === ChainOfThought Reasoning Fields ===
-       :schema-reasoning [:string {:description "Step-by-step reasoning for analyzing CSV schema and identifying domain patterns"}]
-       :definition-reasoning [:string {:description "Step-by-step reasoning for generating entity definitions"}]
-       :relationship-reasoning [:string {:description "Step-by-step reasoning for discovering implicit relationships"}]
-       :ambiguity-reasoning [:string {:description "Step-by-step reasoning for detecting ambiguous terms"}]
-
-       :column-analysis [:vector {:description "Analysis of each CSV column with type detection and statistics"}
-                         [:map
-                          [:name :string]
-                          [:column-type :string]
-                          [:unique-count :int]
-                          [:null-count :int]
-                          [:sample-values [:vector :string]]
-                          [:suggested-property :string]
-                          [:is-fk-candidate :boolean]]]
-       :detected-classes [:vector {:description "Class names detected from CSV structure"} :string]
-       :detected-properties [:vector {:description "Properties detected from columns"}
-                             [:map [:name :string] [:type :string] [:range :string]]]
-       :detected-hierarchies [:vector {:description "Hierarchies detected from column relationships"}
-                              [:map [:column :string] [:parent :string] [:child :string]]]
-       :detected-foreign-keys [:vector {:description "Foreign key candidates detected"}
-                               [:map [:from-column :string] [:to-table :string]]]
-
-       :date-columns [:vector {:description "Columns containing date/temporal data"} :string]
-       :has-temporal-data :boolean
-       :temporal-entities [:vector {:description "Entities with extracted temporal metadata"}
-                           [:map
-                            [:entity-label :string]
-                            [:effective-year [:maybe :int]]
-                            [:start-date [:maybe :string]]
-                            [:end-date [:maybe :string]]
-                            [:temporal-type :string]]]
-
-       :column-summary :string
-       :sample-rows :string
-       :detected-patterns :string
-       :domain [:string {:description "The semantic domain this CSV represents (e.g., 'Higher Education Programs')"}]
-       :domain-description [:string {:description "1-2 sentence description of the domain"}]
-       :entities [:vector {:description "1-5 main entity types identified in the CSV data"}
-                  [:map
-                   [:name :string]
-                   [:source_columns [:vector :string]]
-                   [:description :string]]]
-       :relationships [:vector {:description "Relationships between entity types"}
-                       [:map
-                        [:subject :string]
-                        [:predicate :string]
-                        [:object :string]
-                        [:source_columns [:vector :string]]]]
-       :property-mappings [:vector {:description "Mappings from CSV columns to ontology properties"}
-                           [:map
-                            [:column :string]
-                            [:suggested_name :string]
-                            [:property_type :string]
-                            [:description :string]]]
-
-       :current-entity [:map {:description "Entity currently being processed"}
-                        [:name :string] [:source_columns [:vector :string]] [:description :string]]
-       :entity-name :string
-       :source-columns [:vector {:description "Source CSV columns for current entity"} :string]
-       :sample-instances [:vector {:description "Sample values from entity column"} :string]
-       :related-entities [:vector {:description "Other entity types related to current entity"} :string]
-       :definition [:string {:description "Formal 2-3 sentence definition for the entity class"}]
-       :scope-note [:string {:description "Usage guidance and boundaries for this concept"}]
-       :external-alignments [:vector {:description "Alignments to standard ontologies (e.g., 'schema:Course')"} :string]
-       :definition-results [:vector definition-result-schema]
-       :entity-definitions [:map-of :string definition-info-schema]
-
-       :current-column :string
-       :categorical-columns [:vector {:description "Columns with categorical values"} :string]
-       :column-name :string
-       :unique-values [:vector {:description "Unique values in current categorical column"} :string]
-       :value-counts :string
-       :has-hierarchy [:boolean {:description "Whether these values have a natural hierarchy"}]
-       :hierarchy-type [:enum {:description "Type of hierarchy: ordering, containment, specialization, or none"} "ordering" "containment" "specialization" "none"]
-       :hierarchy-relationships [:vector {:description "Broader/narrower relationships between categorical values"}
-                                 [:map
-                                  [:broader :string]
-                                  [:narrower :string]]]
-       :top-level [:vector {:description "Root values with no broader concept"} :string]
-       :reasoning [:string {:description "Explanation of the hierarchy structure"}]
-       :hierarchy-results [:vector hierarchy-result-schema]
-       :hierarchies [:map-of :string hierarchy-result-schema]
-
-       :entities-info :string
-       :sample-data :string
-       :existing-relationships [:vector {:description "Already identified relationships"} :string]
-       :discovered-relationships [:vector {:description "Implicit relationships discovered between entity types"}
-                                  [:map
-                                   [:subject :string]
-                                   [:predicate :string]
-                                   [:object :string]
-                                   [:confidence :double]
-                                   [:evidence :string]]]
-       :inverse-relationships [:vector {:description "Suggested inverse property names"} :string]
-
-       :terms-to-validate [:vector {:description "Terms to check for ambiguity"} :string]
-       :existing-definitions [:map-of :string definition-info-schema]
-       :mappings-to-validate [:vector property-mapping-schema]
-       :ambiguous-terms [:vector {:description "Terms with multiple meanings or unclear scope"}
-                         [:map
-                          [:term :string]
-                          [:issue :string]
-                          [:suggested_clarification :string]]]
-       :suggested-property :string
-       :property-type :string
-       :sample-values [:vector {:description "Sample values for validation"} :string]
-       :is-valid :boolean
-       :improved-name :string
-       :corrected-type :string
-       :issues [:vector {:description "Validation issues found"} :string]
-       :mapping-issues [:vector [:map [:issue :string]]]
-
-       :tbox [:map {:description "Ontology schema (classes and properties)"}
-              [:classes [:vector [:map [:uri :string] [:label :string] [:comment :string]]]]
-              [:object-properties [:vector [:map [:uri :string] [:domain :string] [:range :string]]]]
-              [:datatype-properties [:vector [:map [:uri :string] [:domain :string] [:range :string]]]]]
-       :abox [:vector {:description "Ontology instances"}
-              [:map
-               [:uri :string]
-               [:type :string]
-               [:label :string]
-               [:properties [:map-of :string csv-cell-schema]]]]
-
-       ;; === Output ===
-       :owl-output :string
-       :statistics [:map {:description "Conversion statistics"}
-                    [:row-count :int]
-                    [:column-count :int]
-                    [:class-count :int]
-                    [:property-count :int]
-                    [:individual-count :int]
-                    [:triple-count :int]]})
-
-    ;; =========================================================================
-    ;; MAIN PIPELINE SEQUENCE
-    ;; =========================================================================
-    (orc/sequence "csv-main-pipeline"
-
-      (orc/code "load-csv"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/load-csv-fn"
-        :reads [:csv-path :csv-data]
-        :writes [:csv-data])
-
-      (orc/code "analyze-structure"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/analyze-csv-structure-fn"
-        :reads [:csv-data :entity-column]
-        :writes [:column-analysis :detected-classes :detected-properties
-                 :detected-hierarchies :detected-foreign-keys])
-
-      (orc/code "detect-temporal-columns"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/detect-temporal-columns-fn"
-        :reads [:column-analysis]
-        :writes [:date-columns :has-temporal-data])
-
-      (orc/code "extract-temporal-metadata"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/extract-temporal-metadata-fn"
-        :reads [:csv-data :date-columns :entity-column]
-        :writes [:temporal-entities])
-
-      (orc/code "build-context-strings"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/build-csv-context-fn"
-        :reads [:column-analysis :csv-data :detected-classes
-                :detected-hierarchies :detected-foreign-keys]
-        :writes [:column-summary :sample-rows :detected-patterns])
-
-      (orc/llm "analyze-csv-schema"
-        :model "google/gemini-2.5-flash"
-        :instruction "Analyze CSV structure to understand domain and suggest ontology design. Identify 1-5 main entity types, suggest meaningful relationship names, map columns to property names (camelCase), and distinguish data properties (literals) from object properties (references)."
-        :reads [:column-summary :sample-rows :detected-patterns]
-        :writes [:schema-reasoning :domain :domain-description :entities :relationships :property-mappings]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/map-each "generate-definitions" :from :entities :as :current-entity :into :definition-results
-        (orc/sequence "enrich-current-entity"
-          (orc/code "prepare-entity-context"
-            :fn "ai.obney.orc.ontology.sheets.csv-ontology/prepare-entity-context-fn"
-            :reads [:current-entity :csv-data :column-analysis :entities]
-            :writes [:entity-name :source-columns :sample-instances :related-entities])
-
-          (orc/llm "enrich-entity-definition"
-            :model "google/gemini-2.5-flash"
-            :instruction "Generate a formal 2-3 sentence definition for this entity class. Include usage boundaries in the scope note. Suggest alignments to standard ontologies (schema.org, SKOS, Dublin Core)."
-            :reads [:domain :current-entity :entity-name :source-columns :sample-instances :related-entities]
-            :writes [:definition-reasoning :definition :scope-note :external-alignments]
-            :retry {:max-attempts 2 :backoff-ms [200 1000]})))
-
-      (orc/code "collect-definitions"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/collect-entity-definitions-fn"
-        :reads [:entities :definition-results]
-        :writes [:entity-definitions])
-
-      (orc/code "identify-categorical-columns"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/identify-categorical-columns-fn"
-        :reads [:column-analysis]
-        :writes [:categorical-columns])
-
-      (orc/map-each "build-hierarchies" :from :categorical-columns :as :current-column :into :hierarchy-results
-        (orc/code "prepare-hierarchy-context"
-          :fn "ai.obney.orc.ontology.sheets.csv-ontology/prepare-hierarchy-context-fn"
-          :reads [:csv-data]
-          :writes [:column-name :unique-values :value-counts])
-
-        (orc/llm "suggest-hierarchy"
-          :model "google/gemini-2.5-flash"
-          :instruction "Determine if these categorical values have a natural hierarchy (ordering, containment, or specialization). Not all columns have hierarchies - return has_hierarchy=false if none exists."
-          :reads [:value-counts]
-          :writes [:has-hierarchy :hierarchy-type :hierarchy-relationships :top-level :reasoning]
-          :retry {:max-attempts 2 :backoff-ms [200 1000]}))
-
-      (orc/code "collect-hierarchies"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/collect-hierarchies-fn"
-        :reads [:categorical-columns :hierarchy-results]
-        :writes [:hierarchies])
-
-      (orc/code "prepare-relationship-context"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/prepare-relationship-context-fn"
-        :reads [:relationships]
-        :writes [:entities-info :sample-data :existing-relationships])
-
-      (orc/llm "discover-implicit-relationships"
-        :model "google/gemini-2.5-flash"
-        :instruction "Discover implicit relationships between entity types not captured by explicit foreign keys. Look for co-occurrence patterns, domain-specific relationships, and inverse relationships. Don't duplicate existing relationships."
-        :reads [:existing-relationships]
-        :writes [:relationship-reasoning :discovered-relationships :inverse-relationships]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/code "prepare-validation-context"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/prepare-validation-context-fn"
-        :reads [:property-mappings]
-        :writes [:terms-to-validate :existing-definitions :mappings-to-validate])
-
-      (orc/llm "detect-ambiguity"
-        :model "google/gemini-2.5-flash"
-        :instruction "Detect ambiguous terms: those with multiple meanings, overlapping concepts that should be merged or distinguished, and terms with unclear scope."
-        :reads [:existing-definitions]
-        :writes [:ambiguity-reasoning :ambiguous-terms]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-
-      (orc/code "collect-mapping-issues"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/collect-mapping-issues-fn"
-        :reads [:mappings-to-validate]
-        :writes [:mapping-issues])
-
-      (orc/code "build-tbox"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/build-tbox-fn"
-        :reads [:entities :entity-definitions :relationships :discovered-relationships
-                :property-mappings :mapping-issues :hierarchies :base-uri]
-        :writes [:tbox])
-
-      (orc/code "build-abox"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/build-abox-fn"
-        :reads [:tbox :csv-data :column-analysis :entity-column :entity-type
-                :hierarchies :base-uri]
-        :writes [:abox])
-
-      (orc/code "serialize-to-owl"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/serialize-to-owl-fn"
-        :reads [:tbox :abox :temporal-entities :base-uri]
-        :writes [:owl-output])
-
-      (orc/code "compute-statistics"
-        :fn "ai.obney.orc.ontology.sheets.csv-ontology/compute-csv-statistics-fn"
-        :reads [:csv-data :tbox :abox :temporal-entities :date-columns]
-        :writes [:statistics]))))
-
-(defn build-csv-ontology-pipeline!
-  "Build the CSV-to-ontology pipeline workflow. Returns sheet-id."
-  ([context] (build-csv-ontology-pipeline! context nil))
-  ([context model]
-   (orc/build-workflow! context
-                          (pin-model csv-to-ontology-pipeline model))))
-
-(defn run-csv-to-ontology
-  "Run the CSV-to-ontology pipeline with given inputs.
-
-   Args:
-     context: The ORC context
-     sheet-id: The built sheet ID
-     opts: Map with keys:
-       :csv-path - Path to CSV file (or provide :csv-data directly)
-       :csv-data - Parsed CSV data as vector of maps
-       :entity-column - Column to use as entity label
-       :entity-type - Class name for instances
-       :base-uri - Ontology namespace URI
-
-   Returns:
-     {:status :success/:failed
-      :domain - Detected domain
-      :entities - Identified entity types
-      :tbox - Ontology schema (classes, properties)
-      :abox - Instances
-      :owl-output - OWL Turtle serialization
-      :statistics - Conversion statistics}"
-  [context sheet-id {:keys [csv-path csv-data entity-column entity-type base-uri]
-                     :or {base-uri "http://example.org/ontology#"
-                          entity-type "Entity"}}]
-  (let [inputs (cond-> {:csv-data csv-data
-                        :entity-column entity-column
-                        :entity-type entity-type
-                        :base-uri base-uri}
-                 csv-path (assoc :csv-path csv-path))
-        result (orc/execute context sheet-id inputs)]
-    (if (= :success (:status result))
-      {:status :success
-       :trace-id (:trace-id result)
-       :domain (get-in result [:outputs :domain])
-       :domain-description (get-in result [:outputs :domain-description])
-       :entities (get-in result [:outputs :entities])
-       :relationships (get-in result [:outputs :relationships])
-       :discovered-relationships (get-in result [:outputs :discovered-relationships])
-       :tbox (get-in result [:outputs :tbox])
-       :abox (get-in result [:outputs :abox])
-       :owl-output (get-in result [:outputs :owl-output])
-       :statistics (get-in result [:outputs :statistics])}
-      {:status :failed
-       :trace-id (:trace-id result)
-       :error (:error result)})))
-
-;; --- Interface ---
-
-(defn extract-from-csv
-  "Extract ontology from CSV data using the CSV ORC sheet.
-
-   Args:
-     ctx: ORC context
-     opts:
-       :csv-data - Parsed CSV as vector of maps, or CSV string
-       :entity-column - Column to use as entity label
-       :entity-type - OWL class name
-       :base-uri - Ontology namespace
-
-   Returns:
-     {:status :success/:failed
-      :entities [...] :relationships [...] :tbox {...}
-      :owl-output string}"
-  [ctx opts]
-
-  (let [build! #'build-csv-ontology-pipeline!
-        run! #'run-csv-to-ontology
-        sheet-id (build! ctx)]
-    (run! ctx sheet-id opts)))
-
-;; --- Ontology exploration ---
-
-(def taxonomy-pipeline
-  "Complete taxonomy generation pipeline.
-
-   Maps 1:1 to Python TaxonomyPipeline phases:
-   1. Ingestion (code)
-   2. Extraction (LLM: ExtractConcepts)
-   3. Deduplication (code)
-   4. Hierarchy Building (LLM: DiscoverHierarchy)
-   5. Relationship Discovery (LLM: FindRelatedConcepts)
-   6. Validation (LLM: ValidateTaxonomy)
-   7. Refinement (code, conditional)
-   8. Build Taxonomy (code)
-   9. Serialization (code)"
-
-  (orc/workflow "taxonomy-pipeline"
-
-    (orc/blackboard
-      ;; === Inputs ===
-      {:source-text [:string {:description "Text to extract concepts from for taxonomy building"}]
-       :domain [:string {:description "Domain context (e.g., 'artificial intelligence', 'higher education')"}]
-       :existing-concepts [:vector {:description "Already known concepts to avoid extracting again"} :string]
-       :source-paths [:vector {:description "Paths to source files to load"} :string]
-       :output-format :string
-
-       ;; === ChainOfThought Reasoning Fields ===
-       :extraction-reasoning [:string {:description "Step-by-step reasoning for identifying and extracting concepts from the text"}]
-       :hierarchy-reasoning [:string {:description "Step-by-step reasoning for discovering broader/narrower relationships between concepts"}]
-       :related-reasoning [:string {:description "Step-by-step reasoning for finding non-hierarchical relationships"}]
-       :causal-reasoning [:string {:description "Step-by-step reasoning for identifying causal relationships in the text"}]
-       :validation-reasoning [:string {:description "Step-by-step reasoning for validating taxonomy structure and quality"}]
-
-       :raw-concepts [:vector {:description "Only explicitly named domain concepts extracted from text with labels, definitions, and entity types"}
-                      [:map
-                       [:label :string]
-                       [:alt_labels :string]
-                       [:definition :string]
-                       [:entity_type :string]]]
-
-       :concepts [:vector {:description "Deduplicated concepts after type-based blocking"}
-                  [:map
-                   [:label :string]
-                   [:alt_labels :string]
-                   [:definition :string]
-                   [:entity_type :string]
-                   [:confidence :double]]]
-       :concept-labels [:vector {:description "Just the labels from concepts for hierarchy building"} :string]
-       :blocking-stats [:map {:description "Statistics from type-based blocking deduplication"}
-                        [:type-count :int]
-                        [:types [:vector :string]]
-                        [:concepts-per-type [:map-of :string :int]]]
-
-       :relationships [:vector {:description "Broader/narrower (parent-child) relationships between concepts"}
-                       [:map
-                        [:broader :string]
-                        [:narrower :string]]]
-       :top-concepts [:vector {:description "Root concepts with no broader concept"} :string]
-
-       :related-pairs [:vector {:description "Non-hierarchical relationships between concepts"}
-                       [:map
-                        [:concept1 :string]
-                        [:concept2 :string]
-                        [:reason :string]]]
-
-       :causal-relations [:vector {:description "Causal, enabling, and preventative relationships from text"}
-                          [:map
-                           [:cause :string]
-                           [:effect :string]
-                           [:relation_type :string]
-                           [:confidence :double]
-                           [:evidence :string]]]
-       :validated-causal-relations [:vector {:description "Validated causal relations with normalized types"}
-                                    [:map
-                                     [:cause :string]
-                                     [:effect :string]
-                                     [:relation_type :string]
-                                     [:confidence :double]
-                                     [:evidence :string]]]
-       :causal-stats [:map {:description "Statistics from causal relation extraction"}
-                      [:total-extracted :int]
-                      [:total-validated :int]
-                      [:by-type [:map-of :string :int]]]
-
-       :issues [:vector {:description "Validation issues found in taxonomy structure"}
-                [:map
-                 [:type :string]
-                 [:description :string]
-                 [:affected_concepts :string]
-                 [:suggestion :string]]]
-       :quality [:enum {:description "Overall quality assessment"} "good" "fair" "poor"]
-       :suggestions [:vector {:description "Suggestions for improving taxonomy quality"} :string]
-
-       :taxonomy [:map
-                  [:concepts [:vector [:map
-                                       [:label :string]
-                                       [:alt_labels :string]
-                                       [:definition :string]
-                                       [:entity_type :string]
-                                       [:confidence :double]]]]
-                  [:relationships [:vector [:map [:broader :string] [:narrower :string]]]]
-                  [:top-concepts [:vector :string]]
-                  [:related [:vector [:map
-                                      [:concept1 :string]
-                                      [:concept2 :string]
-                                      [:reason :string]]]]
-                  [:causal-relations [:vector [:map
-                                               [:cause :string]
-                                               [:effect :string]
-                                               [:relation_type :string]
-                                               [:confidence :double]
-                                               [:evidence :string]]]]
-                  [:domain :string]
-                  [:base-uri :string]]
-       :skos-output :string})
-
-    ;; =========================================================================
-    ;; MAIN PIPELINE SEQUENCE
-    ;; =========================================================================
-    (orc/sequence "main-pipeline"
-
-      (orc/code "ingest-sources"
-        :fn "ai.obney.orc.ontology.sheets.ontology-exploration/ingest-sources-fn"
-        :reads [:source-paths :source-text]
-        :writes [:source-text])
-
-      (orc/llm "extract-concepts"
-        :model "google/gemini-2.5-flash"
-        :instruction "Extract only explicitly named domain entities and concepts from the text. Do not invent supporting concepts merely because they appear in a definition; short inputs may yield only 1-4 concepts. Preserve stated canonical names and alternative names exactly. Include alternative labels (synonyms, abbreviations) when explicitly stated. Avoid extracting concepts already in existing_concepts. Use domain-appropriate entity types."
-        :reads [:source-text :domain :existing-concepts]
-        :writes [:extraction-reasoning :raw-concepts]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/code "deduplicate-concepts"
-        :fn "ai.obney.orc.ontology.sheets.ontology-exploration/deduplicate-concepts-fn"
-        :reads [:raw-concepts]
-        :writes [:concepts :blocking-stats])
-
-      (orc/code "extract-labels"
-        :fn "ai.obney.orc.ontology.sheets.ontology-exploration/extract-labels-fn"
-        :reads [:concepts]
-        :writes [:concept-labels])
-
-      (orc/llm "discover-hierarchy"
-        :model "google/gemini-2.5-flash"
-        :instruction "Identify broader/narrower (parent-child) relationships between concepts. A concept is narrower if it is a type of or subset of another. Polyhierarchy is allowed. Not every concept needs relationships."
-        :reads [:concept-labels :domain]
-        :writes [:hierarchy-reasoning :relationships :top-concepts]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/llm "find-related-concepts"
-        :model "google/gemini-2.5-flash"
-        :instruction "Find non-hierarchical relationships between concepts. Identify concepts that are associated, similar, or frequently used together but NOT in a parent-child relationship. Focus on meaningful associations."
-        :reads [:concept-labels :domain]
-        :writes [:related-reasoning :related-pairs]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/llm "extract-causal-relations"
-        :model "google/gemini-2.5-flash"
-        :instruction "Extract causal, enabling, and preventative relationships from text. Look for: causes (X leads to Y), enables (X allows Y), prevents (X blocks Y), preparesFor (X is prerequisite for Y). Focus on explicit causal statements, not implied correlations."
-        :reads [:source-text :concept-labels :domain]
-        :writes [:causal-reasoning :causal-relations]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/code "validate-causal-relations"
-        :fn "ai.obney.orc.ontology.sheets.ontology-exploration/validate-causal-relations-fn"
-        :reads [:causal-relations :concept-labels]
-        :writes [:validated-causal-relations :causal-stats])
-
-      (orc/llm "validate-taxonomy"
-        :model "google/gemini-2.5-flash"
-        :instruction "Validate taxonomy structure. Check for: orphans (concepts with no parent that aren't top concepts), cycles (circular references), missing definitions, inconsistent granularity among siblings, and near-duplicate concepts."
-        :reads [:concept-labels :relationships :domain]
-        :writes [:validation-reasoning :issues :quality :suggestions]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/fallback "refine-if-needed"
-        (orc/sequence "skip-refinement"
-          (orc/condition "quality-ok"
-            :check {:key :quality :op :equals :value "good"}))
-
-        (orc/code "apply-auto-fixes"
-          :fn "ai.obney.orc.ontology.sheets.ontology-exploration/apply-auto-fixes-fn"
-          :reads [:issues :concepts :relationships :top-concepts]
-          :writes [:top-concepts]))
-
-      (orc/code "build-taxonomy"
-        :fn "ai.obney.orc.ontology.sheets.ontology-exploration/build-taxonomy-fn"
-        :reads [:concepts :relationships :top-concepts :related-pairs
-                :validated-causal-relations :domain]
-        :writes [:taxonomy])
-
-      (orc/code "serialize-to-skos"
-        :fn "ai.obney.orc.ontology.sheets.ontology-exploration/serialize-to-skos-fn"
-        :reads [:taxonomy :output-format]
-        :writes [:skos-output]))))
-
-(defn build-taxonomy-pipeline!
-  "Build the taxonomy pipeline workflow. Returns sheet-id."
-  ([context] (build-taxonomy-pipeline! context nil))
-  ([context model]
-   (orc/build-workflow! context
-                          (pin-model taxonomy-pipeline model))))
-
-(defn run-taxonomy-pipeline
-  "Run the taxonomy pipeline with given inputs.
-
-   Args:
-     context: The ORC context
-     sheet-id: The built sheet ID
-     opts: Map with keys:
-       :source-text - Text to extract concepts from
-       :domain - Domain context (e.g., 'artificial intelligence')
-       :existing-concepts - Already known concepts to avoid (optional)
-
-   Returns:
-     {:status :success/:failed
-      :concepts - Extracted and deduplicated concepts
-      :relationships - Broader/narrower relationships
-      :top-concepts - Root concepts
-      :related-pairs - Non-hierarchical relationships
-      :validation - Quality assessment and issues
-      :skos-output - SKOS Turtle serialization}"
-  [context sheet-id {:keys [source-text domain existing-concepts]
-                     :or {existing-concepts []}}]
-  (let [result (orc/execute context sheet-id
-                 {:source-text source-text
-                  :domain domain
-                  :existing-concepts existing-concepts
-                  :output-format "turtle"})]
-    (if (= :success (:status result))
-      {:status :success
-       :trace-id (:trace-id result)
-       :concepts (get-in result [:outputs :concepts])
-       :relationships (get-in result [:outputs :relationships])
-       :top-concepts (get-in result [:outputs :top-concepts])
-       :related-pairs (get-in result [:outputs :related-pairs])
-       :validation {:quality (get-in result [:outputs :quality])
-                    :issues (get-in result [:outputs :issues])
-                    :suggestions (get-in result [:outputs :suggestions])}
-       :skos-output (get-in result [:outputs :skos-output])}
-      {:status :failed
-       :trace-id (:trace-id result)
-       :error (:error result)})))
-
-;; --- Interface ---
-
-(defn extract-from-text
-  "Extract ontology from text using the taxonomy ORC sheet.
-
-   Args:
-     ctx: ORC context
-     opts:
-       :source-text - Text to extract concepts from
-       :domain - Domain context (e.g., \"artificial intelligence\")
-       :existing-concepts - Concepts to avoid re-extracting
-
-   Returns:
-     {:status :success/:failed
-      :concepts [...] :relationships [...] :top-concepts [...]
-      :skos-output string}"
-  [ctx opts]
-
-  (let [build! #'build-taxonomy-pipeline!
-        run! #'run-taxonomy-pipeline
-        sheet-id (build! ctx)]
-    (run! ctx sheet-id opts)))
-
-;; --- Sql ontology ---
-
-(def sql-to-ontology-pipeline
-  "Complete SQL database to ontology pipeline.
-
-   Phases:
-   1. Connect to Database (code)
-   2. Analyze Schema (code - tables, columns, FKs)
-   3. Build Context (code)
-   4. Semantic Analysis (LLM - identify domain, entity types)
-   5. Per-Table Entity Extraction (LLM - definitions, key properties)
-   6. Relationship Discovery (LLM - implicit relationships)
-   7. TBox Construction (code)
-   8. ABox Extraction (code - sample instances)
-   9. Serialization (code)"
-
-  (orc/workflow "sql-to-ontology"
-
-    ;; =========================================================================
-    ;; BLACKBOARD SCHEMA
-    ;; =========================================================================
-    (orc/blackboard
-      ;; === Inputs ===
-      {:db-path [:string {:description "Path to SQLite database file"}]
-       :base-uri [:string {:description "Ontology namespace URI"}]
-       :max-tables [:int {:description "Maximum tables to process"}]
-       :max-instances [:int {:description "Maximum instances per table"}]
-
-       ;; === Connection ===
-       :db-connected :boolean
-       :table-names [:vector {:description "List of table names"} :string]
-       :table-count :int
-
-       ;; === Schema Analysis ===
-       :table-analysis [:vector {:description "Analysis of each table"}
-                        [:map
-                         [:table-name :string]
-                         [:row-count :int]
-                         [:columns [:vector [:map
-                                             [:name :string]
-                                             [:type :string]
-                                             [:nullable :boolean]
-                                             [:primary-key :boolean]
-                                             [:semantic-type :keyword]
-                                             [:xsd-type :string]]]]
-                         [:primary-keys [:vector :string]]
-                         [:foreign-keys [:vector [:map
-                                                  [:from-column :string]
-                                                  [:to-table :string]
-                                                  [:to-column :string]]]]]]
-       :schema-summary [:map {:description "Summary statistics"}
-                        [:table-count :int]
-                        [:total-columns :int]
-                        [:total-rows :int]
-                        [:total-foreign-keys :int]]
-
-       ;; === Context Strings ===
-       :table-summary :string
-       :fk-summary :string
-       :detected-patterns :string
-
-       ;; === LLM Outputs ===
-       :schema-reasoning [:string {:description "Reasoning about database domain"}]
-       :domain [:string {:description "Identified domain"}]
-       :domain-description [:string {:description "Domain description"}]
-       :database-purpose [:string {:description "Purpose of this database"}]
-
-       ;; === Per-Table Processing ===
-       :current-table [:map {:description "Table being processed"}
-                       [:table-name :string]
-                       [:row-count :int]
-                       [:columns [:vector [:map
-                                           [:name :string]
-                                           [:type :string]
-                                           [:nullable :boolean]
-                                           [:primary-key :boolean]
-                                           [:semantic-type :keyword]
-                                           [:xsd-type :string]]]]
-                       [:primary-keys [:vector :string]]
-                       [:foreign-keys [:vector [:map
-                                                [:from-column :string]
-                                                [:to-table :string]
-                                                [:to-column :string]]]]]
-       :table-name :string
-       :row-count :int
-       :column-names [:vector {:description "Column names"} :string]
-       :label-columns [:vector {:description "Label columns"} :string]
-       :id-columns [:vector {:description "ID columns"} :string]
-       :description-columns [:vector {:description "Description columns"} :string]
-       :table-reasoning [:string {:description "Reasoning about table entity"}]
-       :class-name [:string {:description "OWL class name for table"}]
-       :definition [:string {:description "Entity definition"}]
-       :entity-type [:string {:description "Entity type category"}]
-       :key-properties [:vector {:description "Key semantic properties"} :string]
-       :entity-results [:vector [:map
-                                  [:class-name :string]
-                                  [:definition :string]
-                                  [:entity-type :string]
-                                  [:key-properties [:vector :string]]]]
-       :table-entities-json [:string {:description "JSON output from batch table entity extraction"}]
-       :table-entities [:map-of :string [:map
-                                          [:class-name :string]
-                                          [:definition :string]
-                                          [:entity-type :string]
-                                          [:key-properties [:vector :string]]]]
-
-       ;; === Relationship Discovery ===
-       :relationship-reasoning [:string {:description "Reasoning about relationships"}]
-       :discovered-relationships [:vector {:description "Discovered relationships"}
-                                  [:map
-                                   [:subject :string]
-                                   [:predicate :string]
-                                   [:object :string]
-                                   [:confidence :double]
-                                   [:evidence :string]]]
-
-       ;; === TBox/ABox ===
-       :tbox [:map {:description "Ontology schema"}
-              [:classes [:vector [:map [:uri :string] [:label :string] [:comment :string]]]]
-              [:object-properties [:vector [:map [:uri :string] [:label :string] [:domain :string] [:range :string]]]]
-              [:datatype-properties [:vector [:map [:uri :string] [:label :string] [:domain :string] [:range :string]]]]]
-       :abox [:vector {:description "Ontology instances"}
-              [:map
-               [:uri :string]
-               [:type :string]
-               [:label :string]
-               [:properties [:map-of :string
-                             [:or :nil :string :int :double :boolean :keyword :uuid :inst]]]]]
-
-       ;; === Output ===
-       :owl-output :string
-       :statistics [:map {:description "Conversion statistics"}
-                    [:table-count :int]
-                    [:column-count :int]
-                    [:class-count :int]
-                    [:individual-count :int]]})
-
-    ;; =========================================================================
-    ;; MAIN PIPELINE SEQUENCE
-    ;; =========================================================================
-    (orc/sequence "sql-main-pipeline"
-
-      (orc/code "connect-to-database"
-        :fn "ai.obney.orc.ontology.sheets.sql-ontology/connect-to-database-fn"
-        :reads [:db-path]
-        :writes [:db-connected :table-names :table-count])
-
-      (orc/code "analyze-schema"
-        :fn "ai.obney.orc.ontology.sheets.sql-ontology/analyze-schema-fn"
-        :reads [:db-path :table-names :max-tables]
-        :writes [:table-analysis :schema-summary])
-
-      (orc/code "build-schema-context"
-        :fn "ai.obney.orc.ontology.sheets.sql-ontology/build-schema-context-fn"
-        :reads [:table-analysis :schema-summary]
-        :writes [:table-summary :fk-summary :detected-patterns])
-
-      (orc/llm "analyze-database-domain"
-        :model "google/gemini-2.5-flash"
-        :instruction "Analyze this database schema to understand its domain and purpose. Identify the main domain (e.g., 'Higher Education', 'Healthcare', 'Finance'), describe what this database is used for, and note any domain-specific patterns or conventions."
-        :reads [:table-summary :fk-summary]
-        :writes [:schema-reasoning :domain :domain-description :database-purpose]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/llm "generate-table-entities"
-        :model "google/gemini-2.5-flash"
-        :instruction "For each table in the schema, generate an OWL class definition. For each table provide: a meaningful class name (PascalCase), a 1-2 sentence definition, and an entity type (Person, Organization, Event, Artifact, Concept, Location, etc.). Return as a JSON object with table names as keys."
-        :reads [:table-summary :domain :domain-description]
-        :writes [:table-reasoning :table-entities-json]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/code "parse-table-entities"
-        :fn "ai.obney.orc.ontology.sheets.sql-ontology/parse-table-entities-fn"
-        :reads [:table-analysis :table-entities-json]
-        :writes [:table-entities])
-
-      (orc/llm "discover-relationships"
-        :model "google/gemini-2.5-flash"
-        :instruction "Discover implicit relationships between tables beyond explicit foreign keys. Look for: naming conventions suggesting relationships, semantic associations between entities, common patterns in the domain. Don't duplicate relationships already captured by foreign keys."
-        :reads [:table-summary :fk-summary :domain :domain-description]
-        :writes [:relationship-reasoning :discovered-relationships]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/code "build-tbox"
-        :fn "ai.obney.orc.ontology.sheets.sql-ontology/build-sql-tbox-fn"
-        :reads [:table-analysis :table-entities :discovered-relationships :base-uri]
-        :writes [:tbox])
-
-      (orc/code "extract-abox"
-        :fn "ai.obney.orc.ontology.sheets.sql-ontology/extract-sample-instances-fn"
-        :reads [:db-path :table-analysis :table-entities :base-uri :max-instances]
-        :writes [:abox])
-
-      (orc/code "serialize-to-owl"
-        :fn "ai.obney.orc.ontology.sheets.sql-ontology/serialize-sql-to-owl-fn"
-        :reads [:tbox :abox :base-uri :db-path]
-        :writes [:owl-output])
-
-      (orc/code "compute-statistics"
-        :fn "ai.obney.orc.ontology.sheets.sql-ontology/compute-sql-statistics-fn"
-        :reads [:table-analysis :tbox :abox :schema-summary]
-        :writes [:statistics]))))
-
-(defn build-sql-ontology-pipeline!
-  "Build the SQL-to-ontology pipeline workflow. Returns sheet-id."
-  ([context] (build-sql-ontology-pipeline! context nil))
-  ([context model]
-   (orc/build-workflow! context
-                          (pin-model sql-to-ontology-pipeline model))))
-
-(defn run-sql-to-ontology
-  "Run the SQL-to-ontology pipeline with given inputs.
-
-   Args:
-     context: The ORC context
-     sheet-id: The built sheet ID
-     opts: Map with keys:
-       :db-path - Path to SQLite database file
-       :base-uri - Ontology namespace URI (default: http://example.org/db#)
-       :max-tables - Max tables to process (default: 50)
-       :max-instances - Max instances per table (default: 10)
-       :timeout-ms - Execution timeout in ms (default: 600000 = 10 minutes)
-
-   Returns:
-     {:status :success/:failed
-      :domain - Detected domain
-      :domain-description - Domain description
-      :tbox - Ontology schema (classes, properties)
-      :abox - Sample instances
-      :owl-output - OWL Turtle serialization
-      :statistics - Conversion statistics}"
-  [context sheet-id {:keys [db-path base-uri max-tables max-instances timeout-ms]
-                     :or {base-uri "http://example.org/db#"
-                          max-tables 50
-                          max-instances 10
-                          timeout-ms 600000}}]
-  (let [base-config (litellm-router/get-config :openrouter)
-        model-name "google/gemini-2.5-flash"
-        model-provider-key (keyword "openrouter" model-name)]
-    (when (and base-config (not (litellm-router/get-config model-provider-key)))
-      (litellm-router/register! model-provider-key
-        {:provider :openrouter
-         :model model-name
-         :config (if (:config base-config)
-                   (:config base-config)
-                   (dissoc base-config :provider :model))})))
-  (let [result (orc/execute context sheet-id
-                 {:db-path db-path
-                  :base-uri base-uri
-                  :max-tables max-tables
-                  :max-instances max-instances}
-                 {:timeout-ms timeout-ms})]
-    (if (= :success (:status result))
-      {:status :success
-       :trace-id (:trace-id result)
-       :domain (get-in result [:outputs :domain])
-       :domain-description (get-in result [:outputs :domain-description])
-       :database-purpose (get-in result [:outputs :database-purpose])
-       :table-entities (get-in result [:outputs :table-entities])
-       :tbox (get-in result [:outputs :tbox])
-       :abox (get-in result [:outputs :abox])
-       :owl-output (get-in result [:outputs :owl-output])
-       :statistics (get-in result [:outputs :statistics])}
-      {:status :failed
-       :trace-id (:trace-id result)
-       :error (:error result)})))
-
-;; --- Interface ---
-
-(defn extract-from-sql
-  "Extract ontology from SQLite database using the SQL ORC sheet.
-
-   Args:
-     ctx: ORC context
-     opts:
-       :db-path - Path to SQLite database file
-       :base-uri - Ontology namespace (default: http://example.org/db#)
-       :max-tables - Max tables to process (default: 50)
-       :max-instances - Max instances per table for A-box (default: 10)
-
-   Returns:
-     {:status :success/:failed
-      :domain - Detected domain
-      :domain-description - Domain description
-      :tbox {:classes [...] :object-properties [...] :datatype-properties [...]}
-      :abox [...]
-      :owl-output string
-      :statistics {...}}"
-  [ctx opts]
-
-  (let [build! #'build-sql-ontology-pipeline!
-        run! #'run-sql-to-ontology
-        sheet-id (build! ctx)]
-    (run! ctx sheet-id opts)))
-
-;; --- Unified ontology ---
-
-(defn unified-ontology-detect-source-type
-  "Auto-detect source type from path or content.
-
-   Returns one of: :csv, :text, :sql, :json, :rdf, :unknown
-
-   Detection priority:
-   1. Explicit :type in source spec
-   2. File extension (.csv, .db, .sqlite, .json, .ttl, .rdf, .txt)
-   3. Content inspection (commas + newlines → CSV, starts with { → JSON, etc.)"
-  [{:keys [path content type]}]
-  (cond
-    type
-    (keyword type)
-
-    (and path (string? path))
-    (let [lower-path (str/lower-case path)]
-      (cond
-        (str/ends-with? lower-path ".csv") :csv
-        (str/ends-with? lower-path ".db") :sql
-        (str/ends-with? lower-path ".sqlite") :sql
-        (str/ends-with? lower-path ".sqlite3") :sql
-        (str/ends-with? lower-path ".json") :json
-        (str/ends-with? lower-path ".jsonl") :json
-        (str/ends-with? lower-path ".ttl") :rdf
-        (str/ends-with? lower-path ".rdf") :rdf
-        (str/ends-with? lower-path ".owl") :rdf
-        (str/ends-with? lower-path ".nt") :rdf
-        (str/ends-with? lower-path ".txt") :text
-        (str/ends-with? lower-path ".md") :text
-        :else :unknown))
-
-    (and content (string? content))
-    (let [trimmed (str/trim content)]
-      (cond
-        (or (str/starts-with? trimmed "{")
-            (str/starts-with? trimmed "["))
-        :json
-
-        (or (str/starts-with? trimmed "@prefix")
-            (str/starts-with? trimmed "PREFIX")
-            (and (str/starts-with? trimmed "<")
-                 (str/includes? trimmed ">")))
-        :rdf
-
-        (and (str/includes? content ",")
-             (str/includes? content "\n")
-             (let [lines (str/split-lines content)]
-               (and (> (count lines) 1)
-                    (let [comma-counts (map #(count (re-seq #"," %)) (take 5 lines))]
-                      (apply = comma-counts)))))
-        :csv
-
-        :else :text))
-
-    :else :unknown))
-
-(defn file-exists?
-  "Check if a file exists at the given path."
-  [path]
-  (and path (.exists (io/file path))))
-
-(def ^:private sheet-ids
-  "Cache for built sheet IDs."
-  (atom {}))
-
-(defn- unified-ontology-ensure-csv-sheet! [ctx]
-  (or (get @sheet-ids :csv)
-      (let [id (build-csv-ontology-pipeline! ctx)]
-        (swap! sheet-ids assoc :csv id)
-        id)))
-
-(defn extract-csv
-  "Extract ontology from CSV source."
-  [ctx {:keys [path content entity-column entity-type base-uri]}]
-  (let [sheet-id (unified-ontology-ensure-csv-sheet! ctx)
-        csv-data (cond
-                   content content
-                   (and path (file-exists? path)) (slurp path)
-                   :else (throw (ex-info "CSV source not found" {:path path})))]
-    (run-csv-to-ontology ctx sheet-id
-      {:csv-data csv-data
-       :entity-column (or entity-column "name")
-       :entity-type (or entity-type "Entity")
-       :base-uri (or base-uri "http://unified.ai/")})))
-
-(defn- unified-ontology-ensure-text-sheet! [ctx]
-  (or (get @sheet-ids :text)
-      (let [id (build-taxonomy-pipeline! ctx)]
-        (swap! sheet-ids assoc :text id)
-        id)))
-
-(defn extract-text
-  "Extract ontology from text source."
-  [ctx {:keys [path content domain existing-concepts]}]
-  (let [sheet-id (unified-ontology-ensure-text-sheet! ctx)
-        text-content (cond
-                       content content
-                       (and path (file-exists? path)) (slurp path)
-                       :else (throw (ex-info "Text source not found" {:path path})))]
-    (run-taxonomy-pipeline ctx sheet-id
-      {:source-text text-content
-       :domain (or domain "general")
-       :existing-concepts (or existing-concepts [])})))
-
-(defn- unified-ontology-ensure-sql-sheet! [ctx]
-  (or (get @sheet-ids :sql)
-      (let [id (build-sql-ontology-pipeline! ctx)]
-        (swap! sheet-ids assoc :sql id)
-        id)))
-
-(defn extract-sql
-  "Extract ontology from SQL/SQLite database."
-  [ctx {:keys [path base-uri max-tables max-instances]}]
-  (let [sheet-id (unified-ontology-ensure-sql-sheet! ctx)]
-    (if (and path (file-exists? path))
-      (run-sql-to-ontology ctx sheet-id
-        {:db-path path
-         :base-uri (or base-uri "http://db.ai/")
-         :max-tables (or max-tables 50)
-         :max-instances (or max-instances 10)})
-      (throw (ex-info "SQL database not found" {:path path})))))
-
-;; --- Json ontology ---
-
-(defn run-json-to-ontology
-  "Run the JSON-to-ontology extraction pipeline.
-
-   Args:
-     ctx - ORC context with :event-store
-     sheet-id - UUID of the built pipeline
-     opts:
-       :json-data - Pre-parsed JSON data
-       :json-path - Path to JSON file
-       :content - JSON string
-       :base-uri - Ontology namespace URI (required)
-       :domain - Optional domain hint
-
-   Returns:
-     {:status :success/:failure
-      :concepts [...]
-      :relationships [...]
-      :tbox {...}
-      :abox [...]
-      :owl-output \"...\"}"
-  [ctx sheet-id {:keys [json-data json-path content base-uri domain]}]
-  (let [inputs (cond-> {:base-uri base-uri}
-                 json-data (assoc :json-data json-data)
-                 json-path (assoc :json-path json-path)
-                 content (assoc :content content)
-                 domain (assoc :domain domain))
-        result (orc/execute ctx sheet-id inputs)]
-    (if (= :success (:status result))
-      (merge {:status :success :trace-id (:trace-id result)}
-             (select-keys (:outputs result)
-                          [:domain :concepts :relationships :tbox :abox :owl-output]))
-      {:status :failure
-       :trace-id (:trace-id result)
-       :error (:error result)})))
-
-(def ^:private json-value-schema
-  [:schema
-   {:registry
-    {:ai.obney.orc.ontology.sheets.json-ontology/json-value
-     [:or :nil :string :int :double :boolean
-      [:vector [:ref :ai.obney.orc.ontology.sheets.json-ontology/json-value]]
-      [:map-of [:or :keyword :string] [:ref :ai.obney.orc.ontology.sheets.json-ontology/json-value]]]}}
-   [:ref :ai.obney.orc.ontology.sheets.json-ontology/json-value]])
-
-(def ^:private concept-schema
-  [:map
-   [:uri :string]
-   [:label :string]
-   [:definition :string]
-   [:entity-type :string]
-   [:confidence :double]
-   [:label-field {:optional true} :string]
-   [:source-fields {:optional true} [:vector :string]]])
-
-(def ^:private structure-field-schema
-  [:map
-   [:name :string]
-   [:type :keyword]
-   [:nullable? {:optional true} :boolean]
-   [:sample-values [:vector json-value-schema]]
-   [:distinct-count {:optional true} :int]])
-
-(def ^:private tbox-class-schema
-  [:map [:uri :string] [:label :string] [:definition :string] [:type :string]])
-
-(def ^:private tbox-property-schema
-  [:map [:uri :string] [:label :string] [:domain :string] [:range :string] [:type :string]])
-
-(def json-to-ontology-pipeline
-  "Behavior tree pipeline for JSON-to-Ontology extraction."
-  (orc/workflow "json-to-ontology"
-    (orc/blackboard
-      {
-       ;; --- Inputs ---
-       :json-data json-value-schema
-       :json-path [:string {:optional true}]
-       :content [:string {:optional true}]
-       :base-uri [:string {:description "Ontology namespace URI"}]
-       :domain [:string {:optional true :description "Optional domain hint"}]
-       :existing-concepts [:vector {:optional true} concept-schema]
-
-       :structure [:map {:description "JSON structure analysis"}
-                   [:root-type :keyword]
-                   [:element-type {:optional true} [:maybe :keyword]]
-                   [:total-count :int]
-                   [:fields [:vector structure-field-schema]]
-                   [:has-nested-objects? {:optional true} :boolean]
-                   [:has-arrays? {:optional true} :boolean]
-                   [:sample-values {:optional true} [:vector json-value-schema]]]
-       :structure-summary [:string {:description "Human-readable structure summary for LLM"}]
-
-       :domain-reasoning [:string {:description "Step-by-step reasoning for domain analysis"}]
-       :domain-description [:string {:description "Description of the domain"}]
-       :naming-patterns [:string {:description "Detected naming conventions"}]
-
-       :entity-reasoning [:string {:description "Step-by-step reasoning for entity discovery"}]
-       :entity-types [:vector {:description "Discovered entity types"}
-                      [:map
-                       [:name :string]
-                       [:type :string]
-                       [:source-fields [:vector :string]]
-                       [:label-field {:optional true} :string]
-                       [:definition :string]
-                       [:confidence :double]]]
-
-       :concepts [:vector {:description "Extracted concepts"}
-                  [:map
-                   [:uri :string]
-                   [:label :string]
-                   [:definition :string]
-                   [:entity-type :string]
-                   [:confidence :double]]]
-       :dedup-stats [:map [:before :int] [:after :int] [:removed :int]]
-
-       :definition-reasoning [:string {:description "Reasoning for definitions"}]
-       :enriched-definitions [:vector {:description "Formal definitions for discovered entity types"}
-                              [:map
-                               [:entity-type :string]
-                               [:definition :string]
-                               [:scope-note :string]]]
-
-       :relationship-reasoning [:string {:description "Reasoning for relationships"}]
-       :relationships [:vector {:description "Discovered relationships"}
-                       [:map
-                        [:subject :string]
-                        [:predicate :string]
-                        [:object :string]
-                        [:evidence :string]
-                        [:confidence :double]]]
-
-       :validation-reasoning [:string {:description "Reasoning for validation"}]
-       :quality [:string {:description "Quality assessment: good/needs-work"}]
-       :issues [:vector :string]
-       :suggestions [:vector :string]
-
-       :tbox [:map {:description "Ontology schema"}
-              [:classes [:vector tbox-class-schema]]
-              [:object-properties [:vector tbox-property-schema]]
-              [:datatype-properties [:vector tbox-property-schema]]]
-       :abox [:vector {:description "Instances"}
-              [:map
-               [:uri :string]
-               [:type :string]
-               [:label :string]
-               [:properties [:map-of :string json-value-schema]]]]
-       :owl-output [:string {:description "OWL Turtle serialization"}]})
-
-    (orc/sequence "json-main-pipeline"
-      (orc/code "parse-json"
-        :fn "ai.obney.orc.ontology.sheets.json-ontology/parse-json-fn"
-        :reads [:json-data :json-path :content]
-        :writes [:json-data :structure :structure-summary])
-
-      (orc/llm "analyze-json-domain"
-        :model "google/gemini-3-flash-preview"
-        :instruction "Analyze this JSON structure to understand its domain and purpose.
-
-Based on the field names, values, and structure:
-1. Identify the main domain (e.g., 'Human Resources', 'E-commerce', 'Healthcare')
-2. Describe what this JSON data represents
-3. Note any naming conventions or patterns (including cryptic/abbreviated field names)
-
-Even if field names are cryptic (like 'n' for name, 'a' for age), infer their meaning from sample values."
-        :reads [:structure-summary]
-        :writes [:domain-reasoning :domain :domain-description :naming-patterns]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/llm "discover-entity-types"
-        :model "google/gemini-3-flash-preview"
-        :instruction "Identify entity types represented in this JSON.
-
-For each entity type, provide:
-1. A meaningful name (PascalCase) - even if the JSON fields are cryptic
-2. The type category (Person, Organization, Event, Product, Location, Concept, etc.)
-3. Which JSON fields belong to this entity
-4. Which field should be used as the human-readable label (label-field)
-5. A brief definition based on the data
-
-Return as JSON array:
-[{\"name\": \"Person\", \"type\": \"Person\", \"source-fields\": [\"n\", \"a\"], \"label-field\": \"n\", \"definition\": \"An individual with name and age\", \"confidence\": 0.9}]
-
-The label-field should be the field that best identifies each instance (usually name, title, or id).
-For cryptic fields, explain your reasoning (e.g., 'n' appears to be name based on string values like 'John Smith')."
-        :reads [:structure-summary :domain :domain-description :naming-patterns]
-        :writes [:entity-reasoning :entity-types]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/code "extract-concepts"
-        :fn "ai.obney.orc.ontology.sheets.json-ontology/extract-concepts-from-analysis-fn"
-        :reads [:entity-types :base-uri :json-data]
-        :writes [:concepts])
-
-      (orc/code "deduplicate-concepts"
-        :fn "ai.obney.orc.ontology.sheets.json-ontology/deduplicate-concepts-fn"
-        :reads [:concepts]
-        :writes [:concepts :dedup-stats])
-
-      (orc/llm "enrich-definitions"
-        :model "google/gemini-3-flash-preview"
-        :instruction "For each entity type, generate a formal 2-3 sentence definition.
-
-Include:
-1. What the entity represents
-2. Key properties/characteristics
-3. How it relates to other entities in the domain
-
-Return as a JSON array with this exact shape:
-[{\"entity-type\": \"Person\", \"definition\": \"...\", \"scope-note\": \"...\"}]"
-        :reads [:concepts :domain :domain-description]
-        :writes [:definition-reasoning :enriched-definitions]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/llm "discover-relationships"
-        :model "google/gemini-3-flash-preview"
-        :instruction "Discover relationships between entities in this JSON.
-
-Look for:
-1. Nesting patterns (parent contains child)
-2. ID references (field_id pointing to another entity)
-3. Semantic relationships based on domain knowledge
-4. Implicit relationships from field names
-
-Return as JSON array:
-[{\"subject\": \"Employee\", \"predicate\": \"worksFor\", \"object\": \"Company\", \"evidence\": \"...\", \"confidence\": 0.8}]"
-        :reads [:structure-summary :concepts :domain]
-        :writes [:relationship-reasoning :relationships]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/llm "validate-quality"
-        :model "google/gemini-3-flash-preview"
-        :instruction "Validate the extracted ontology for quality issues.
-
-Check for:
-1. Ambiguous entity names
-2. Overlapping concepts that should be merged
-3. Missing definitions
-4. Inconsistent naming conventions
-
-Return as JSON:
-{\"quality\": \"good\"/\"needs-work\", \"issues\": [...], \"suggestions\": [...]}"
-        :reads [:concepts :relationships :domain]
-        :writes [:validation-reasoning :quality :issues :suggestions]
-        :retry {:max-attempts 2 :backoff-ms [200 1000]})
-
-      (orc/code "build-tbox"
-        :fn "ai.obney.orc.ontology.sheets.json-ontology/build-tbox-fn"
-        :reads [:concepts :relationships :base-uri]
-        :writes [:tbox])
-
-      (orc/code "build-abox"
-        :fn "ai.obney.orc.ontology.sheets.json-ontology/build-abox-fn"
-        :reads [:json-data :concepts :base-uri]
-        :writes [:abox])
-
-      (orc/code "serialize-to-owl"
-        :fn "ai.obney.orc.ontology.sheets.json-ontology/serialize-to-owl-fn"
-        :reads [:tbox :abox :base-uri]
-        :writes [:owl-output]))))
-
-(defn build-json-ontology-pipeline!
-  "Build the JSON ontology extraction pipeline in the given context.
-   Returns the sheet-id."
-  ([ctx] (build-json-ontology-pipeline! ctx nil))
-  ([ctx model]
-   (orc/build-workflow! ctx
-                          (pin-model json-to-ontology-pipeline model))))
-
-;; --- Unified ontology ---
-
-(defn- unified-ontology-ensure-json-sheet! [ctx]
-  (or (get @sheet-ids :json)
-      (let [id (build-json-ontology-pipeline! ctx)]
-        (swap! sheet-ids assoc :json id)
-        id)))
-
-(defn extract-json
-  "Extract ontology from JSON source.
-
-   Args:
-     ctx - ORC context
-     opts:
-       :path     - Path to JSON file
-       :content  - Inline JSON string
-       :base-uri - Ontology namespace URI (default: http://json.ai/)
-       :domain   - Optional domain hint for LLM
-
-   Returns extraction result with :concepts, :relationships, :tbox, :abox, etc."
-  [ctx {:keys [path content base-uri domain]}]
-  (let [sheet-id (unified-ontology-ensure-json-sheet! ctx)
-        json-data (cond
-                    content
-                    (json/read-str content :key-fn keyword)
-
-                    (and path (file-exists? path))
-                    (json/read-str (slurp path) :key-fn keyword)
-
-                    :else
-                    (throw (ex-info "JSON source not found" {:path path})))]
-    (run-json-to-ontology ctx sheet-id
-      {:json-data json-data
-       :base-uri (or base-uri "http://json.ai/")
-       :domain domain})))
-
-(defn extract-rdf
-  "Import existing RDF/OWL ontology."
-  [_ctx {:keys [path content]}]
-  {:status :not-implemented
-   :message "RDF import not yet implemented"
-   :path path
-   :content-provided? (boolean content)})
-
-(defn extract
-  "Unified ontology extraction - auto-detects source type and routes appropriately.
-
-   Args:
-     ctx - ORC context with :event-store
-     source - Map with:
-       :path    - Path to source file (optional if :content provided)
-       :content - Inline content (optional if :path provided)
-       :type    - Source type override (optional, will auto-detect)
-
-       Type-specific options:
-       CSV:
-         :entity-column - Column for entity labels
-         :entity-type   - OWL class name
-         :base-uri      - Ontology namespace
-
-       Text:
-         :domain           - Domain context
-         :existing-concepts - Concepts to avoid re-extracting
-
-       SQL:
-         :max-tables    - Max tables to process
-         :max-instances - Max instances per table
-
-   Returns:
-     {:status :success/:failed/:not-implemented
-      :source-type :csv/:text/:sql/:json/:rdf
-      :concepts [...]
-      :relationships [...]
-      ...type-specific outputs...}"
-  [ctx source]
-  (let [source-type (unified-ontology-detect-source-type source)]
-    (try
-      (let [result (case source-type
-                     :csv (extract-csv ctx source)
-                     :text (extract-text ctx source)
-                     :sql (extract-sql ctx source)
-                     :json (extract-json ctx source)
-                     :rdf (extract-rdf ctx source)
-                     :unknown {:status :failed
-                               :error "Could not detect source type"
-                               :source source})]
-        (assoc result :source-type source-type))
-      (catch Exception e
-        {:status :failed
-         :source-type source-type
-         :error (.getMessage e)
-         :exception-type (type e)}))))
-
-;; --- Interface ---
-
-(defn extract-unified
-  "Unified ontology extraction - auto-detects source type.
-
-   This is the simplest API - provide a source and let the system
-   determine the appropriate extraction method.
-
-   Args:
-     ctx: ORC context
-     source: Map with:
-       :path - File path (optional if :content provided)
-       :content - Inline content (optional if :path provided)
-       :type - Source type override (optional, will auto-detect)
-       Plus type-specific options
-
-   Auto-detection:
-     - .csv → CSV extraction
-     - .db/.sqlite → SQL extraction
-     - .txt/.md → Text extraction
-     - .json → JSON extraction (planned)
-     - RDF content with :type \"rdf\" → deterministic N-Triples import
-
-   Returns:
-     {:status :success/:failed/:not-implemented
-      :source-type :csv/:text/:sql/:json/:rdf
-      ...type-specific outputs...}"
-  [ctx source]
-
-  (#'extract ctx source))
-
-;; --- Unified ontology ---
-
-(defn extract-multiple
-  "Extract ontologies from multiple sources.
-   Returns a map of source paths/indexes to extraction results."
-  [ctx sources]
-  (into {}
-        (map-indexed
-         (fn [idx source]
-           [(or (:path source) (str "source-" idx))
-            (extract ctx source)])
-         sources)))
-
-;; --- Interface ---
-
-(defn extract-unified-multiple
-  "Extract ontologies from multiple sources with unified API.
-
-   Returns map of source identifiers to extraction results."
-  [ctx sources]
-
-  (#'extract-multiple ctx sources))
 
 ;; --- Field analyzer ---
 
@@ -4337,6 +1579,12 @@ Answer with `true` when the explanation is anchored in real material, and
 `false` when it is not. When you cannot tell, answer `false` — an evaluation
 whose grounding cannot be established must not become a durable claim.")
 
+(def ^:private verdict-schema
+  "The verifier's declared reply: one closed field whose value is the word
+   `true` or `false`. ORC's strict reply mode holds the provider to it, so a
+   verdict is never prose. `grounding-established?` still reads the word."
+  [:enum "true" "false"])
+
 (defn- verifier-workflow
   [model]
   (let [orc #'orc/workflow
@@ -4344,15 +1592,14 @@ whose grounding cannot be established must not become a durable claim.")
         llm #'orc/llm]
     (orc "ontology-evidence-explanation-verifier"
          (blackboard {:explanation :string
-                      :grounded-verdict :string})
+                      :grounded-verdict verdict-schema})
          (llm "verify-explanation"
               :model model
               :instruction verifier-instruction
               :reads [:explanation]
               :writes [:grounded-verdict]
               :options {:max-retries 3
-                        :retry-delay-ms [500 1500 3000]
-                        :use-function-calling? true}))))
+                        :retry-delay-ms [500 1500 3000]}))))
 
 (def ^:private surrounding-quoting
   "Whitespace and the quoting a model wraps a one-word answer in. Deliberately
@@ -4470,7 +1717,7 @@ whose grounding cannot be established must not become a durable claim.")
                                 `:status`) recorded with it — still a fact
                                 about what happened, never a judge's verdict.
      :campaign-verdict          RR-20: RR-19's durable campaign verdict
-                                (`:ontology/tree-class-occurrence-recorded`
+                                (`:harvest/tree-class-occurrence-recorded`
                                 `:success`) reinforcing a shape claim a
                                 bookend already created — a distinct,
                                 LATER mechanical fact from
@@ -4508,17 +1755,17 @@ whose grounding cannot be established must not become a durable claim.")
        vec))
 
 (def guard-events
-  #{:ontology/promotion-evidence-excluded
-    :ontology/claim-deltas-refused})
+  (names/name-types :living-description/promotion-evidence-excluded
+               :living-description/claim-deltas-refused))
 
 (defmulti claim-guard*
   "Apply one guard event to the claim-guard read-model state.
    State: {granularity {target-id {:excluded-evidence [...] :refusals [...]}}}"
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod claim-guard* :default [state _event] state)
 
-(defmethod claim-guard* :ontology/promotion-evidence-excluded
+(defmethod claim-guard* :living-description/promotion-evidence-excluded
   [state event]
   (update-in state [(:granularity event) (:target-identifier event) :excluded-evidence]
              (fnil conj [])
@@ -4530,7 +1777,7 @@ whose grounding cannot be established must not become a durable claim.")
               :settled-by (:settled-by event)
               :excluded-at (:excluded-at event)}))
 
-(defmethod claim-guard* :ontology/claim-deltas-refused
+(defmethod claim-guard* :living-description/claim-deltas-refused
   [state event]
   (update-in state [(:granularity event) (:target-identifier event) :refusals]
              (fnil conj [])
@@ -4558,23 +1805,6 @@ whose grounding cannot be established must not become a durable claim.")
   (some? (:tenant-id ctx)))
 
 ;; --- Retrieval ---
-
-(def default-retrieval-config
-  "Default configuration for retrieval operations."
-  {:min-success-rate 0.7
-   :min-confidence   0.5
-   :min-frequency    0.2
-   :max-results      10
-   :bfs-max-depth    2
-   :bfs-decay        0.6
-   :rrf-k            60})
-
-(defn expand-from-problem-type
-  "Expand concept neighborhood starting from a problem type URI.
-
-   Returns related problems, success patterns, and failure types."
-  [problem-uri & {:keys [max-depth] :or {max-depth 2}}]
-  (retrieval-expand-concept-neighborhood [problem-uri] :max-depth max-depth))
 
 (defn format-rich-pattern
   "Format a pattern with its conditions and actions for LLM injection.
@@ -4656,141 +1886,6 @@ whose grounding cannot be established must not become a durable claim.")
              (str ", " episode-count " episodes"))
            ")"))))
 
-(defn retrieve-with-rrf
-  "Retrieve and merge results from multiple sources using RRF.
-
-   Useful when combining results from:
-   - Graph-based expansion
-   - Pattern matching
-   - Problem type matching
-
-   Args:
-     batches: Vector of result batches, each [{:uri :score} ...]
-     opts: {:k N} - RRF constant (default 60)
-
-   Returns:
-     Merged and re-ranked results"
-  [batches & {:keys [k] :or {k 60}}]
-  (graph-merge-batches batches :method "rrf"))
-
-(defn resolve-colbert-search-fn
-  "Dynamically resolve the ColBERT search-for-rrf function if available.
-
-   Returns the function or nil if ColBERT component is not loaded."
-  []
-  (integrations/capability :colbert :search-for-rrf))
-
-(defn colbert-search-concepts
-  "Search concepts using ColBERT late-interaction retrieval.
-
-   This function provides ColBERT search results formatted for RRF fusion
-   with graph and embedding signals. Requires the ColBERT component to be
-   available and an index to be created.
-
-   Args:
-     ctx - Context map containing :event-store
-     query-text - Natural language search query
-     opts:
-       :colbert-index-id - ColBERT index UUID (required)
-       :limit - Maximum results (default 20)
-       :weight - Score weight for RRF (default 1.0)
-
-   Returns:
-     Vector of {:uri :score} or nil if ColBERT not available"
-  [ctx query-text & {:keys [colbert-index-id limit weight]
-                      :or {limit 20 weight 1.0}}]
-  (when-let [search-fn (resolve-colbert-search-fn)]
-    (when colbert-index-id
-      (try
-        (search-fn ctx {:query query-text
-                        :index-id colbert-index-id
-                        :k limit
-                        :normalize? true
-                        :weight weight})
-        (catch Exception e
-          (println "ColBERT search failed:" (.getMessage e))
-          nil)))))
-
-(defn- resolve-colbert-search-batch-fn
-  "Dynamically resolve the ColBERT search-for-rrf-batch function if available."
-  []
-  (integrations/capability :colbert :search-for-rrf-batch))
-
-(defn colbert-search-concepts-batch
-  "Batched `colbert-search-concepts`: ONE index load + ONE bridge round-trip for ALL
-   queries. Returns a vector aligned to `query-texts`, each a vector of {:uri :score}
-   for RRF fusion — or nil when ColBERT is unavailable.
-
-   Args:
-     ctx - Context map containing :event-store
-     query-texts - Vector of natural-language search queries
-     opts:
-       :colbert-index-id - ColBERT index UUID (required)
-       :limit - Maximum results per query (default 20)
-       :weight - Score weight for RRF (default 1.0)"
-  [ctx query-texts & {:keys [colbert-index-id limit weight]
-                      :or {limit 20 weight 1.0}}]
-  (when-let [search-fn (resolve-colbert-search-batch-fn)]
-    (when (and colbert-index-id (seq query-texts))
-      (try
-        (search-fn ctx {:queries (vec query-texts)
-                        :index-id colbert-index-id
-                        :k limit
-                        :normalize? true
-                        :weight weight})
-        (catch Exception e
-          (println "ColBERT batch search failed:" (.getMessage e))
-          nil)))))
-
-(defn fuse-and-enrich
-  "Fuse graph/embedding/colbert result-lists via RRF and enrich the top `limit` with
-   concept metadata + per-signal ranks. The shared fusion core of hybrid-search (one
-   query) and hybrid-search-batch (per query). Input result maps carry their native
-   score keys: graph/colbert use :score, embedding uses :similarity."
-  [{:keys [graph-results embedding-results colbert-results weights limit signals]
-    :or {weights {:graph 1.0 :embedding 1.0 :colbert 1.0} limit 10}}]
-  (let [
-        graph-batch (when (seq graph-results)
-                      (mapv (fn [{:keys [uri score]}]
-                              {:uri uri :score (* (:graph weights 1.0) score)})
-                            graph-results))
-        embedding-batch (when (seq embedding-results)
-                          (mapv (fn [{:keys [uri similarity]}]
-                                  {:uri uri :score (* (:embedding weights 1.0) similarity)})
-                                embedding-results))
-        colbert-batch (when (seq colbert-results) colbert-results)
-        batches (filterv seq [graph-batch embedding-batch colbert-batch])
-        merged (when (seq batches)
-                 (graph-merge-batches batches :method "rrf"))
-        graph-ranks (when graph-batch
-                      (into {} (map-indexed (fn [i {:keys [uri]}] [uri (inc i)]) graph-batch)))
-        embedding-ranks (when embedding-batch
-                          (into {} (map-indexed (fn [i {:keys [uri]}] [uri (inc i)]) embedding-batch)))
-        colbert-ranks (when colbert-batch
-                        (into {} (map-indexed (fn [i {:keys [uri]}] [uri (inc i)]) colbert-batch)))
-        enriched-results (->> merged
-                              (take limit)
-                              (mapv (fn [{:keys [uri score]}]
-                                      (let [concept (static-ontology-get-concept-by-uri uri)]
-                                        {:uri uri
-                                         :score score
-                                         :graph-rank (get graph-ranks uri)
-                                         :embedding-rank (get embedding-ranks uri)
-                                         :colbert-rank (get colbert-ranks uri)
-                                         :label (:label concept)
-                                         :description (:description concept)
-                                         :scope (:scope concept)}))))]
-    {:results enriched-results
-     :graph-results (vec graph-results)
-     :embedding-results (vec embedding-results)
-     :colbert-results (vec colbert-results)
-     :method "rrf"
-     :signals-enabled signals
-     :batches-used (cond-> []
-                     (seq graph-batch) (conj :graph)
-                     (seq embedding-batch) (conj :embedding)
-                     (seq colbert-batch) (conj :colbert))}))
-
 (defn format-context-for-llm
   "Format ontology context for injection into LLM prompts.
 
@@ -4798,7 +1893,7 @@ whose grounding cannot be established must not become a durable claim.")
    suitable for inclusion in an LLM system prompt.
 
    Args:
-     context: Map from build-ontology-context containing:
+     context: Map containing:
        - :recommended-patterns - Success patterns to use
        - :patterns-to-avoid - Failure patterns to avoid
        - :related-concepts - Neighborhood expansion results
@@ -4966,8 +2061,7 @@ whose grounding cannot be established must not become a durable claim.")
    never creates or rewords one). Neither basis names an occurrence, so
    CC-7 can never validate the claim and CC-9's gate can never let it
    enforce from either alone; `:campaign-verdict` support is durable via
-   `read-models/reinforce-claim`'s `:verdict-corroborations` counter, which
-   `harvest/best-recommended-pattern` ranks on ahead of raw support."
+   `read-models/reinforce-claim`'s `:verdict-corroborations` counter."
   [existing kind trait source-text evidence-basis]
   (let [base {:kind kind
               :content trait
@@ -5028,12 +2122,6 @@ whose grounding cannot be established must not become a durable claim.")
   [{:keys [generated-tree generated-tree-source]}]
   (or generated-tree-source (some-> generated-tree pr-str)))
 
-(def ontology-descriptions-index-name
-  "Stable :index-name used for every rebuild of the ontology descriptions
-   corpus. Per the C-2b sub-grill (Decision 1): one giant index across all
-   3 granularities, distinguished only by metadata."
-  "ontology-descriptions")
-
 (defn- average-confidence
   "Average :confidence across a description body's :strengths vector.
    Returns 0.0 for empty/missing strengths."
@@ -5046,8 +2134,7 @@ whose grounding cannot be established must not become a durable claim.")
 
 (defn- effective-granularity
   "R05b: route per-document granularity by body :scope when set. R05a's
-   behavioral seeds emit via :ontology/record-tree-description (so their
-   record-model granularity is :tree-fingerprint) but their body carries
+   behavioral seeds are recorded at :tree-fingerprint, but their body carries
    :scope :behavioral-subtree. The indexer surfaces this as a distinct
    metadata granularity so search-descriptions :granularity
    :behavioral-subtree filters cleanly. Legacy descriptions without
@@ -5058,6 +2145,16 @@ whose grounding cannot be established must not become a durable claim.")
     (if (= scope :behavioral-subtree)
       :behavioral-subtree
       (:granularity d))))
+
+(defn search-target-id
+  "The identifier of a description's target as a search row's `:document-metadata` carries it:
+   a keyword as its name (`:orc/code` as \"code\"), a UUID as its string, a vector of
+   identifiers as the vector of theirs, and any other identifier as it is."
+  [target-id]
+  (cond (keyword? target-id) (name target-id)
+        (uuid? target-id) (str target-id)
+        (vector? target-id) (mapv search-target-id target-id)
+        :else target-id))
 
 (defn build-document-collection
   "Convert the flattened description records into the
@@ -5085,137 +2182,15 @@ whose grounding cannot be established must not become a durable claim.")
     {:collection [] :document-ids [] :document-metadatas []}
     descriptions))
 
-(defn minutes-since
-  "Whole minutes elapsed between an ISO-string timestamp and now. Returns
-   Long/MAX_VALUE if ts is nil (so the timer-condition always fires when
-   no rebuild has happened).
-
-   Non-private so tests can with-redefs it to simulate elapsed time
-   without sleeping."
-  [iso-str]
-  (if (nil? iso-str)
-    Long/MAX_VALUE
-    (try
-      (let [past (java.time.OffsetDateTime/parse iso-str)
-            now (java.time.OffsetDateTime/now)]
-        (.toMinutes (java.time.Duration/between past now)))
-      (catch Exception _ Long/MAX_VALUE))))
-
-(defn should-rebuild?
-  "Decide whether the current reindex-state crosses either the threshold
-   or timer trigger from the reindex-config. Cold-start (no index built
-   yet) always rebuilds when there are any descriptions to index."
-  [reindex-state reindex-config descriptions-count]
-  (let [{:keys [events-since-last-rebuild last-rebuild-timestamp index-built?]} reindex-state
-        {:keys [reindex-threshold-events reindex-timer-minutes]} reindex-config]
-    (cond
-      (and (pos? descriptions-count) (not index-built?))
-      true
-
-      (>= events-since-last-rebuild reindex-threshold-events)
-      true
-
-      (and (pos? events-since-last-rebuild)
-           (>= (minutes-since last-rebuild-timestamp) reindex-timer-minutes))
-      true
-
-      :else false)))
-
-(defonce
-  ^{:private true
-    :doc "In-process coalescing latches for the threshold/timer reindex
-   trigger, keyed by [tenant-id index-name], each holding
-   {:running? bool :dirty? bool}.
-
-   WHY: grain's todo-processor processes events CONCURRENTLY — the
-   execution-fn spawns one thread per event. A burst of N
-   *-description-updated events therefore lands N handler threads in
-   maybe-rebuild! at once. Each independently reads
-   events-since-last-rebuild via the read-model, all observe it >=
-   threshold (the :colbert/index-created reset from any one rebuild isn't
-   appended/visible until after the others have already read), and each
-   dispatches a redundant — and expensive — ColBERT rebuild. Observed: a
-   10-event burst produced 2..10 rebuilds.
-
-   FIX: a per-(tenant,index) coalescing latch with re-check. One thread
-   becomes the runner; concurrent threads mark the latch :dirty? instead
-   of dispatching. The runner re-reads-and-redecides until no work is
-   pending, so a burst collapses into a single rebuild WITHOUT a
-   lost-wakeup (the event that crosses the threshold always forces at
-   least one more pass that observes it). In-memory per JVM (grain
-   reindex processors are singleton per tenant). The mint force-rebuild!
-   path is intentionally NOT latched — it must always rebuild so a
-   freshly-minted behavior is indexed immediately."}
-  reindex-latches*
-  (atom {}))
-
-(defn reindex-latch
-  "Return the coalescing latch (an atom holding {:running? :dirty?}) for
-   `k`, creating it on first use. Idempotent under contention."
-  [k]
-  (or (get @reindex-latches* k)
-      (get (swap! reindex-latches* update k
-                  (fn [existing] (or existing (atom {:running? false :dirty? false}))))
-           k)))
-
-(def todo-processors-tree-class-ontology-id
-  "Stable UUID for the dedicated tree-class ontology. Concepts created
-   for tree-class hierarchy live under this ontology-id; keeps them
-   isolated from the failure/success/problem ontologies."
-  (java.util.UUID/nameUUIDFromBytes (.getBytes "tree-class-ontology" "UTF-8")))
-
-(defn todo-processors-tree-class-uri
-  "Render a target-id (UUID or string fingerprint) as a tree-class URI."
-  [target-id]
-  (str "tree-class:" target-id))
-
-(def behavioral-subtree-ontology-id
-  "Stable UUID for the dedicated behavioral-subtree ontology. Concepts
-   created for Layer 2 retrieval live under this ontology-id; keeps
-   them isolated from the tree-class / failure / success / problem
-   ontologies."
-  (java.util.UUID/nameUUIDFromBytes
-    (.getBytes "behavioral-subtree-ontology" "UTF-8")))
-
-(defn todo-processors-behavioral-subtree-uri
-  "Render a target-id (UUID or string fingerprint) as a behavioral-subtree URI."
-  [target-id]
-  (str "behavioral-subtree:" target-id))
-
 ;; --- Serialization ---
-
-(defn validate-turtle
-  "Basic validation of generated Turtle syntax.
-   Returns {:valid? true/false :errors [...]}."
-  [turtle-str]
-  (let [errors (atom [])]
-    (let [quote-count (count (filter #(= \" %) turtle-str))]
-      (when (odd? quote-count)
-        (swap! errors conj "Unbalanced quotes")))
-    (let [without-uris (-> turtle-str
-                           (str/replace #"<[^>]+>" "")
-                           (str/replace #"\"(?:\\\\.|[^\"\\\\])*\"" ""))
-          used-prefixes (->> (re-seq #"(\w+):" without-uris)
-                             (map second)
-                             (remove #{"http" "https" "urn" "mailto" "file"})
-                             set)
-          declared-prefixes (->> (re-seq #"@prefix\s+(\w+):" turtle-str)
-                                 (map second)
-                                 set)]
-      (when-not (every? declared-prefixes used-prefixes)
-        (swap! errors conj "Potentially undeclared prefix")))
-    {:valid? (empty? @errors)
-     :errors @errors}))
-
-;; --- Harvest ---
 
 (def default-harvest-config
   "Conservative defaults. Only a class with real recurring volume (>= 10),
    EVERY judge dimension clearing :dimension-floor over its most recent
    :dimension-window scored occurrences, EVERY one of its last
-   :consistency-window scored occurrences clearing :consistency-floor, and
-   shape-convergence (<= half as many distinct shapes as occurrences) is
-   harvested.
+   :consistency-window scored occurrences clearing :consistency-floor, is
+   harvested. Shape coherence is reported beside the gate and never gates it
+   (see the RR-21 note on the harvest gate).
 
    Mirrors specs/ontology.allium's config block:
      promotion_occurrence_threshold = 10   maximum_shape_ratio = 0.5
@@ -5404,7 +2379,7 @@ whose grounding cannot be established must not become a durable claim.")
    RR-21: the COHERENCE clause (winning-shape-coherence, the ratio of
    distinct successful terminal shapes to successful campaigns) is computed
    and REPORTED (see `winning-shape-coherence` and the durable
-   :ontology/shape-coherence-reported event) but never gates here — the
+   :harvest/shape-coherence-reported event) but never gates here — the
    spec's `rule PromoteWellScoredClass` carries no coherence `requires`, and
    ADR 0029's dossier note is explicit: a threshold that has never fired
    cannot be distinguished from one that never will, so it is measured
@@ -5471,8 +2446,6 @@ whose grounding cannot be established must not become a durable claim.")
                  :max-shapes-ratio max-shapes-ratio}
    :candidate?  (harvest-candidate? metrics config)})
 
-(defn harvest-behavioral-subtree-uri [id] (str "behavioral-subtree:" id))
-
 (defn durable-through
   "`events` (already in durable event-store order) truncated to include
    everything up to and INCLUDING the event whose `:event/id` is
@@ -5495,757 +2468,36 @@ whose grounding cannot be established must not become a durable claim.")
         truncated
         (vec events)))))
 
-(defn best-recommended-pattern
-  "RR-20 (exact behavioral change 4): the worked DSL for the class.
-
-   Only `:strengths` entries ever carry `:recommended-pattern` — a failed
-   shape is recorded as a `:weakness` (RR-20's writer, `todo-processors/
-   enrich-tree-class-with-emitted-dsl!`), so it surfaces under
-   `:recommended-alternative` in `:weaknesses`, never here. A failed-only
-   class therefore returns nil by construction: never a failed shape offered
-   as the worked pattern.
-
-   Ranked by `:verdict-corroborations` descending FIRST, then `:confidence`
-   (support) descending, then `:last-reinforced-at` descending (most
-   recently reinforced first). This IS 'prefer success-backed shapes
-   corroborated by verdict occurrences over bare emitted artefacts', made
-   an EXPLICIT primary sort key rather than left to support alone: a bare
-   artefact re-emitted repeatedly earns support too (CV-2's ordinary
-   `:support` reinforcement), so ranking on raw `:confidence` alone could
-   let enough bare repetition outrank a shape corroborated by only ONE real
-   campaign verdict — a class-of-evidence conflation the acceptance
-   criterion 'prefers... over' does not tolerate. `:verdict-corroborations`
-   (absent/nil treated as 0) is durable ONLY on the claims RR-19's
-   `todo-processors/corroborate-worked-patterns-from-occurrence!` reinforced
-   with `:evidence-basis :campaign-verdict` (`read-models/reinforce-claim`),
-   so ANY corroborated shape (>= 1) outranks EVERY merely-repeated one (= 0)
-   before support is ever compared. No cross-event query belongs here:
-   `harvest-body`'s signature (`desc` + `occurrences`) is the propagated
-   RR-20 contract and stays exactly that — the field is read straight off
-   the already-assembled `:strengths` entries."
-  [desc]
-  (->> (:strengths desc)
-       (filter :recommended-pattern)
-       (sort (fn [a b]
-               (let [by-corroboration (compare (or (:verdict-corroborations b) 0)
-                                               (or (:verdict-corroborations a) 0))]
-                 (if-not (zero? by-corroboration)
-                   by-corroboration
-                   (let [by-confidence (compare (or (:confidence b) 0.0)
-                                                (or (:confidence a) 0.0))]
-                     (if (zero? by-confidence)
-                       (compare (or (:last-reinforced-at b) "")
-                                (or (:last-reinforced-at a) ""))
-                       by-confidence))))))
-       first
-       :recommended-pattern))
-
 (defn harvest-name [class-id] (str "harvested-tree-class-" class-id))
 
-;; --- Graph evolver ---
-
-(defn apply-canonical-uri
-  "Apply canonical mapping to a single URI.
-   Returns the canonical URI or the original if not mapped."
-  [canonical-map uri]
-  (get canonical-map uri uri))
-
-(defn apply-canonical-to-concept
-  "Apply canonical URI mapping to a concept.
-   Updates the concept's URI and any relationship targets."
-  [canonical-map concept]
-  (let [canonical-uri (apply-canonical-uri canonical-map (:uri concept))]
-    (-> concept
-        (assoc :uri canonical-uri
-               :original-uri (:uri concept))
-        (update :relationships
-                (fn [rels]
-                  (mapv (fn [rel]
-                          (update rel :object #(apply-canonical-uri canonical-map %)))
-                        (or rels [])))))))
-
-(defn apply-canonical-to-relationship
-  "Apply canonical URI mapping to a relationship triple."
-  [canonical-map {:keys [subject predicate object] :as rel}]
-  (assoc rel
-         :subject (apply-canonical-uri canonical-map subject)
-         :object (apply-canonical-uri canonical-map object)))
-
-(defn apply-canonical-mappings
-  "Apply canonical URI mappings to all concepts and relationships.
-
-   Args:
-     concepts - Vector of concept maps
-     relationships - Vector of relationship maps
-     canonical-map - {original-uri -> canonical-uri}
-
-   Returns:
-     {:concepts [...] :relationships [...]}"
-  [concepts relationships canonical-map]
-  {:concepts (mapv #(apply-canonical-to-concept canonical-map %) concepts)
-   :relationships (mapv #(apply-canonical-to-relationship canonical-map %) relationships)})
-
-(defn deduplicate-concepts
-  "Deduplicate concepts by URI, merging properties from duplicates.
-   When concepts share a URI (after canonical mapping), merge:
-   - alt-labels: Union of all
-   - definition: Prefer longest (most detailed)
-   - confidence: Take highest
-   - relationships: Union of all"
-  [concepts]
-  (let [by-uri (group-by :uri concepts)]
-    (->> by-uri
-         (map (fn [[_uri cs]]
-                (if (= 1 (count cs))
-                  (first cs)
-                  (reduce (fn [merged c]
-                            (-> merged
-                                (update :alt-labels (fnil into []) (:alt-labels c))
-                                (update :definition
-                                        (fn [d1]
-                                          (let [d2 (:definition c)]
-                                            (if (> (count (or d2 "")) (count (or d1 "")))
-                                              d2 d1))))
-                                (update :confidence
-                                        (fn [c1]
-                                          (max (or c1 0) (or (:confidence c) 0))))
-                                (update :relationships
-                                        (fn [r1]
-                                          (vec (distinct (concat r1 (:relationships c))))))))
-                          (first cs)
-                          (rest cs)))))
-         vec)))
-
-(defn deduplicate-relationships
-  "Deduplicate relationships by [subject predicate object] triple."
-  [relationships]
-  (->> relationships
-       (group-by (juxt :subject :predicate :object))
-       vals
-       (map (fn [rels]
-              (apply max-key #(or (:confidence %) 0) rels)))
-       vec))
-
-(defn extract-classes-from-concepts
-  "Extract unique entity types as potential classes."
-  [concepts]
-  (->> concepts
-       (map :entity-type)
-       (remove nil?)
-       distinct
-       (map (fn [etype]
-              {:uri (str "class:" (str/replace etype #"\s+" ""))
-               :label etype}))
-       vec))
-
-(defn extract-properties-from-relationships
-  "Extract unique predicates as potential properties."
-  [relationships]
-  (->> relationships
-       (map :predicate)
-       distinct
-       (map (fn [pred]
-              {:uri pred
-               :label (last (str/split pred #"[:#/]"))}))
-       vec))
-
-(defn detect-schema-extensions
-  "Detect new schema elements (classes, properties) from extracted data.
-
-   Args:
-     concepts - Extracted concepts
-     relationships - Extracted relationships
-     existing-schema - {:classes #{uri} :properties #{uri}}
-
-   Returns:
-     {:new-classes [{:uri :label}]
-      :new-object-properties [{:uri :label}]
-      :new-datatype-properties [{:uri :label}]}"
-  [concepts relationships existing-schema]
-  (let [{:keys [classes properties]
-         :or {classes #{} properties #{}}} existing-schema
-
-        extracted-classes (extract-classes-from-concepts concepts)
-        extracted-properties (extract-properties-from-relationships relationships)
-
-        new-classes (remove #(contains? classes (:uri %)) extracted-classes)
-        new-properties (remove #(contains? properties (:uri %)) extracted-properties)]
-
-    {:new-classes (vec new-classes)
-     :new-object-properties (vec new-properties)
-     :new-datatype-properties []}))
-
-(defn merge-into-graph
-  "Merge new concepts and relationships into existing graph.
-
-   Args:
-     existing-graph - {:concepts {uri -> concept} :relationships [triple...]}
-     new-concepts - Vector of concepts (after canonical mapping)
-     new-relationships - Vector of relationships (after canonical mapping)
-
-   Returns:
-     {:concepts {uri -> concept}
-      :relationships [triple...]
-      :concepts-added count
-      :concepts-merged count}"
-  [{:keys [concepts relationships] :as existing-graph
-    :or {concepts {} relationships []}}
-   new-concepts
-   new-relationships]
-  (let [existing-uris (set (keys concepts))
-        new-uris (set (map :uri new-concepts))
-
-        added-uris (set/difference new-uris existing-uris)
-        merged-uris (set/intersection new-uris existing-uris)
-
-        updated-concepts (reduce
-                           (fn [m c]
-                             (if (contains? m (:uri c))
-                               (update m (:uri c)
-                                       (fn [existing]
-                                         (-> existing
-                                             (update :alt-labels into (:alt-labels c))
-                                             (update :relationships into (:relationships c)))))
-                               (assoc m (:uri c) c)))
-                           concepts
-                           new-concepts)
-
-        all-relationships (deduplicate-relationships
-                            (concat relationships new-relationships))]
-
-    {:concepts updated-concepts
-     :relationships all-relationships
-     :concepts-added (count added-uris)
-     :concepts-merged (count merged-uris)}))
-
-(defn evolve-graph!
-  "Evolve the graph with new extracted data.
-
-   This is the main entry point for graph evolution:
-   1. Apply canonical URI mappings
-   2. Detect schema extensions
-   3. Merge into existing graph
-   4. Return events to emit
-
-   Args:
-     ontology-id - UUID of the ontology
-     source-ids - Vector of source IDs being merged
-     extracted-concepts - Vector of concepts from extraction
-     extracted-relationships - Vector of relationships from extraction
-     resolution-result - {:canonical-map {...} :alignment-triples [...]}
-     existing-graph - Current graph state {:concepts {...} :relationships [...]}
-     existing-schema - Current schema {:classes #{} :properties #{}}
-
-   Returns:
-     {:graph updated-graph
-      :schema-extensions [...]
-      :events [events-to-emit]}"
-  [{:keys [ontology-id source-ids extracted-concepts extracted-relationships
-           resolution-result existing-graph existing-schema]
-    :or {existing-graph {:concepts {} :relationships []}
-         existing-schema {:classes #{} :properties #{}}}}]
-
-  (let [canonical-map (:canonical-map resolution-result)
-
-        {:keys [concepts relationships]}
-        (apply-canonical-mappings extracted-concepts extracted-relationships canonical-map)
-
-        deduped-concepts (deduplicate-concepts concepts)
-        deduped-relationships (deduplicate-relationships relationships)
-
-        extensions (detect-schema-extensions deduped-concepts deduped-relationships existing-schema)
-
-        triples-before (count (:relationships existing-graph))
-        merge-result (merge-into-graph existing-graph deduped-concepts deduped-relationships)
-        triples-after (count (:relationships merge-result))
-
-        events [(es/->event {:type :evolutionary/graph-merged
-                          :tags #{[:ontology ontology-id]}
-                          :body {:ontology-id ontology-id
-                                 :source-ids source-ids
-                                 :triples-before triples-before
-                                 :triples-after triples-after
-                                 :concepts-added (:concepts-added merge-result)
-                                 :concepts-merged (:concepts-merged merge-result)
-                                 :merged-at (str (java.time.Instant/now))}})]]
-
-    (let [has-extensions? (or (seq (:new-classes extensions))
-                              (seq (:new-object-properties extensions))
-                              (seq (:new-datatype-properties extensions)))
-
-          extension-event (when has-extensions?
-                            (es/->event {:type :evolutionary/schema-extended
-                                      :tags #{[:ontology ontology-id]}
-                                      :body {:ontology-id ontology-id
-                                             :extensions
-                                             (vec (concat
-                                                    (map #(assoc % :element-type "class"
-                                                                 :source-id (first source-ids))
-                                                         (:new-classes extensions))
-                                                    (map #(assoc % :element-type "object-property"
-                                                                 :source-id (first source-ids))
-                                                         (:new-object-properties extensions))))
-                                             :extended-at (str (java.time.Instant/now))}}))]
-
-      {:graph {:concepts (:concepts merge-result)
-               :relationships (:relationships merge-result)}
-       :schema-extensions extensions
-       :stats {:concepts-added (:concepts-added merge-result)
-               :concepts-merged (:concepts-merged merge-result)
-               :triples-before triples-before
-               :triples-after triples-after}
-       :events (if extension-event
-                 (conj events extension-event)
-                 events)})))
-
-(defn concept->ttl-triples
-  "Convert a concept to TTL triple strings.
-   Uses SKOS vocabulary for concept representation."
-  [concept base-uri]
-  (when (and (:uri concept) (:label concept))
-    (let [concept-uri (or (:uri concept) "unknown")
-          uri (if (and concept-uri (str/starts-with? concept-uri "http"))
-                concept-uri
-                (str base-uri concept-uri))
-          label (or (:label concept) "")
-          lines [(format "<%s> a skos:Concept ;" uri)
-                 (format "    skos:prefLabel \"%s\"@en" (str/replace label "\"" "\\\""))]]
-
-      (cond-> lines
-        (:definition concept)
-        (conj (format "    skos:definition \"%s\"@en"
-                      (-> (or (:definition concept) "")
-                          (str/replace "\"" "\\\"")
-                          (str/replace "\n" " "))))
-
-        (:entity-type concept)
-        (conj (format "    :entityType \"%s\"" (:entity-type concept)))
-
-        (seq (:alt-labels concept))
-        (into (map #(format "    skos:altLabel \"%s\"@en" (str/replace (or % "") "\"" "\\\""))
-                   (:alt-labels concept)))
-
-        true
-        (#(conj (vec (butlast %)) (str (last %) " .")))))))
-
-(defn relationship->ttl-triple
-  "Convert a relationship to TTL triple string."
-  [{:keys [subject predicate object]} base-uri]
-  (let [subj-uri (if (str/starts-with? subject "http") subject (str base-uri subject))
-        obj-uri (if (str/starts-with? object "http") object (str base-uri object))]
-    (format "<%s> <%s> <%s> ." subj-uri predicate obj-uri)))
-
-(defn generate-ttl-snapshot
-  "Generate a complete TTL snapshot of the graph.
-
-   Args:
-     graph - {:concepts {uri -> concept} :relationships [triple...]}
-     config - {:base-uri :include-metadata?}
-
-   Returns:
-     {:ttl-string :triple-count :checksum}"
-  [{:keys [concepts relationships]} {:keys [base-uri include-metadata?]
-                                      :or {base-uri "http://ontology.local/"
-                                           include-metadata? true}}]
-  (let [prefixes ["@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> ."
-                  "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> ."
-                  "@prefix owl: <http://www.w3.org/2002/07/owl#> ."
-                  "@prefix skos: <http://www.w3.org/2004/02/skos/core#> ."
-                  "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> ."
-                  (format "@prefix : <%s> ." base-uri)
-                  ""]
-
-        metadata (when include-metadata?
-                   [(format "<%s> a owl:Ontology ;" base-uri)
-                    "    rdfs:comment \"Generated by Evolutionary Ontology Builder\" ."
-                    ""])
-
-        concept-triples (->> (vals concepts)
-                             (map #(concept->ttl-triples % base-uri))
-                             (remove nil?)
-                             (mapcat identity)
-                             (interpose "")
-                             vec)
-
-        relationship-triples (mapv #(relationship->ttl-triple % base-uri) relationships)
-
-        all-lines (concat prefixes
-                          (or metadata [])
-                          ["# Concepts" ""]
-                          concept-triples
-                          ["" "# Relationships" ""]
-                          relationship-triples)
-
-        ttl-string (str/join "\n" all-lines)
-        triple-count (+ (count concepts) (count relationships))]
-
-    {:ttl-string ttl-string
-     :triple-count triple-count
-     :checksum (format "%08x" (.hashCode ttl-string))}))
-
-(defn emit-ttl-snapshot-event
-  "Create TTL snapshot event."
-  [ontology-id snapshot-result format]
-  (es/->event {:type :evolutionary/ttl-snapshot-created
-            :tags #{[:ontology ontology-id]}
-            :body {:ontology-id ontology-id
-                   :snapshot-id (java.util.UUID/randomUUID)
-                   :format (name format)
-                   :ttl-string (:ttl-string snapshot-result)
-                   :triple-count (:triple-count snapshot-result)
-                   :checksum (:checksum snapshot-result)
-                   :created-at (str (java.time.Instant/now))}}))
-
-(defn- escape-ttl-string
-  "Escape special characters for TTL string literals."
-  [s]
-  (when s
-    (-> (str s)
-        (str/replace "\\" "\\\\")
-        (str/replace "\"" "\\\"")
-        (str/replace "\n" "\\n")
-        (str/replace "\r" "\\r")
-        (str/replace "\t" "\\t"))))
-
-(defn tbox->ttl-lines
-  "Generate TTL lines for T-box (classes and properties).
-   Matches Python's OWL serialization format."
-  [{:keys [classes object-properties datatype-properties]} base-uri]
-  (let [
-        class-lines (mapcat (fn [c]
-                              (let [uri (:uri c)
-                                    full-uri (if (str/starts-with? uri "http") uri (str base-uri uri))]
-                                (if (seq (:description c))
-                                  [(format "<%s> a owl:Class ;" full-uri)
-                                   (format "    rdfs:label \"%s\"@en ;" (escape-ttl-string (:label c)))
-                                   (format "    rdfs:comment \"%s\"@en ." (escape-ttl-string (:description c)))
-                                   ""]
-                                  [(format "<%s> a owl:Class ;" full-uri)
-                                   (format "    rdfs:label \"%s\"@en ." (escape-ttl-string (:label c)))
-                                   ""])))
-                            (or classes []))
-
-        obj-prop-lines (mapcat (fn [p]
-                                 (let [uri (:uri p)
-                                       full-uri (if (str/starts-with? uri "http") uri (str base-uri uri))
-                                       domain (:domain p)
-                                       range (:range p)]
-                                   [(format "<%s> a owl:ObjectProperty ;" full-uri)
-                                    (when (:label p)
-                                      (format "    rdfs:label \"%s\"@en ;" (escape-ttl-string (:label p))))
-                                    (when domain
-                                      (format "    rdfs:domain <%s> ;" (if (str/starts-with? domain "http") domain (str base-uri domain))))
-                                    (when range
-                                      (format "    rdfs:range <%s> ." (if (str/starts-with? range "http") range (str base-uri range))))
-                                    ""]))
-                               (or object-properties []))
-
-        data-prop-lines (mapcat (fn [p]
-                                  (let [uri (:uri p)
-                                        full-uri (if (str/starts-with? uri "http") uri (str base-uri uri))
-                                        domain (:domain p)
-                                        datatype (or (:datatype p) "http://www.w3.org/2001/XMLSchema#string")]
-                                    [(format "<%s> a owl:DatatypeProperty ;" full-uri)
-                                     (when (:label p)
-                                       (format "    rdfs:label \"%s\"@en ;" (escape-ttl-string (:label p))))
-                                     (when domain
-                                       (format "    rdfs:domain <%s> ;" (if (str/starts-with? domain "http") domain (str base-uri domain))))
-                                     (format "    rdfs:range <%s> ." datatype)
-                                     ""]))
-                                (or datatype-properties []))]
-
-    (filterv some? (concat ["# T-box (Schema)" ""]
-                           class-lines
-                           obj-prop-lines
-                           data-prop-lines))))
-
-(defn abox->ttl-lines
-  "Generate TTL lines for A-box (individuals/instances).
-   Matches Python's OWL serialization format."
-  [individuals base-uri]
-  (let [individual-lines
-        (mapcat (fn [ind]
-                  (let [uri (:uri ind)
-                        full-uri (if (str/starts-with? uri "http") uri (str base-uri uri))
-                        type-uri (:type ind)
-                        full-type (if (str/starts-with? type-uri "http") type-uri (str base-uri type-uri))
-                        props (take 10 (:properties ind))
-                        prop-lines (map-indexed
-                                     (fn [idx [k v]]
-                                       (if (= idx (dec (count props)))
-                                         (format "    :%s \"%s\" ." (name k) (escape-ttl-string v))
-                                         (format "    :%s \"%s\" ;" (name k) (escape-ttl-string v))))
-                                     props)]
-                    (if (seq props)
-                      (concat
-                        [(format "<%s> a <%s>, owl:NamedIndividual ;" full-uri full-type)
-                         (format "    rdfs:label \"%s\"@en ;" (escape-ttl-string (:label ind)))]
-                        prop-lines
-                        [""])
-                      [(format "<%s> a <%s>, owl:NamedIndividual ;" full-uri full-type)
-                       (format "    rdfs:label \"%s\"@en ." (escape-ttl-string (:label ind)))
-                       ""])))
-                (or individuals []))]
-
-    (filterv some? (concat ["# A-box (Individuals)" ""]
-                           individual-lines))))
-
-(defn generate-owl-ttl-snapshot
-  "Generate a complete OWL TTL snapshot with T-box and A-box.
-   This matches Python's ontology serialization format.
-
-   Args:
-     tbox - {:classes [...] :object-properties [...] :datatype-properties [...]}
-     abox - [{:uri :type :label :properties {...}}]
-     config - {:base-uri :include-metadata?}
-
-   Returns:
-     {:ttl-string :triple-count :checksum}"
-  [{:keys [tbox abox concepts relationships]} {:keys [base-uri include-metadata?]
-                                                :or {base-uri "http://ontology.local/"
-                                                     include-metadata? true}}]
-  (let [prefixes ["@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> ."
-                  "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> ."
-                  "@prefix owl: <http://www.w3.org/2002/07/owl#> ."
-                  "@prefix skos: <http://www.w3.org/2004/02/skos/core#> ."
-                  "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> ."
-                  (format "@prefix : <%s> ." base-uri)
-                  ""]
-
-        metadata (when include-metadata?
-                   [(format "<%s> a owl:Ontology ;" base-uri)
-                    "    rdfs:comment \"Generated by Evolutionary Ontology Builder (Clojure)\"@en ."
-                    ""])
-
-        tbox-lines (when (or (seq (:classes tbox))
-                             (seq (:object-properties tbox))
-                             (seq (:datatype-properties tbox)))
-                     (tbox->ttl-lines tbox base-uri))
-
-        abox-lines (when (seq abox)
-                     (abox->ttl-lines abox base-uri))
-
-        concept-triples (when (seq concepts)
-                          (concat ["# SKOS Concepts" ""]
-                                  (->> (vals concepts)
-                                       (map #(concept->ttl-triples % base-uri))
-                                       (remove nil?)
-                                       (mapcat identity)
-                                       (interpose "")
-                                       vec)))
-
-        relationship-triples (when (seq relationships)
-                               (concat ["" "# Relationships" ""]
-                                       (mapv #(relationship->ttl-triple % base-uri) relationships)))
-
-        all-lines (concat prefixes
-                          (or metadata [])
-                          (or tbox-lines [])
-                          (or abox-lines [])
-                          (or concept-triples [])
-                          (or relationship-triples []))
-
-        ttl-string (str/join "\n" (filterv some? all-lines))
-
-        triple-count (+ (count (:classes tbox))
-                        (count (:object-properties tbox))
-                        (count (:datatype-properties tbox))
-                        (count abox)
-                        (count concepts)
-                        (count relationships))]
-
-    {:ttl-string ttl-string
-     :triple-count triple-count
-     :checksum (format "%08x" (.hashCode ttl-string))}))
-
-;; --- Rule extraction ---
-
-(defn format-episode-for-extraction
-  "Format a successful episode for rule extraction analysis.
-
-   Domain-agnostic: preserves all conditions and actions as-is.
-   The LLM will interpret them based on the domain context.
-
-   Supports both new field names (context-conditions) and legacy (state-conditions)."
-  [{:keys [pattern-uri confidence scenario-context context-conditions state-conditions
-           action-taken domain-type expected-outcome recorded-at]}]
-  (let [
-        conditions (or context-conditions state-conditions {})
-        outcome (or expected-outcome
-                    (:expected-behavior scenario-context)
-                    (:name scenario-context))]
-    {:pattern-uri pattern-uri
-     :confidence confidence
-     :domain-type (or domain-type "unknown")
-     :expected-outcome outcome
-     :scenario (when scenario-context
-                 {:name (:name scenario-context)
-                  :difficulty (:difficulty scenario-context)})
-     :conditions conditions
-     :action (when action-taken
-               {:type (:type action-taken)
-                :target (:target action-taken)
-                :reason (:reason action-taken)})
-     :timestamp recorded-at}))
-
-(defn group-episodes-by-outcome
-  "Code node executor: Group episodes by expected outcome for pattern analysis.
-
-   Domain-agnostic: groups by expected-outcome (string) rather than fixed behavior enums.
-   Summarizes conditions as generic key-value aggregations."
-  [{:keys [inputs]}]
-  (let [episodes (get inputs "episodes")
-        grouped (->> episodes
-                     (group-by :expected-outcome)
-                     (map (fn [[outcome eps]]
-                            (let [
-                                  all-conditions (mapcat #(seq (:conditions %)) eps)
-                                  numeric-conditions (->> all-conditions
-                                                          (filter #(number? (second %)))
-                                                          (group-by first)
-                                                          (map (fn [[k vs]]
-                                                                 [k {:avg (/ (reduce + (map second vs))
-                                                                             (count vs))
-                                                                     :min (apply min (map second vs))
-                                                                     :max (apply max (map second vs))}]))
-                                                          (into {}))]
-                              {:expected-outcome (str (or outcome "unknown"))
-                               :episodes eps
-                               :count (count eps)
-                               :conditions-summary numeric-conditions
-                               :action-types (frequencies (keep #(get-in % [:action :type]) eps))})))
-                     vec)]
-    {"grouped-episodes" grouped}))
-
-(def ^:private scenario-schema
-  [:map
-   [:name {:optional true} :string]
-   [:difficulty {:optional true} [:or :string :keyword :int :double]]])
-
-(def ^:private episode-schema
-  [:map
-   [:pattern-uri :string]
-   [:confidence :double]
-   [:domain-type :string]
-   [:expected-outcome {:optional true} [:or :string :keyword]]
-   [:scenario {:optional true} scenario-schema]
-   [:conditions schemas/extracted-rule-conditions]
-   [:action {:optional true} schemas/extracted-rule-action]])
-
-(def rule-extraction-workflow
-  "ORC workflow that extracts condition-action rules from successful episodes.
-
-   Domain-agnostic: Works with any domain by accepting domain-type and domain-description.
-
-   Blackboard:
-   - tree-id: UUID of tree to analyze (input)
-   - domain-type: Type of domain, e.g. 'drone-control', 'legal-review' (input)
-   - domain-description: Human-readable domain context for LLM (input)
-   - episodes: Formatted successful episodes
-   - grouped-episodes: Episodes grouped by expected outcome
-   - extracted-rules: Condition-action rules (output)
-
-   Flow:
-   1. Load successful episodes with rich context
-   2. Group by expected outcome
-   3. Extract condition-action rules with LLM (domain-aware)"
-  (orc/workflow "ontology-rule-extraction"
-    (orc/blackboard
-      {
-       :tree-id :uuid
-       :domain-type {:default "unknown"} :string
-       :domain-description {:default "General task execution"} :string
-
-       :episode-count :int
-       :episodes [:vector episode-schema]
-       :grouped-episodes [:vector [:map
-                                   [:expected-outcome :string]
-                                   [:episodes [:vector episode-schema]]
-                                   [:count :int]
-                                   [:conditions-summary
-                                    [:map-of :keyword
-                                     [:map [:avg :double] [:min :double] [:max :double]]]]
-                                   [:action-types [:map-of [:or :keyword :string] :int]]]]
-
-       :extracted-rules [:vector [:map
-                                  [:condition-description :string]
-                                  [:conditions schemas/extracted-rule-conditions]
-                                  [:action-description :string]
-                                  [:action schemas/extracted-rule-action]
-                                  [:confidence :double]
-                                  [:success-rate :double]
-                                  [:evidence-count :int]
-                                  [:expected-outcome :string]]]})
-
-    (orc/sequence "extract"
-      (orc/code "load-episodes"
-        :fn "ai.obney.orc.ontology.core.rule-extraction/load-episodes-for-extraction"
-        :reads ["tree-id"]
-        :writes ["episode-count" "episodes"])
-
-      (orc/code "group-episodes"
-        :fn "ai.obney.orc.ontology.core.rule-extraction/group-episodes-by-outcome"
-        :reads ["episodes"]
-        :writes ["grouped-episodes"])
-
-      (orc/llm "extract-rules"
-        :model "anthropic/claude-sonnet-4"
-        :instruction "You are analyzing successful episodes to extract reusable condition-action rules.
-
-DOMAIN CONTEXT:
-- Domain type: {{domain-type}}
-- Description: {{domain-description}}
-
-Your task is to identify CONDITION-ACTION patterns that led to success in this domain.
-
-Review the grouped-episodes which contain:
-- Expected outcome (what the episode was trying to achieve)
-- Episode conditions (domain-specific state at decision time)
-- Actions taken (what actions led to success)
-- Condition summaries (min/max/avg values for numeric conditions)
-
-For each outcome group with 2+ episodes, extract rules in this JSON format:
-
-{
-  \"condition_description\": \"When [human-readable condition description]\",
-  \"conditions\": {
-    \"field_name\": [\"operator\", value],  // e.g., [\">\", 0.2], [\"<\", 100], [\"between\", 10, 50]
-    ...
-  },
-  \"action_description\": \"[Human-readable action to take]\",
-  \"action\": {
-    \"type\": \"action_type\",
-    \"field\": \"value\",
-    ...
-  },
-  \"confidence\": 0.92,
-  \"success_rate\": 0.95,
-  \"evidence_count\": 5,
-  \"expected_outcome\": \"outcome_name\"
-}
-
-Rules should be:
-1. SPECIFIC - Include numeric thresholds based on the data
-2. ACTIONABLE - Describe what action to take, not just what to avoid
-3. DOMAIN-APPROPRIATE - Use terminology fitting the domain context
-4. EVIDENCED - Based on actual successful episodes
-
-Extract 1-3 rules per outcome group. Focus on the most consistent patterns.
-Return an array of rule objects. If insufficient data, return empty array []."
-        :reads ["grouped-episodes" "episode-count" "domain-type" "domain-description"]
-        :writes ["extracted-rules"]))))
-
-(defn build-extraction-workflow!
-  "Build the rule extraction workflow. Returns sheet-id."
-  [ctx]
-  (orc/build-workflow! ctx rule-extraction-workflow))
-
 ;; --- Task classifier ---
+
+(defn require-positive-limit!
+  "Refuse a search whose `:k` is given (not nil) and is not a positive integer, before any
+   other work, so that a search with an index and one without refuse alike. A nil `:k` is
+   not given, and the search takes its default. Throws `ex-info` with
+   `:cognitect.anomalies/category :cognitect.anomalies/incorrect`."
+  [{:keys [k]}]
+  (when (and (some? k) (not (pos-int? k)))
+    (throw (ex-info (str "A search limit :k must be a positive integer, got " (pr-str k))
+                    {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+                     :cognitect.anomalies/message (str "A search limit :k must be a positive integer, got " (pr-str k))
+                     :k k}))))
 
 (defn search-descriptions
   [ctx opts]
   ((integrations/capability :ontology :search-descriptions)
    ctx opts))
+
+(defn search-descriptions-or-failure
+  "Runs `search-descriptions`. Returns `{:candidates <rows>}`, or `{:retrieval-failure f}` when its
+   retrieval signal failed (see `retrieval-failure`). Any other failure propagates."
+  [ctx opts]
+  (try {:candidates (search-descriptions ctx opts)}
+       (catch clojure.lang.ExceptionInfo e
+         (if-let [failure (retrieval-failure e)]
+           {:retrieval-failure failure}
+           (throw e)))))
 
 (def classifier-intent
   "Text passed as :rerank-with-intent to the reranker. Communicates
@@ -6359,40 +2611,31 @@ Return an array of rule objects. If insufficient data, return empty array []."
   ((integrations/capability :ontology :get-description)
    ctx granularity target-id))
 
-(defn- task-classifier-get-concept-by-uri [ctx uri]
-  ((integrations/capability :ontology :get-concept-by-uri)
-   ctx uri))
-
 (defn default-domain-family-parent-fn
   "CV-A item 3 (`DomainFamilyIsALeafOnTheDomainAxis`) — the real default for
    the `:domain-family-parent-fn` injected capability: when `target-id`'s
-   own tree-class concept IS a domain family (agent-authored provenance, a
-   non-blank label that is not its own bare id — the same discriminator
+   own tree-class concept IS a domain family (a target of class `learning:DomainFamily`
+   with a non-blank label, not marked undescribed — the same discriminator
    `default-domain-children-fn` uses per child), returns
    `{:parent-id :domain-label}` — its OWN birth shape (first skos:broader
    edge) and its own concept label. Returns nil when `target-id` is not a
    family (an ordinary shape class), so the caller never mistakes 'not a
-   family' for a lookup failure."
+   family' for a lookup failure.
+
+   A family is a target of class `learning:DomainFamily` in the learning
+   ontology, labelled with its domain label; its parent is its `skos:broader`
+   target there."
   [ctx target-id]
-  (do
-    (let [uri (str tree-class-uri-prefix target-id)
-          concept (task-classifier-get-concept-by-uri ctx uri)
-          label (:label concept)]
-      (when (and concept
-                 (= :agent-authored (:kind (:provenance concept)))
-                 (string? label)
-                 (not (str/blank? label))
-                 (not= label (str target-id)))
-        (let [broader-uri (first (:broader concept))]
-          {:parent-id (when broader-uri (uri->target-id broader-uri))
-           :domain-label label})))))
+  (when-let [concept (learning-family-concept ctx target-id)]
+    {:parent-id (broader-parent-id concept)
+     :domain-label (:label concept)}))
 
 (defn- non-family-child?
   "CV-E (`DomainFamilyIsALeafOnTheDomainAxis`, revised C5'): true when
    `child-id` is NOT a domain family — walk-down only ever descends into a
    non-family child; a family is a leaf on the domain axis, never a
    shape-ranking or walk-down candidate. Same discriminator CV-A's
-   `shape-candidates-only` / classify-task's own `family-candidate?` use,
+   `shape-candidates-only` / the family check's use,
    via the `:domain-family-parent-fn` seam (default: the real store read).
    Fail closed: a failed lookup is NOT knowledge that the child is safe to
    descend into — it is excluded too, same as a confirmed family."
@@ -6506,20 +2749,19 @@ kebab-case label of the TASK's own domain (the same label for every candidate
 of this task), e.g. \"marathon-training-plan\", \"recipe-scaling\",
 \"security-findings-haiku\".
 
-PRODUCE a JSON string of a vector, descending by fitness_score. Each
-element is an object with EXACTLY these six keys:
-  {\"document_id\":     \"<echo the candidate's document-id verbatim>\",
-   \"reasoning\":       \"<concrete, actionable; references specific content>\",
-   \"fitness_score\":   <number in [0.0, 1.0]>,
-   \"domain_reasoning\": \"<the representative use / guard matched, or the gap>\",
-   \"domain_coverage\": \"<covered|partial|uncovered|unknown>\",
-   \"domain_label\":    \"<2-4 word kebab-case label of the task's domain>\"}
-
-Example shape:
-  [{\"document_id\":\"a\",\"reasoning\":\"...\",\"fitness_score\":0.91,
-    \"domain_reasoning\":\"...\",\"domain_coverage\":\"covered\",\"domain_label\":\"contract-comparison\"},
-   {\"document_id\":\"b\",\"reasoning\":\"...\",\"fitness_score\":0.42,
-    \"domain_reasoning\":\"...\",\"domain_coverage\":\"uncovered\",\"domain_label\":\"contract-comparison\"}]")
+PRODUCE the ranked vector, descending by fitness_score. Each entry has
+EXACTLY these five keys:
+  \"position\"         — the candidate's position number, as given in its input entry
+  \"reasoning\"        — concrete, actionable; references specific content
+  \"fitness_score\"    — a number in [0.0, 1.0]
+  \"domain_reasoning\" — the representative use / guard matched, or the gap
+  \"domain_coverage\"  — covered|partial|uncovered|unknown
+Beside the vector, once for the whole reply:
+  \"domain_label\"       — a 2-4 word kebab-case label of the task's domain
+  \"domain_description\" — ONE sentence describing the task's domain: its
+                          subject matter, the material it reads and the kind
+                          of output it produces, naming no instance (no dates,
+                          names or numbers)")
 
 (def ^:private reranker-instruction
   (str "You are ranking candidate descriptions by their fitness for a caller's intent.
@@ -6530,7 +2772,9 @@ INPUTS DESCRIBED
 - candidates  — a JSON vector of candidate descriptions, each with
                   content (the description's summary text),
                   score (raw ColBERT similarity),
-                  document-id (stable id you must echo back),
+                  position (the candidate's 1-based position in this list;
+                    name each ranked entry by it),
+                  document-id (the candidate's stable identifier),
                   document-metadata {granularity, target-id, confidence, last-update},
                   avoid-when (OPTIONAL — a vector of judge-grounded DOMAIN
                     guards: contexts where this candidate is the WRONG choice
@@ -6564,10 +2808,6 @@ matches the task.
 "
        domain-coverage-section
        "
-
-The output MUST be a raw JSON string starting with `[` and ending with
-`]`. No surrounding prose, no code fences, no leading/trailing
-explanation.
 
 SCORE DEFINITION
 1.0 = perfect fit for the caller's intent.
@@ -6615,6 +2855,7 @@ per input candidate."))
   [:map
    [:content :string]
    [:score number?]
+   [:position {:optional true} :int]
    [:document-id :string]
    [:document-metadata {:optional true}
     [:map
@@ -6644,6 +2885,27 @@ per input candidate."))
     "ontology-description-reranker"
     (str "ontology-description-reranker--" model)))
 
+(def ^:private position-enum
+  "The positions a ranked entry may name: the static enum 1..`rerank-hard-cap`,
+   so the workflow stays content-stable. The provider holds the reply to it; a
+   position beyond the candidates actually offered is still schema-valid, and
+   `check-ranking` refuses it."
+  (into [:enum] (range 1 (inc rerank-hard-cap))))
+
+(def ^:private ranked-entry-schema
+  "One ranked candidate in the reranker's declared reply, named by its
+   `:position` in the candidates offered. Closed, every key required, so ORC's
+   strict reply mode holds the provider to it: a reply that does not fit is
+   refused before ORC reads it. The keys are the snake_case names the
+   instruction uses. `schemas/reranked-result` stays the validation of the
+   joined result."
+  [:map {:closed true}
+   [:position position-enum]
+   [:reasoning :string]
+   [:fitness_score [:double {:min 0.0 :max 1.0}]]
+   [:domain_reasoning :string]
+   [:domain_coverage [:enum :covered :partial :uncovered :unknown]]])
+
 (defn reranker-workflow
   "Build the single-:llm-node ORC workflow for the description reranker,
    pinning the 'rerank' node's :model to `model` (RR-2). Pure data — no
@@ -6651,14 +2913,14 @@ per input candidate."))
    call.
 
    Inputs (blackboard): :query, :intent, :candidates, :existing-domain-labels
-   Output (one :writes slot): :reranked-json
-     — a JSON string of the reranked list (parsed back to Clojure in
-       `rerank!`). We use a JSON-string output rather than a native
-       vector-of-maps because some LLM providers (including
-       gemini-3-flash-preview) hang or fail when asked to produce
-       deeply-nested structured output via U11 :output-schemas. A
-       string output trivially passes structured-output validation;
-       we own the parse + validate step downstream."
+   Output (three :writes slots, in the order the model is asked for them):
+     :domain_description — one instance-free sentence on the task's domain
+     :domain_label       — the task's domain family label
+     :ranked             — the closed vector of ranked entries
+   The reply is a declared structured output: the node names no request
+   mode, so ORC's strict reply mode applies and the provider returns valid
+   JSON matching this contract. Nothing is parsed out of a string;
+   `parse-reranked-json` joins the typed entries back by :document_id."
   [model]
   (orc/workflow (reranker-workflow-name model)
     (orc/blackboard
@@ -6666,16 +2928,17 @@ per input candidate."))
        :intent                  :string
        :candidates              [:vector candidate-schema]
        :existing-domain-labels  [:vector :string]
-       :reranked-json           :string})
+       :domain_description      :string
+       :domain_label            :string
+       :ranked                  [:vector ranked-entry-schema]})
 
     (orc/llm "rerank"
       :model model
       :instruction reranker-instruction
       :reads [:query :intent :candidates :existing-domain-labels]
-      :writes [:reranked-json]
+      :writes [:domain_description :domain_label :ranked]
       :options {:max-retries 3
-                :retry-delay-ms [500 1500 3000]
-                :use-function-calling? true})))
+                :retry-delay-ms [500 1500 3000]})))
 
 (def ^:private max-timeout-retries
   "How many times a TIMED-OUT rerank call is retried (same model, same
@@ -6725,6 +2988,13 @@ per input candidate."))
    so nothing downstream changes shape."
   (with-meta [] {:rerank-timeout? true}))
 
+(defn timed-out?
+  "True when a `rerank!` return value is the exhausted-timeout marker (the
+   call timed out and so did its retry). False for every other result,
+   including nil, a genuine empty result, and success."
+  [rerank-result]
+  (boolean (:rerank-timeout? (meta rerank-result))))
+
 (def ^:private domain-coverage-values
   "RS-1: the four values of `specs/ontology.allium`'s `enum DomainCoverage`.
    `parse-reranked-json` reads any `:domain_coverage` outside this set
@@ -6732,54 +3002,124 @@ per input candidate."))
    `:unknown` rather than coercing it."
   #{:covered :partial :uncovered :unknown})
 
+(defn rerank-failure-reasoning
+  "The words a deferral records for a rerank that failed. For a reranker that answered but
+   whose ranking could not be used (`failure` is the `:rerank-invalid` map `check-ranking`
+   makes): why, the positions it named, and how many candidates it was offered. For a rerank
+   that could not run: the domain families it is shown could not be read
+   (`:family-read-failed`), or the reranker raised an error (`:rerank-error`), with the
+   error's message."
+  [{:keys [reason message positions offered out-of-range duplicates]}]
+  (case reason
+    :family-read-failed
+    (str "Reranker not run: the domain families it is shown could not be read (" message
+         "); classification deferred (uncertain).")
+
+    :rerank-error
+    (str "Reranker failed with an error (" message "); classification deferred (uncertain).")
+
+    (str "Reranker answered but its ranking was unusable (" (name reason) "): it named positions "
+         (pr-str (vec positions)) " of " offered " offered"
+         (when (seq out-of-range) (str "; outside 1.." offered ": " (pr-str (vec out-of-range))))
+         (when (seq duplicates) (str "; named twice: " (pr-str (vec duplicates))))
+         "; classification deferred (uncertain).")))
+
+(defn walk-down-stopped-reasoning
+  "The words a classification records when the reranker fails while choosing
+   among the children of a class already matched: the walk-down stopped at
+   that class, why, and that nothing was minted. `failure` is a map with a
+   `:reason`: `:timeout`, `:no-result`, or the `:rerank-invalid` map
+   `check-ranking` makes."
+  [class-id {:keys [reason positions offered]}]
+  (str "Walk-down stopped at already matched class " class-id
+       " because the reranker failed while choosing among its children ("
+       (case reason
+         :timeout "it timed out"
+         :no-result "it returned no result"
+         (str "its ranking was unusable (" (name reason) ")"
+              (when (seq positions)
+                (str ": it named positions " (pr-str (vec positions)) " of " offered " offered"))))
+       "); the class stays assigned and nothing was minted."))
+
+(defn- check-ranking
+  "Check the positions a reranker's ranking names against the `offered` count.
+   Returns nil when the ranking is usable, else the failure map
+   `{:reason :positions :offered :out-of-range :duplicates}`. A position
+   outside 1..offered, a position named twice, and a ranking that names no
+   offered candidate each fail it. A candidate the ranking leaves out is not a
+   failure."
+  [positions offered]
+  (let [in-range? #(and (integer? %) (<= 1 % offered))
+        out-of-range (vec (remove in-range? positions))
+        duplicates (vec (map key (filter #(< 1 (val %)) (frequencies (filter in-range? positions)))))
+        reason (cond
+                 (seq out-of-range) :position-out-of-range
+                 (seq duplicates) :duplicate-position
+                 (empty? positions) :names-no-candidate)]
+    (when reason
+      {:reason reason :positions (vec positions) :offered offered
+       :out-of-range out-of-range :duplicates duplicates})))
+
 (defn- parse-reranked-json
-  "Parse + canonicalize + validate the reranker's JSON payload from a
-   SUCCESSFUL execution result. Extracted from `rerank!` unchanged when
-   RR-1 gave that function its budget/retry/timeout concerns — pure over
-   the result map, no execution semantics."
-  [result]
-  (let [raw-json (get-in result [:outputs :reranked-json])
-        json-payload (when (string? raw-json)
-                       (let [start (.indexOf raw-json "[")
-                             end (.lastIndexOf raw-json "]")]
-                         (when (and (>= start 0) (> end start))
-                           (subs raw-json start (inc end)))))
-        parsed (try
-                 (when json-payload
-                   (json/read-str json-payload :key-fn keyword))
-                 (catch Throwable t
-                   (u/log :ai.obney.orc.ontology.core.reranker/rerank-parse-failed
-                           :error (.getMessage t)
-                           :raw-preview (when raw-json
-                                          (subs raw-json 0
-                                                (min 200 (count raw-json)))))
-                   nil))
-        canon (when (sequential? parsed)
-                (mapv (fn [e]
-                        (cond-> e
-                          (:document_id e)   (-> (assoc :document-id (:document_id e))
-                                                 (dissoc :document_id))
-                          (:fitness_score e) (-> (assoc :fitness-score (:fitness_score e))
-                                                 (dissoc :fitness_score))
-                          true (assoc :domain-coverage
-                                      (let [v (some-> (:domain_coverage e) keyword)]
-                                        (if (contains? domain-coverage-values v)
-                                          v
-                                          :unknown)))
-                          true (assoc :domain-label (:domain_label e))
-                          true (assoc :domain-reasoning (:domain_reasoning e))
-                          true (dissoc :domain_coverage :domain_label :domain_reasoning)
-                          true (select-keys [:document-id :reasoning :fitness-score
-                                              :domain-coverage :domain-label :domain-reasoning])))
-                      parsed))
-        valid (when (sequential? canon)
-                (filterv #(m/validate schemas/reranked-result %) canon))]
-    (when (and (sequential? canon)
-               (not= (count canon) (count (or valid []))))
-      (u/log :ai.obney.orc.ontology.core.reranker/rerank-dropped-malformed-entries
-              :raw-count (count canon)
-              :valid-count (count valid)))
-    valid))
+  "Join the reranker's typed reply from a SUCCESSFUL execution result into
+   canonical entries, mapping each entry's `:position` to the candidate at that
+   position in `candidates`, in the order they were offered. Each entry carries
+   that candidate's `:document-id` (taken from the offered candidate, never from
+   the model) and its `:position`; its keys become kebab-case, and the
+   reply-level :domain_label and :domain_description ride on every entry.
+   Pure over the result map; there is no text to parse. An entry whose
+   :domain_coverage is not one of the four values (or is absent) reads as
+   :unknown. Entries that fail `schemas/reranked-result` are dropped and
+   logged.
+
+   A ranking that fails `check-ranking` is a reranker failure: an empty vector
+   whose metadata `:rerank-invalid` holds the failure, logged with the positions
+   named. Callers that test `(seq …)` take their fallback path, as for a
+   timeout. Candidates the ranking leaves out are logged with their count."
+  [result candidates]
+  (let [outputs (:outputs result)
+        ranked (:ranked outputs)
+        label (:domain_label outputs)
+        description (:domain_description outputs)
+        offered (count candidates)
+        positions (when (sequential? ranked) (mapv :position ranked))
+        failure (cond
+                  (not (sequential? ranked)) nil
+                  (> offered rerank-hard-cap) {:reason :more-candidates-than-positions
+                                               :positions positions :offered offered
+                                               :out-of-range [] :duplicates []}
+                  :else (check-ranking positions offered))]
+    (if failure
+      (do (u/log :ai.obney.orc.ontology.core.reranker/rerank-ranking-unusable
+                 :reason (:reason failure)
+                 :positions (:positions failure)
+                 :offered offered)
+          (with-meta [] {:rerank-invalid failure}))
+      (let [canon (when (sequential? ranked)
+                    (mapv (fn [e]
+                            {:position (:position e)
+                             :document-id (:document-id (nth candidates (dec (:position e))))
+                             :reasoning (:reasoning e)
+                             :fitness-score (:fitness_score e)
+                             :domain-coverage (let [v (some-> (:domain_coverage e) name keyword)]
+                                                (if (contains? domain-coverage-values v) v :unknown))
+                             :domain-label label
+                             :domain-description description
+                             :domain-reasoning (:domain_reasoning e)})
+                          ranked))
+            valid (when (sequential? canon)
+                    (filterv #(m/validate schemas/reranked-result %) canon))]
+        (when (and (sequential? canon)
+                   (not= (count canon) (count (or valid []))))
+          (u/log :ai.obney.orc.ontology.core.reranker/rerank-dropped-malformed-entries
+                  :raw-count (count canon)
+                  :valid-count (count valid)))
+        (when (and (sequential? valid) (< (count valid) offered))
+          (u/log :ai.obney.orc.ontology.core.reranker/rerank-left-candidates-unranked
+                  :offered offered
+                  :ranked (count valid)
+                  :unranked (- offered (count valid))))
+        valid))))
 
 (defn reranker-rerank!
   "Invoke the reranker workflow with (query, intent, candidates).
@@ -6823,9 +3163,10 @@ per input candidate."))
   (let [budget-ms (resolve-timeout-ms ctx timeout-ms)
         resolved-model (resolve-model ctx model)
         sheet-id (orc/build-workflow! ctx (reranker-workflow resolved-model))
+        offered  (vec candidates)
         inputs   {:query query
                   :intent intent
-                  :candidates candidates
+                  :candidates (into [] (map-indexed (fn [i c] (assoc c :position (inc i)))) offered)
                   :existing-domain-labels (or existing-domain-labels [])}
         result   (loop [attempt 0]
                    (let [r (orc/execute ctx sheet-id inputs :timeout-ms budget-ms)]
@@ -6841,13 +3182,14 @@ per input candidate."))
       (u/log :ai.obney.orc.ontology.core.reranker/rerank-workflow-failed
               :status (:status result)
               :error (:error result)
+              :terminal-reason (:terminal-reason result)
               :duration-ms (:duration-ms result)))
     (case (:status result)
       :timeout (do (u/log :ai.obney.orc.ontology.core.reranker/rerank-timeout-exhausted
                            :timeout-ms budget-ms
                            :attempts (inc max-timeout-retries))
                    timed-out-result)
-      :success (parse-reranked-json result)
+      :success (parse-reranked-json result offered)
       nil)))
 
 ;; --- Task classifier ---
@@ -6856,13 +3198,9 @@ per input candidate."))
   (#'reranker-rerank!
    ctx opts))
 
-(defn- existing-domain-families* [ctx]
+(defn- existing-domain-families* [ctx task-text]
   ((integrations/capability :ontology :existing-domain-families)
-   ctx))
-
-(defn- hybrid-search* [ctx opts]
-  ((integrations/capability :ontology :hybrid-search)
-   ctx opts))
+   ctx task-text))
 
 ;; --- Reranker ---
 
@@ -6920,14 +3258,13 @@ per input candidate."))
        "  new     — when no candidate is the same family (at least one axis differs from every "
        "candidate)\n"
        "  unknown — when you cannot tell from what is shown\n\n"
-       "Respond with a JSON object with EXACTLY these five keys:\n"
-       "  {\"merge_reasoning\": \"<name the candidate compared; state what is shared and what "
-       "differs in subject matter and output kind>\",\n"
-       "   \"subject_matter_same\": \"yes\"|\"no\"  (for the candidate you compared, at its own level),\n"
-       "   \"output_kind_same\": \"yes\"|\"no\"  (for the candidate you compared),\n"
-       "   \"verdict\": \"same\"|\"new\"|\"unknown\",\n"
-       "   \"family\": \"<the compared candidate's id when verdict is same, otherwise null>\"}\n"
-       "No surrounding prose, no code fences."))
+       "Answer with EXACTLY these five fields, in this order:\n"
+       "  \"merge_reasoning\" — name the candidate compared; state what is shared and what "
+       "differs in subject matter and output kind\n"
+       "  \"subject_matter_same\" — yes or no (for the candidate you compared, at its own level)\n"
+       "  \"output_kind_same\" — yes or no (for the candidate you compared)\n"
+       "  \"verdict\" — same, new or unknown\n"
+       "  \"family\" — the compared candidate's id when verdict is same, otherwise null"))
 
 (defn- domain-family-merge-workflow-name
   "Same deterministic-sheet-identity reasoning as `reranker-workflow-name`:
@@ -6943,43 +3280,31 @@ per input candidate."))
    (no I/O), mirroring `reranker-workflow`'s shape.
 
    Inputs (blackboard): :task, :reasoning, :candidates
-   Output (one :writes slot): :merge-json — a JSON string (function-calling
-     may hand back a MAP directly; `parse-merge-answer` accepts both — see
-     its docstring for the RS-P3 run-1 parser defect this guards)."
+   Output (five :writes slots, in the order the model is asked for them):
+     :merge_reasoning, :subject_matter_same, :output_kind_same, :verdict,
+     :family. The reply is a declared structured output answered in ORC's
+     strict reply mode (the node names no request mode), so each answer
+     arrives typed: the axis answers and the verdict as keywords, :family a
+     string or nil. Nothing is parsed out of text."
   [model]
   (orc/workflow (domain-family-merge-workflow-name model)
     (orc/blackboard
-      {:task       :string
-       :reasoning  :string
-       :candidates [:vector family-schema]
-       :merge-json :string})
+      {:task                :string
+       :reasoning           :string
+       :candidates          [:vector family-schema]
+       :merge_reasoning     :string
+       :subject_matter_same [:enum :yes :no]
+       :output_kind_same    [:enum :yes :no]
+       :verdict             [:enum :same :new :unknown]
+       :family              [:maybe :string]})
 
     (orc/llm "merge"
       :model model
       :instruction family-merge-instruction
       :reads [:task :reasoning :candidates]
-      :writes [:merge-json]
+      :writes [:merge_reasoning :subject_matter_same :output_kind_same :verdict :family]
       :options {:max-retries 3
-                :retry-delay-ms [500 1500 3000]
-                :use-function-calling? true})))
-
-(defn- parse-merge-answer
-  "CV-C: the merge workflow's structured answer arrives either as a MAP
-   (function calling — the shipped path) or as a JSON STRING. Accept both:
-   RS-P3 run 1 expected a string only and silently dropped 16 valid map
-   verdicts, every one counted as :unknown
-   (`development/bench/ood-stress-results/rs-p3-family-merge-probe/FINDINGS.md`,
-   'Run 1 (parser defect)'). A malformed/unparseable answer returns nil —
-   the caller reads that as verdict :unknown, never coerced."
-  [raw]
-  (cond
-    (map? raw) (into {} (map (fn [[k v]] [(keyword (name k)) v])) raw)
-    (string? raw)
-    (let [s (.indexOf raw "{") e (.lastIndexOf raw "}")]
-      (when (and (>= s 0) (> e s))
-        (try (json/read-str (subs raw s (inc e)) :key-fn keyword)
-             (catch Throwable _ nil))))
-    :else nil))
+                :retry-delay-ms [500 1500 3000]})))
 
 (defn combine-merge-verdict
   "The judge's verdict, held to its own two axis answers. A \"same\" stands only
@@ -6991,7 +3316,8 @@ per input candidate."))
    axis answers are the judge's structured output, not a reading of its prose.
    :new and :unknown pass through; anything out of set is :unknown."
   [verdict-kind subject-matter-same output-kind-same]
-  (let [axis (fn [v] ({"yes" :yes "no" :no} (some-> v str str/trim str/lower-case)))
+  (let [axis (fn [v] ({"yes" :yes "no" :no}
+                      (some-> (if (keyword? v) (name v) v) str str/trim str/lower-case)))
         sm (axis subject-matter-same)
         ok (axis output-kind-same)]
     (case verdict-kind
@@ -7040,18 +3366,14 @@ per input candidate."))
       (do (u/log :ai.obney.orc.ontology.core.reranker/merge-family-workflow-failed
                   :status (:status result)
                   :error (:error result)
+                  :terminal-reason (:terminal-reason result)
                   :duration-ms (:duration-ms result))
           {:kind :unknown :family nil :reasoning nil :usage nil})
-      (let [parsed (parse-merge-answer (get-in result [:outputs :merge-json]))
+      (let [parsed (:outputs result)
             verdict-kind (some-> (:verdict parsed) name keyword)
             kind (combine-merge-verdict verdict-kind
                                         (:subject_matter_same parsed)
                                         (:output_kind_same parsed))]
-        (when (nil? verdict-kind)
-          (u/log :ai.obney.orc.ontology.core.reranker/merge-answer-unparseable
-                  :raw-preview (let [raw (get-in result [:outputs :merge-json])]
-                                (cond (string? raw) (subs raw 0 (min 200 (count raw)))
-                                      (some? raw) (pr-str raw)))))
         (cond-> {:kind kind :family nil :reasoning nil :usage (:usage result)}
           (:family parsed) (assoc :family (:family parsed))
           (:merge_reasoning parsed) (assoc :reasoning (:merge_reasoning parsed)))))))
@@ -7086,8 +3408,8 @@ per input candidate."))
 
 (def classify-retrieval-k
   "The classifier's retrieval :k — AND the bound on the audited pre-gate
-   ranking snapshot (:ranked-candidates on :ontology/task-classified /
-   :ontology/task-classification-deferred; the schemas' {:max 5} mirrors
+   ranking snapshot (:ranked-candidates on :classification/task-classified /
+   :classification/task-classification-deferred; the schemas' {:max 5} mirrors
    this number). One value so the retrieval and the audit bound cannot
    drift apart."
   5)
@@ -7154,20 +3476,28 @@ per input candidate."))
       (keep (fn [child-uri]
               (let [child-id (uri->target-id child-uri)]
                 (when (non-family-child? ctx child-id)
-                  (let [tree-class-desc (get-description ctx :tree-class child-id)
-                        scope (if tree-class-desc :tree-class :tree-fingerprint)
-                        desc (or tree-class-desc
-                                 (get-description ctx :tree-fingerprint child-id))]
-                    (when desc
-                      {:target-id child-id
-                       :scope scope
-                       :description desc})))))
+                (let [tree-class-desc (get-description ctx :tree-class child-id)
+                      scope (if tree-class-desc :tree-class :tree-fingerprint)
+                      desc (or tree-class-desc
+                               (get-description ctx :tree-fingerprint child-id))]
+                  (when desc
+                    {:target-id child-id
+                     :scope scope
+                     :description desc})))))
             child-uris))))
 
 (defn- pick-best-child
   "Re-rank a candidate list of children against the caller's intent.
    Returns {:target-id :fitness-score :reasoning} for the best child
-   that meets the auto-classify threshold, or nil if no child does.
+   that meets the auto-classify threshold, or nil if no child does. When the
+   reranker answered but its ranking named no usable offered child, returns
+   {:rerank-failure <the failure>} instead: that is a reranker failure, not
+   'no child met the threshold'. A reranker timeout is
+   {:rerank-failure {:reason :timeout}} and a reranker that returned nothing
+   (a nil, failed execution) is {:rerank-failure {:reason :no-result}}.
+   'No children' and 'top child below the threshold' stay nil. The best child is the one whose document-id
+   the top entry carries; `parse-reranked-json` takes that id from the child
+   offered at the position the reranker named, never from the model.
 
    RR-2: `model` is an OPTIONAL reranker :model override, threaded
    straight through to `rerank!`'s own :model opt — nil is a no-op.
@@ -7195,14 +3525,24 @@ per input candidate."))
                                  :candidates candidates
                                  :model model})
           top-1 (first reranked)]
-      (when (and top-1 (>= (or (:fitness-score top-1) 0.0) threshold))
-        (let [matching (some (fn [c]
-                               (when (= (str (:target-id c)) (:document-id top-1))
-                                 c))
-                             children)]
-          {:target-id (:target-id matching)
-           :fitness-score (:fitness-score top-1)
-           :reasoning (or (:reasoning top-1) "")})))))
+      (cond
+        (timed-out? reranked)
+        {:rerank-failure {:reason :timeout}}
+
+        (nil? reranked)
+        {:rerank-failure {:reason :no-result}}
+
+        :else
+        (if-let [failure (:rerank-invalid (meta reranked))]
+          {:rerank-failure failure}
+          (when (and top-1 (>= (or (:fitness-score top-1) 0.0) threshold))
+            (let [matching (some (fn [c]
+                                   (when (= (str (:target-id c)) (:document-id top-1))
+                                     c))
+                                 children)]
+              {:target-id (:target-id matching)
+               :fitness-score (:fitness-score top-1)
+               :reasoning (or (:reasoning top-1) "")})))))))
 
 (defn walk-down-from
   "Descend the tree-class hierarchy from `current` until a leaf is
@@ -7210,7 +3550,11 @@ per input candidate."))
    threshold.
 
    Returns {:assigned-tree-id :confidence :reasoning :parent-tree-id
-            :was-fresh-mint?}.
+            :was-fresh-mint?}. When the reranker fails while choosing among
+   the children of the current class (a timeout, no result, an unusable
+   ranking), at any depth, the walk stops at the current class (already
+   matched, so already assigned, nothing minted) and the result also carries
+   :rerank-failure and :walk-down-stopped {:at <target-id> :failure <map>}.
 
    Specificity-threshold is the ENTRY gate (handled by `classify-task`
    before invoking this fn); it does not affect mid-walk behavior. Once
@@ -7256,6 +3600,16 @@ per input candidate."))
         :else
         (let [best (pick-best-child ctx intent children auto-threshold model)]
           (cond
+            (:rerank-failure best)
+            {:assigned-tree-id (:target-id current)
+             :confidence (:fitness-score current)
+             :reasoning (walk-down-stopped-reasoning (:target-id current) (:rerank-failure best))
+             :parent-tree-id parent-id
+             :was-fresh-mint? false
+             :rerank-failure (:rerank-failure best)
+             :walk-down-stopped {:at (:target-id current)
+                                 :failure (:rerank-failure best)}}
+
             (nil? best)
             (if (pos? depth)
               {:assigned-tree-id (random-uuid)
@@ -7284,43 +3638,18 @@ per input candidate."))
   [c]
   (some-> c :document-metadata :target-id coerce-to-uuid))
 
-(def ^:private rrf-k
-  "RRF constant, mirrored from graph/compute-rrf-scores (the fusion primitive
-   we mirror here rather than fork, to keep classify-task free of a graph dep)."
-  60)
-
-(defn- rrf-fuse
-  "Mirror of graph/compute-rrf-scores: Reciprocal Rank Fusion over several
-   ranked signal-batches. Each batch is a seq of [id score]; higher score =
-   better rank within its batch. Returns [[id fused-score] ...] sorted desc.
-   Used to FUSE the multi-signal candidate evidence (reranker fitness +
-   ColBERT semantic score) into one ranking — its correct role is fusion, NOT
-   an absolute-similarity gate (the bundle DECISION gates on absolute fitness,
-   see bundle-decision)."
-  [batches]
-  (let [ranked (for [batch batches]
-                 (->> batch
-                      (sort-by second >)
-                      (map-indexed (fn [rank [id _]] [id rank]))))
-        scores (reduce
-                 (fn [acc rl]
-                   (reduce (fn [a [id rank]]
-                             (update a id (fnil + 0.0) (/ 1.0 (+ rrf-k (inc rank)))))
-                           acc rl))
-                 {} ranked)]
-    (->> scores (sort-by val >) vec)))
-
 (defn bundle-decision
   "EL-1b Part 1. Given the retrieved candidates, decide whether a confident
    no-match (:novel) should BUNDLE onto an existing tree-class instead of
    scattering a fresh random-uuid.
 
-   Multi-signal: RRF-fuses the :tree-class candidates' reranker fitness
+   Multi-signal: rank-fuses (the ontology library's fusion) the :tree-class candidates' reranker fitness
    (intent fit, EL-2-grounded) with their ColBERT raw score (semantic /
    description match) to pick the single best :tree-class candidate, then
    gates that winner on ABSOLUTE fitness in the bundle band
-   [bundle-threshold, threshold). (RRF chooses; the absolute fitness gates —
-   pure rank-RRF cannot separate a variant from junk, a prototype finding.)
+   [bundle-threshold, threshold). (Fusion chooses; the absolute fitness gates —
+   pure rank fusion cannot separate a variant from junk, a prototype finding.)
+   A tie on the fused score goes to the better fit.
 
    Returns the existing class's id to bundle onto, or nil to mint fresh.
    Only :tree-class candidates are considered — convergence rides the
@@ -7333,11 +3662,18 @@ per input candidate."))
         sem-by-id (into {} (keep (fn [c] (when-let [id (candidate-class-id c)]
                                            [id (or (:score c) 0.0)]))
                                  tcs))
-        intent-batch (seq fit-by-id)
-        sem-batch    (seq sem-by-id)
-        batches (filterv seq [intent-batch sem-batch])
-        fused (when (seq batches) (rrf-fuse batches))
-        [top-id _] (first fused)
+        ranking (fn [by-id]
+                  (->> by-id (sort-by val >) (mapv (fn [[id _]] {:uri (str id)}))))
+        lists (into {} (filter (comp seq val))
+                    {:fitness (ranking fit-by-id) :match (ranking sem-by-id)})
+        fused (when (seq lists) (ontology-lib/fuse lists))
+        _ (when (:cognitect.anomalies/category fused)
+            (throw (ex-info "Rank fusion of the bundle candidates failed" {:anomaly fused})))
+        id-by-uri (into {} (map (fn [id] [(str id) id])) (keys fit-by-id))
+        top (->> fused
+                 (sort-by (juxt (comp - :score) #(get-in % [:ranks :fitness] Long/MAX_VALUE)))
+                 first)
+        top-id (some-> top :uri id-by-uri)
         fit (get fit-by-id top-id 0.0)]
     (when (and top-id
                (>= fit bundle-threshold)
@@ -7367,38 +3703,11 @@ per input candidate."))
                                  false))))))
              candidates)))
 
-(defn family-candidate?
-  "The `:exclude?` predicate classify-task hands `search-descriptions`: true
-   when `candidate` is a domain family, so search-descriptions drops it
-   BEFORE the granularity-filtered set is handed to `tree-class-representatives`
-   and the reranker's take — never after, when it would already have crowded
-   out a generic seed (families carry specific birth descriptions and outrank
-   them). Same discriminator as `shape-candidates-only` / `family-concept?` —
-   agent-authored provenance, a label that is not its own bare id — via the
-   `:domain-family-parent-fn` seam (default: the real store read). Only
-   :tree-class candidates are ever families; every other axis passes straight
-   through. Fail closed: a failed lookup (or an id that fails to resolve)
-   EXCLUDES the candidate — never lets an unverified class compete.
-   `search-descriptions` caches this predicate per distinct candidate id, so
-   one classification costs at most one read per distinct candidate, not one
-   per axis row."
-  [ctx candidate]
-  (boolean
-    (and (tree-class-candidate? candidate)
-         (let [id (candidate-class-id candidate)]
-           (or (nil? id)
-               (let [family-parent-fn (or (:domain-family-parent-fn ctx) default-domain-family-parent-fn)]
-                 (try (some? (family-parent-fn ctx id))
-                      (catch Throwable t
-                        (u/log :ai.obney.orc.ontology.core.task-classifier/classify-family-exclusion-lookup-failed
-                               :target-id id :error (.getMessage t))
-                        true))))))))
-
 (defn default-newborn?-fn
   "CV-A item 4 (`NewbornFamilyIsMatchableNotSurfaced`) — the real default
-   for the `:newborn?-fn` injected capability: true when `target-id`'s
-   tree-class concept carries agent-authored provenance (a runtime-minted
-   domain family), false for a curated/seeded class and for any read that
+   for the `:newborn?-fn` injected capability: true when `target-id` is a
+   domain family in the learning ontology (a target of class
+   `learning:DomainFamily`, a runtime-minted family), false for a curated/seeded class and for any read that
    cannot be resolved (this seam only governs SURFACING, never an
    identity/mint decision, so it is safe to read a failure as \"not a
    newborn\" rather than deferring the whole classification over it)."
@@ -7406,9 +3715,7 @@ per input candidate."))
   (try
     (boolean
      (when (:event-store ctx)
-       (let [uri (str tree-class-uri-prefix target-id)
-             concept (task-classifier-get-concept-by-uri ctx uri)]
-         (= :agent-authored (:kind (:provenance concept))))))
+       (some? (learning-family-target ctx target-id))))
     (catch Throwable _ false)))
 
 (defn- format-keys [keys]
@@ -7512,15 +3819,13 @@ per input candidate."))
 (defn- default-domain-children-fn
   "The real default for the `:domain-children-fn` injected capability: the
    existing domain children of a :tree-class parent, as
-   {:target-id :domain-label} maps. Reads the parent's narrower concepts
-   (the same graph edge walk-down's own child lookup uses) and each
-   child's CONCEPT :label — RS-3's `:ontology/mint-domain-child` stamps the
-   judged domain label directly onto the child's tree-class concept at
-   birth (RS-P2: the command path, never a description body write — CC-6).
-   A child whose :label is blank, or equals its own id (the generic
-   placeholder `ensure-tree-class-concept!` lazy-creates for an ordinary,
-   non-domain tree-class concept it happens to have as a narrower — never a
-   judged domain label), is excluded — absent -> no children.
+   {:target-id :domain-label} maps. Reads the learning ontology: the
+   `learning:DomainFamily` targets that are `skos:broader` the parent's
+   target, each with the domain label its target carries — RS-3's
+   `:classification/mint-domain-child` records the judged domain label on the
+   family's target at birth (RS-P2: the command path, never a description body
+   write — CC-6). A child whose label is blank, or that is marked
+   undescribed, is excluded — absent -> no children.
 
    Does NOT fail open. A store failure here is not \"no children yet\" —
    reading it that way would mint a fresh sibling for a domain that already
@@ -7530,17 +3835,11 @@ per input candidate."))
    untouched and mints nothing (DomainCoverageIsJudgedNotInferred: what
    cannot be resolved defers and records why)."
   [ctx parent-target-id]
-  (let [parent-uri (str tree-class-uri-prefix parent-target-id)
-        child-uris (or (task-classifier-get-narrower-concepts ctx parent-uri) #{})]
-    (vec
-      (keep (fn [child-uri]
-              (let [child-id (uri->target-id child-uri)
-                    concept (task-classifier-get-concept-by-uri ctx child-uri)
-                    label (:label concept)]
-                (when (and (string? label) (not (str/blank? label))
-                           (not= label (str child-id)))
-                  {:target-id child-id :domain-label label})))
-            child-uris))))
+  (->> (learning-parent-family-concepts ctx parent-target-id)
+       (keep (fn [concept]
+               (when-let [child-id (family-concept-id concept)]
+                 {:target-id child-id :domain-label (:label concept)})))
+       vec))
 
 (defn- domain-deferral
   "RS-2's `:domain-deferral` marker: the domain axis could not be resolved
@@ -7556,42 +3855,118 @@ per input candidate."))
 (defn default-domain-families-fn
   "CV-A item 1 — the real default for the `:domain-families-fn` injected
    capability: every domain family in the tenant, tenant-wide (see
-   `ontology/existing-domain-families`), most-recently-minted first."
+   `ontology/existing-domain-families`): the families nearest the task text the landing put on
+   the context under `:family-task-text` when the host defines the family index, the newest
+   families otherwise."
   [ctx]
-  (existing-domain-families* ctx))
+  (existing-domain-families* ctx (:family-task-text ctx)))
 
-(defn- family-concept?
-  "Same discriminator `default-domain-family-parent-fn` / `existing-domain-
-   families` use: agent-authored provenance, a non-blank :label that is not
-   the concept's own bare id (the generic placeholder an ordinary,
-   non-domain tree-class concept carries as its label)."
-  [concept bare-id]
-  (and concept
-       (= :agent-authored (:kind (:provenance concept)))
-       (string? (:label concept))
-       (not (str/blank? (:label concept)))
-       (not= (:label concept) (str bare-id))))
+(def family-index-id
+  "The id of the derived late-interaction index of the domain families' full descriptions: each
+   family's birth description plus its learned summary. A host defines it in `:ontology/indexes`
+   with `family-index-definition`; without it the nearest-family ranking is the graph signal
+   alone."
+  "orc-domain-families")
+
+(defn family-index-definition
+  "The definition of the family index for a late-interaction `model`: the full description of
+   every `learning:DomainFamily`, its birth `:description` and the learned summary of its Living
+   Description (`[:attributes :living-description :summary]`, the claims assembled from every
+   task that landed on it)."
+  [model]
+  {:kind :late-interaction
+   :fields [:description [:attributes :living-description :summary]]
+   :classes [learning/learning-domain-family-class]
+   :model model})
+
+(def description-index-id
+  "The id of the derived late-interaction index of the learning ontology's Living Descriptions.
+   A host defines it in `:ontology/indexes` with `description-index-definition`; without it a
+   description search finds nothing."
+  "orc-descriptions")
+
+(defn granularity-narrowing
+  "The library class narrowing of a description search's `granularity`, a keyword of
+   `learning/learning-target-classes`, a set of them, or `:all`: `{:classes [...]
+   :exclude-classes [...]}`, with either key absent when it has no entry. A class covers its
+   sub-classes, so `:tree-fingerprint` names `learning:TreeFingerprint` and excludes
+   `learning:BehavioralSubtree`, a sub-class of it, unless `:behavioral-subtree` is wanted too.
+   `:all` is no narrowing."
+  [granularity]
+  (if (= :all granularity)
+    {}
+    (let [wanted (if (set? granularity) granularity #{granularity})
+          classes (mapv (fn [g] (or (get learning/learning-target-classes g)
+                                    (throw (ex-info "Unknown description granularity" {:granularity g}))))
+                        (sort wanted))
+          behaviours (:behavioral-subtree learning/learning-target-classes)]
+      (cond-> {:classes classes}
+        (and (contains? wanted :tree-fingerprint) (not (contains? wanted :behavioral-subtree)))
+        (assoc :exclude-classes [behaviours])))))
+
+(def description-model-settings
+  "The settings of the ColBERT model behind the description index, the ones the retired
+   colbert-service description index ran with: 464 query rows, the measured default of
+   colbert-service's `default-maximum-query-tokens`, and 256-token passages, the old reindex's
+   `:max-document-length`. A host passes them to `ai.obney.ontology.colbert/model`."
+  {:maximum-query-tokens 464 :passage-tokens 256})
+
+(defn description-index-definition
+  "The definition of the description index for a late-interaction `model`: the `:summary` of the
+   Living Description of every learning target that is a description-search document
+   (`learning/description-search-classes`), a workflow's tree summary among them, as a document of
+   its own kind: only a search that names `:workflow`, or none, returns one."
+  [model]
+  {:kind :late-interaction
+   :fields [[:attributes :living-description :summary]]
+   :classes learning/description-search-classes
+   :model model})
+
+(def claim-index-id
+  "The id of the derived late-interaction index of the learning ontology's claims. A host
+   defines it in `:ontology/indexes` with `claim-index-definition`; without it a claim search
+   finds nothing."
+  "orc-claims")
+
+(defn claim-index-definition
+  "The definition of the claim index for a late-interaction `model`: the text of every
+   `learning:DescriptionClaim`, which is the claim's concept description (its content, or its
+   identifier when the content is blank). The model is the description index's, with the same
+   settings."
+  [model]
+  {:kind :late-interaction
+   :fields [:description]
+   :classes [learning/learning-claim-class]
+   :model model})
+
+(def ^:private nearest-families-expand-properties
+  "The hierarchy links, in both of their views: a followed link is a step by the view of the
+   concept it leaves, so the inverse names are followed too."
+  ["skos:broader" "skos:narrower" learning/instance-of-property learning/has-instance-property])
+
+(def ^:private nearest-families-expand-weights
+  "The step weights of the managed hierarchy graph: a step up weighs 0.9 and a step down 0.85,
+   for the family-to-class link and the tree-to-class link alike. `skos:narrower` and
+   `learning:hasInstance` are the inverse views."
+  {"skos:broader" 0.9 "skos:narrower" 0.85
+   learning/instance-of-property 0.9 learning/has-instance-property 0.85})
 
 (defn nearest-families
   "CV-C item 3 (`DomainFamilyMergeIsJudged`) — the nearest EXISTING domain
-   families BY RANK for a would-be mint's merge judge: `ontology/hybrid-
-   search` (graph + embedding, rank-fused) over the tree-class ontology,
-   query text = signature + reasoning, seeded by the RANKING's own
-   :tree-class candidate URIs, filtered to agent-authored family concepts
-   (an ordinary shape class anywhere in the neighbourhood is dropped —
-   never shown to the judge), bounded to merge-candidate-count. Rank order
-   PRESERVED; no score is ever read for a decision (grill C3) — and
-   `:min-similarity` is pinned to 0.0 so hybrid-search's own similarity
-   floor can never silently act as the cutoff the spec forbids ('no
-   similarity cutoff').
+   families BY RANK for a would-be mint's merge judge, read from the learning
+   ontology through the ontology library: a graph signal (`expand` over the
+   hierarchy links from the RANKING's :tree-class candidates, seeded with both
+   the tree class and the observed tree of each id) and, when the context
+   defines `family-index-id`, a meaning signal (late-interaction match
+   on the families' full descriptions, birth plus learned summary, floor 0.0), rank-fused (k 60, equal
+   weights), all in ONE library `search` limited to merge-candidate-count (graph window and meaning window of 2 x limit, meaning floor 0.0). Only families are candidates, by
+   `:classes` at the source (an ordinary shape class anywhere in the neighbourhood is
+   never shown to the judge, and never takes a place in either signal's window).
+   Rank order PRESERVED; no score is ever read for a decision (grill C3) — the
+   0.0 similarity floor admits any family a meaning match reaches, never a
+   cutoff the spec forbids ('no similarity cutoff').
 
-   `:label`/`:description` are re-read from the LIVE event-sourced concept
-   (`get-concept-by-uri`), never taken from hybrid-search's own enrichment:
-   `fuse-and-enrich` resolves :label/:description from the STATIC seed
-   ontology only (`static-ontology/get-concept-by-uri`), which never
-   contains a runtime-minted :tree-class family — trusting it would show
-   the judge every family with a BLANK body (found by reading the
-   retrieval code, not assumed; root-caused rather than routed around).
+   `:label`/`:description` are read from the learning ontology's family target.
 
    CV-D (`DomainFamilyMergeIsJudged`, revised C3'): `:proposed` — the
    family a landing would choose without a judge (a tenant-wide canonical-
@@ -7609,38 +3984,57 @@ per input candidate."))
    as \"no families\"."
   [ctx {:keys [signature reasoning ranking proposed]}]
   (let [merge-candidate-count (or (:merge-candidate-count ctx) default-merge-candidate-count)
+        limit merge-candidate-count
+        oid learning/learning-ontology-id
         seed-uris (into []
                         (comp (filter tree-class-candidate?)
                               (keep candidate-class-id)
-                              (map #(str tree-class-uri-prefix %))
+                              (mapcat #(map (fn [g] (learning-target-uri g %)) [:tree-class :tree-fingerprint]))
                               (distinct))
                         ranking)
         query-text (str/trim (str (or signature "") " " (or reasoning "")))
-        {:keys [results]} (hybrid-search* ctx {:seed-uris seed-uris
-                                               :query-text query-text
-                                               :scope :tree-class
-                                               :min-similarity 0.0
-                                               :limit (* 4 merge-candidate-count)})
+        signals (cond-> #{}
+                  (seq seed-uris) (conj :graph)
+                  (and (contains? (:ontology/indexes ctx) family-index-id)
+                       (not (str/blank? query-text)))
+                  (conj :late-interaction))
+        fused (if (seq signals)
+                (learning-read
+                 (ontology-lib/search ctx oid
+                                      {:seed-uris seed-uris
+                                       :query-text query-text
+                                       :classes [learning/learning-domain-family-class]
+                                       :signals signals
+                                       :late-interaction-index family-index-id
+                                       :graph-options {:properties nearest-families-expand-properties
+                                                       :direction :both
+                                                       :decay 0.6
+                                                       :max-depth 2
+                                                       :min-activation 0.01
+                                                       :weights nearest-families-expand-weights}
+                                       :min-scores {:late-interaction 0.0}
+                                       :windows {:graph (* 2 limit) :late-interaction (* 2 limit)}
+                                       :limit limit})
+                 [])
+                [])
+        family-of (fn [concept]
+                    (when (and (map? concept)
+                               (= learning/learning-domain-family-class (:entity-type concept))
+                               (family-concept-id concept))
+                      {:id (learning-target-uri->target-id (:uri concept))
+                       :label (:label concept) :description (:description concept)}))
+        family (fn [id]
+                 (when-let [concept (learning-family-concept ctx id)]
+                   {:id id :label (:label concept) :description (:description concept)}))
         found (into []
-                    (comp (keep (fn [{:keys [uri]}]
-                                  (let [id (uri->target-id uri)
-                                        concept (task-classifier-get-concept-by-uri ctx uri)]
-                                    (when (family-concept? concept id)
-                                      {:id id
-                                       :label (:label concept)
-                                       :description (:description concept)}))))
+                    (comp (keep family-of)
                           (take merge-candidate-count))
-                    results)]
+                    fused)]
     (if (or (nil? proposed) (some #(= proposed (:id %)) found))
       found
-      (let [proposed-uri (str tree-class-uri-prefix proposed)
-            proposed-concept (task-classifier-get-concept-by-uri ctx proposed-uri)]
-        (if (family-concept? proposed-concept proposed)
-          (into [{:id proposed
-                  :label (:label proposed-concept)
-                  :description (:description proposed-concept)}]
-                (take (dec merge-candidate-count) found))
-          found)))))
+      (if-let [proposed-family (family proposed)]
+        (into [proposed-family] (take (dec merge-candidate-count) found))
+        found))))
 
 (defn default-domain-merge-fn
   "CV-C (`DomainFamilyMergeIsJudged`) — the seam's real default: retrieves
@@ -7902,7 +4296,7 @@ per input candidate."))
     (if-not canonical-label
       (assign-domain-child ctx base parent-id verdict signature candidates)
       (let [families-fn (or (:domain-families-fn ctx) default-domain-families-fn)
-            fetch (try {:families (or (families-fn ctx) [])}
+            fetch (try {:families (or (families-fn (assoc ctx :family-task-text signature)) [])}
                        (catch Throwable t
                          (u/log :ai.obney.orc.ontology.core.task-classifier/domain-families-lookup-failed :error (.getMessage t))
                          {:failed? true}))
@@ -7946,7 +4340,7 @@ per input candidate."))
    function first asked whether the assigned class was itself a family and,
    if so, rewrote the result into a match on the family's OWN parent shape.
    Now `search-descriptions` excludes every family from the ranking
-   (`family-candidate?`, passed as classify-task's own `:exclude?`) and
+   (the search's own `:exclude-classes`) and
    walk-down excludes them from its children (`get-tree-class-children`'s
    `non-family-child?`), so neither route can ever hand this function a
    family as the assigned class — the lookup and rewrite are UNREACHABLE
@@ -7961,7 +4355,7 @@ per input candidate."))
                                (= :tree-class (-> top-1 :document-metadata :granularity)))]
     (if tree-class-match?
       (run-domain-axis-for-match ctx result candidates
-                                 (select-keys top-1 [:domain-coverage :domain-label :domain-reasoning])
+                                 (select-keys top-1 [:domain-coverage :domain-label :domain-reasoning :domain-description])
                                  threshold signature)
       result)))
 
@@ -8292,46 +4686,114 @@ per input candidate."))
      :cos-good-sans-content  (:cos-good sans-content)
      :positive-signal applied}))
 
-(defn- resolve-colbert-fns
-  "Lazily resolve the colbert interface fns the :colbert backend needs.
-   Returns {:rerank <var> :normalize <var> :ceiling <var>} when the colbert
-   component is on the classpath, nil otherwise. Resolving VARS (not fn values)
-   preserves with-redefs / re-def semantics — a var call derefs at invocation
-   time, exactly like the previous static `colbert/rerank` call.
+(def domain-penalty-model-settings
+  "The settings of the late-interaction model behind the domain penalty, the ones the retired
+   colbert-service penalty rerank ran with: 464 query rows (the configured default of
+   colbert-service's `default-maximum-query-tokens`) and documents kept WHOLE (no passage
+   split, cut at the document length). A host passes them to
+   `ai.obney.ontology.colbert/model` and puts the model in the context as
+   `:domain-penalty-model`."
+  {:maximum-query-tokens 464 :split? false})
 
-   CC-27: `:ceiling` is CC-25's `results-maxsim-ceiling` — the ceiling of the
-   encoding that produced a result collection, read off its truncation-report
-   metadata. The :linear/:sigmoid scorer paths normalize against IT when
-   `:colbert-norm {:max-score nil}` is configured (the process default is only
-   its own loud, no-identity fallback)."
-  []
-  (let [rerank    (integrations/capability :colbert :rerank)
-        normalize (integrations/capability :colbert :normalize-colbert-score)
-        ceiling   (integrations/capability :colbert :results-maxsim-ceiling)]
-    (when (and rerank normalize ceiling)
-      {:rerank rerank :normalize normalize :ceiling ceiling})))
+(defn penalty-model-rerank
+  "Rerank `documents` against `query` in memory through the context's `:domain-penalty-model`,
+   a late-interaction model: the library's `score-texts` encodes the query once, the documents
+   in one call, and scores each document by exact MaxSim over its passages. The result is what the
+   retired colbert-service `rerank` returned: `[{:content doc :score s :rank i}]`, sorted by
+   score descending (ties keep the documents' order), the top `k` (default all), `:rank`
+   1-based. The collection carries `:query-truncation` as metadata: the encoding's
+   `:maximum-query-tokens` (its query rows, the ceiling of every score) and, when the
+   encoding reports one, the rest of its truncation report."
+  [ctx {:keys [query documents k]}]
+  (let [model (:domain-penalty-model ctx)
+        k (or k (count documents))
+        {:keys [scores truncation query-rows]} (li/score-texts model query (vec documents))]
+    (with-meta
+      (->> (map (fn [doc score] {:content doc :score score}) documents scores)
+           (sort-by :score >)
+           (take k)
+           (map-indexed (fn [i result] (assoc result :rank (inc i))))
+           vec)
+      {:query-truncation (merge truncation {:maximum-query-tokens query-rows})})))
+
+(defn- maxsim-ceiling
+  "The MaxSim ceiling when no encoding identity exists: the penalty model's configured query
+   rows."
+  ^double []
+  (double (:maximum-query-tokens domain-penalty-model-settings)))
+
+(defn results-maxsim-ceiling
+  "The MaxSim ceiling OF THE ENCODING THAT PRODUCED `results`: the `:maximum-query-tokens` of
+   the collection's `:query-truncation` metadata, the row count of that very encoding. Falls
+   back to the configured default (`domain-penalty-model-settings`) when the collection carries
+   no report, and the fallback is logged, never silent. A double, as colbert-service's was."
+  ^double [results]
+  (if-let [limit (get-in (meta results) [:query-truncation :maximum-query-tokens])]
+    (double limit)
+    (let [fallback (maxsim-ceiling)]
+      (u/log :ai.obney.orc.ontology.core.domain-penalty/maxsim-ceiling-from-process-default
+             :reason :no-truncation-report-on-results
+             :result-count (count results)
+             :process-default-ceiling fallback)
+      fallback)))
+
+(defn normalize-colbert-score
+  "Normalize a raw MaxSim score to the 0-1 range.
+     :max-score - the ceiling (default: the penalty model's configured query rows; an explicit
+                  nil also falls back to it, and the fallback is logged, because callers
+                  holding an encoding identity pass that encoding's own ceiling via
+                  `results-maxsim-ceiling`)
+     :method    - :linear (default; clamp score/ceiling) or :sigmoid"
+  [score & {:keys [max-score method] :or {method :linear}}]
+  (let [max-score (double (or max-score
+                              (let [fallback (maxsim-ceiling)]
+                                (u/log :ai.obney.orc.ontology.core.domain-penalty/normalize-score-process-default-fallback
+                                       :score (double score)
+                                       :process-default-ceiling fallback)
+                                fallback)))]
+    (case method
+      :linear
+      (min 1.0 (max 0.0 (/ (double score) max-score)))
+
+      :sigmoid
+      (let [x (- (/ (double score) max-score) 0.5)]
+        (/ 1.0 (+ 1.0 (Math/exp (* -10.0 x)))))
+
+      (min 1.0 (max 0.0 (/ (double score) max-score))))))
+
+(defn- resolve-colbert-fns
+  "The scoring fns the :colbert backend needs, for a context. Returns
+   {:rerank <var> :normalize <var> :ceiling <var>} when the context holds a
+   `:domain-penalty-model`, nil otherwise. Resolving VARS (not fn values) preserves
+   with-redefs semantics.
+
+   CC-27: `:ceiling` is `results-maxsim-ceiling` — the ceiling of the encoding that produced a
+   result collection, read off its truncation-report metadata. The :linear/:sigmoid scorer
+   paths normalize against IT when `:colbert-norm {:max-score nil}` is configured."
+  [ctx]
+  (when (some? (:domain-penalty-model ctx))
+    {:rerank #'penalty-model-rerank
+     :normalize #'normalize-colbert-score
+     :ceiling #'results-maxsim-ceiling}))
 
 (def ^:dynamic *colbert-resolver*
-  "The INJECTABLE resolver seam (defaults to the registered ColBERT provider).
-   A fn of no args returning {:rerank <ifn> :normalize <ifn>} or nil when the
-   colbert component is absent. Tests bind this to (constantly nil) to
-   simulate 'colbert not on the classpath', or to a fake-returning resolver
-   to drive the present path deterministically."
+  "The INJECTABLE resolver seam. A fn of the context returning
+   {:rerank <ifn> :normalize <ifn> :ceiling <ifn>}, or nil when the context has no
+   `:domain-penalty-model`. Tests bind this to (constantly nil) to simulate the model's absence,
+   or to a fake-returning resolver to drive the present path deterministically."
   resolve-colbert-fns)
 
 (defn- colbert-unavailable-ex
-  "The precise, loud-at-the-source error for 'colbert explicitly requested but
-   not on the classpath'."
+  "The precise, loud-at-the-source error for 'colbert explicitly requested but the context has
+   no domain-penalty model'."
   []
   (ex-info
-   (str "Domain-penalty scorer :colbert was requested, but the colbert component "
-        "(ai.obney.orc.colbert.interface) is not on the classpath. The shipped "
-        "orc-ontology project deliberately excludes colbert (and its Python-venv "
-        "bridge) so ontology runs venv-free. Either add the orc-colbert package "
-        "to your classpath, or configure {:scorer :embedding} (the embed+cosine "
-        "backend) in :domain-penalty-config.")
+   (str "Domain-penalty scorer :colbert was requested, but the context has no "
+        ":domain-penalty-model (a late-interaction model, such as the ColBERT companion's, "
+        "that the host puts in the context). Either supply one, or configure "
+        "{:scorer :embedding} (the embed+cosine backend) in :domain-penalty-config.")
    {:error :colbert-unavailable
-    :missing-component 'ai.obney.orc.colbert.interface
+    :missing-context-key :domain-penalty-model
     :requested-scorer :colbert
     :alternative {:scorer :embedding}}))
 
@@ -8369,42 +4831,33 @@ per input candidate."))
                                   substitution (graceful degradation, matching
                                   every other ontology->colbert touchpoint)."
   [ctx config colbert-ctor embedding-ctor]
-  (if (*colbert-resolver*)
+  (if (*colbert-resolver* ctx)
     (colbert-ctor)
     (if (scorer-explicit? ctx config)
       (throw (colbert-unavailable-ex))
       (do (u/log :ai.obney.orc.ontology.core.domain-penalty/colbert-unavailable-fallback
                   :requested-scorer :colbert
                   :selected-scorer :embedding
-                  :reason "colbert component not on the classpath; default config degrades to the :embedding backend")
+                  :reason "context has no :domain-penalty-model; default config degrades to the :embedding backend")
           (embedding-ctor)))))
 
 ;; --- Embedding ---
 
-(defn dot-product
-  "Compute dot product of two vectors."
+(defn- penalty-cosine
+  "Cosine of two vectors by the library's; vectors that cannot be compared give 0.0."
   [a b]
-  (reduce + (map * a b)))
-
-(defn magnitude
-  "Compute magnitude (L2 norm) of a vector."
-  [v]
-  (Math/sqrt (reduce + (map #(* % %) v))))
-
-(defn embedding-cosine-similarity
-  "Compute cosine similarity between two vectors.
-
-   Returns:
-     Similarity score in range [-1, 1], or 0.0 if either vector is zero."
-  [a b]
-  (let [dot (dot-product a b)
-        mag-a (magnitude a)
-        mag-b (magnitude b)]
-    (if (or (zero? mag-a) (zero? mag-b))
-      0.0
-      (/ dot (* mag-a mag-b)))))
+  (or (ontology-lib/cosine-similarity a b) 0.0))
 
 ;; --- Domain penalty ---
+
+(defn- penalty-embed-fn
+  "The embed function of the :embedding backend: the host's embedder (one text per call; opts
+   ignored, since the host's embedder is its own model) when the context has one, else the
+   default path, embedding-embed-text."
+  [ctx]
+  (if-let [host (:domain-penalty-embedder ctx)]
+    (fn ([s] (embed-one host s)) ([s _opts] (embed-one host s)))
+    embedding-embed-text))
 
 (defn- max-cos
   "MAX cosine of the task embedding against a collection of strings. Embeds each
@@ -8417,7 +4870,7 @@ per input candidate."))
                   (remove (fn [s] (or (nil? s) (str/blank? s))))
                   (keep (fn [s]
                           (when-let [e (embed-fn s)]
-                            (embedding-cosine-similarity task-embedding e)))))]
+                            (penalty-cosine task-embedding e)))))]
     (if (seq vals) (apply max vals) 0.0)))
 
 (defn embedding-scorer
@@ -8575,7 +5028,7 @@ per input candidate."))
    :max-score flows to norm-fn as-is, exactly as before CC-27 (injected
    norm-fn stubs own their ceiling semantics)."
   ([ctx config]
-   (let [{:keys [rerank normalize ceiling]} (or (*colbert-resolver*)
+   (let [{:keys [rerank normalize ceiling]} (or (*colbert-resolver* ctx)
                                                 (throw (colbert-unavailable-ex)))]
      (colbert-scorer ctx config
                      (fn [opts] (rerank ctx opts))
@@ -8629,14 +5082,14 @@ per input candidate."))
    (EL-5.1 — one call for the whole batch)."
   [ctx {:keys [scorer] :or {scorer (:scorer default-penalty-config)} :as config}]
   (case scorer
-    :embedding (embedding-scorer config)
+    :embedding (embedding-scorer config (penalty-embed-fn ctx))
     :colbert   (colbert-backend-or-degrade ctx config
                                            #(colbert-scorer ctx config)
-                                           #(embedding-scorer config))
+                                           #(embedding-scorer config (penalty-embed-fn ctx)))
     (do (u/log :ai.obney.orc.ontology.core.domain-penalty/unknown-scorer :scorer scorer :falling-back-to :colbert)
         (colbert-backend-or-degrade ctx config
                                     #(colbert-scorer ctx config)
-                                    #(embedding-scorer config)))))
+                                    #(embedding-scorer config (penalty-embed-fn ctx))))))
 
 (defn- distinct-guards
   "All DISTINCT non-blank guard strings across the candidate set, split into the
@@ -8700,7 +5153,7 @@ per input candidate."))
    colbert-unavailable ex-info when the component is absent (make-scorer /
    make-batch-scorer own the default-config graceful degradation)."
   ([ctx config]
-   (let [{:keys [rerank normalize ceiling]} (or (*colbert-resolver*)
+   (let [{:keys [rerank normalize ceiling]} (or (*colbert-resolver* ctx)
                                                 (throw (colbert-unavailable-ex)))]
      (batch-colbert-scorer ctx config
                            (fn [opts] (rerank ctx opts))
@@ -8749,7 +5202,7 @@ per input candidate."))
                  score-map (into {}
                                  (keep (fn [s]
                                          (when-let [e (embed s)]
-                                           [s (embedding-cosine-similarity task-emb e)])))
+                                           [s (penalty-cosine task-emb e)])))
                                  docs)]
              (candidate-cosines-fn score-map config))))))))
 
@@ -8760,14 +5213,14 @@ per input candidate."))
    the deterministic stub rerank-fn / embed-fn). Mirrors make-scorer's selection."
   [ctx {:keys [scorer] :or {scorer (:scorer default-penalty-config)} :as config}]
   (case scorer
-    :embedding (batch-embedding-scorer config)
+    :embedding (batch-embedding-scorer config (penalty-embed-fn ctx))
     :colbert   (colbert-backend-or-degrade ctx config
                                            #(batch-colbert-scorer ctx config)
-                                           #(batch-embedding-scorer config))
+                                           #(batch-embedding-scorer config (penalty-embed-fn ctx)))
     (do (u/log :ai.obney.orc.ontology.core.domain-penalty/unknown-scorer :scorer scorer :falling-back-to :colbert)
         (colbert-backend-or-degrade ctx config
                                     #(batch-colbert-scorer ctx config)
-                                    #(batch-embedding-scorer config)))))
+                                    #(batch-embedding-scorer config (penalty-embed-fn ctx))))))
 
 (defn- variant-record
   "The {cos-avoid, cos-good, penalty} record for ONE shadowed positive-signal
@@ -9030,1052 +5483,6 @@ per input candidate."))
      (log-penalty-pass! stamped config)
      (vec (sort-by (fn [c] (or (:fitness-score c) -1.0)) > stamped)))))
 
-;; --- Entity resolver ---
-
-(defn normalize-label
-  "Normalize a label for exact matching.
-   Matches Python: label.lower().strip().replace('-', ' ').replace('_', ' ')"
-  [label]
-  (when label
-    (-> label
-        str/lower-case
-        str/trim
-        (str/replace #"[-_]" " ")
-        (str/replace #"\s+" " "))))
-
-(defn group-by-entity-type
-  "Group concepts by entity-type for blocking optimization.
-   Returns: {entity-type -> [concepts...]}"
-  [concepts]
-  (group-by :entity-type concepts))
-
-(defn concepts-from-different-sources?
-  "Check if two concepts come from different sources.
-   Only match across sources - same source means different entities."
-  [concept1 concept2]
-  (not= (:source-id concept1) (:source-id concept2)))
-
-(defn find-exact-matches-in-block
-  "Find exact matches within a block of same-type concepts.
-   Only matches concepts from different sources.
-
-   Returns: [{:source1-uri :source2-uri :similarity-score 1.0 :match-type 'exact'}]"
-  [concepts]
-  (let [normalized-labels
-        (fn [concept]
-          (->> (cons (:label concept) (:alt-labels concept))
-               (keep normalize-label)
-               (remove str/blank?)
-               set))]
-    (->> (for [c1 concepts
-               c2 concepts
-               :when (and (concepts-from-different-sources? c1 c2)
-                          (neg? (compare (:uri c1) (:uri c2)))
-                          (seq (set/intersection (normalized-labels c1)
-                                                 (normalized-labels c2))))]
-           {:source1-uri (:uri c1)
-            :source2-uri (:uri c2)
-            :similarity-score 1.0
-            :match-type "exact"})
-         vec)))
-
-(defn entity-resolver-cosine-similarity
-  "Compute cosine similarity between two embedding vectors."
-  [v1 v2]
-  (when (and v1 v2 (= (count v1) (count v2)) (pos? (count v1)))
-    (let [dot-product (reduce + (map * v1 v2))
-          norm1 (Math/sqrt (reduce + (map #(* % %) v1)))
-          norm2 (Math/sqrt (reduce + (map #(* % %) v2)))]
-      (if (and (pos? norm1) (pos? norm2))
-        (/ dot-product (* norm1 norm2))
-        0.0))))
-
-(defn find-semantic-matches-in-block
-  "Find semantic matches within a block using embeddings.
-   Only matches concepts from different sources and above threshold.
-
-   Args:
-     concepts - Vector of concepts with :embedding field
-     threshold - Minimum similarity score (default 0.85)
-     already-matched - Set of URI pairs already matched (exact matches)
-
-   Returns: [{:source1-uri :source2-uri :similarity-score :match-type 'semantic'}]"
-  [concepts threshold already-matched]
-  (let [concepts-with-embeddings (filter :embedding concepts)]
-    (->> (for [c1 concepts-with-embeddings
-               c2 concepts-with-embeddings
-               :when (and (concepts-from-different-sources? c1 c2)
-                          (neg? (compare (:uri c1) (:uri c2))))]
-           (let [pair-key #{(:uri c1) (:uri c2)}]
-             (when-not (contains? already-matched pair-key)
-               (let [sim (entity-resolver-cosine-similarity (:embedding c1) (:embedding c2))]
-                 (when (>= sim threshold)
-                   {:source1-uri (:uri c1)
-                    :source2-uri (:uri c2)
-                    :similarity-score sim
-                    :match-type "semantic"})))))
-         (remove nil?)
-         vec)))
-
-(defn make-union-find
-  "Create a Union-Find data structure.
-   Returns atom with {:parent {x -> parent} :rank {x -> rank}}"
-  []
-  (atom {:parent {} :rank {}}))
-
-(defn find-root
-  "Find root of element with path compression."
-  [uf x]
-  (let [{:keys [parent]} @uf]
-    (if-let [p (get parent x)]
-      (if (= p x)
-        x
-        (let [root (find-root uf p)]
-          (swap! uf assoc-in [:parent x] root)
-          root))
-      (do
-        (swap! uf assoc-in [:parent x] x)
-        (swap! uf assoc-in [:rank x] 0)
-        x))))
-
-(defn union!
-  "Union two elements by rank."
-  [uf x y]
-  (let [root-x (find-root uf x)
-        root-y (find-root uf y)]
-    (when (not= root-x root-y)
-      (let [{:keys [rank]} @uf
-            rank-x (get rank root-x 0)
-            rank-y (get rank root-y 0)]
-        (cond
-          (< rank-x rank-y)
-          (swap! uf assoc-in [:parent root-x] root-y)
-
-          (> rank-x rank-y)
-          (swap! uf assoc-in [:parent root-y] root-x)
-
-          :else
-          (do
-            (swap! uf assoc-in [:parent root-y] root-x)
-            (swap! uf update-in [:rank root-x] inc)))))))
-
-(defn group-matched-uris
-  "Group matched URIs into equivalence classes using Union-Find.
-   Returns: [[uri1 uri2 uri3] [uri4 uri5] ...]"
-  [matches]
-  (let [uf (make-union-find)]
-    (doseq [{:keys [source1-uri source2-uri]} matches]
-      (find-root uf source1-uri)
-      (find-root uf source2-uri)
-      (union! uf source1-uri source2-uri))
-
-    (let [all-uris (set (mapcat (juxt :source1-uri :source2-uri) matches))
-          by-root (group-by #(find-root uf %) all-uris)]
-      (vec (vals by-root)))))
-
-(defn select-canonical-uri
-  "Select canonical URI for an equivalence class.
-   Priority: existing ontology URI > shortest URI > alphabetically first
-
-   Args:
-     uris - Collection of equivalent URIs
-     existing-uris - Set of URIs from existing ontology (for incremental mode)"
-  [uris existing-uris]
-  (let [uris-vec (vec uris)
-        existing-in-group (filter #(contains? existing-uris %) uris-vec)]
-    (if (seq existing-in-group)
-      (first (sort-by (juxt count identity) existing-in-group))
-      (first (sort-by (juxt count identity) uris-vec)))))
-
-(defn compute-canonical-uris
-  "Compute canonical URI mapping for all equivalence classes.
-   Returns: {original-uri -> canonical-uri}
-
-   Args:
-     uri-groups - [[uri1 uri2] [uri3 uri4 uri5] ...]
-     existing-uris - Set of existing ontology URIs (optional)"
-  [uri-groups & {:keys [existing-uris] :or {existing-uris #{}}}]
-  (->> uri-groups
-       (mapcat (fn [group]
-                 (let [canonical (select-canonical-uri group existing-uris)]
-                   (map (fn [uri] [uri canonical]) group))))
-       (into {})))
-
-(defn generate-owl-sameAs-triples
-  "Generate owl:sameAs triples from canonical mapping.
-   Returns: [[original-uri 'owl:sameAs' canonical-uri] ...]"
-  [canonical-map]
-  (->> canonical-map
-       (filter (fn [[orig canonical]] (not= orig canonical)))
-       (map (fn [[orig canonical]]
-              [orig "owl:sameAs" canonical]))
-       vec))
-
-(defn resolve-within-block
-  "Resolve entities within a single type block.
-   Combines exact and semantic matching."
-  [concepts similarity-threshold]
-  (let [exact-matches (find-exact-matches-in-block concepts)
-        exact-pairs (set (map (fn [{:keys [source1-uri source2-uri]}]
-                                #{source1-uri source2-uri})
-                              exact-matches))
-        semantic-matches (find-semantic-matches-in-block
-                           concepts
-                           similarity-threshold
-                           exact-pairs)]
-    (concat exact-matches semantic-matches)))
-
-(defn resolve-within-batch
-  "Match entities across sources using type-based blocking.
-
-   Algorithm (matches Python exactly):
-   1. Group concepts by entity-type (blocking optimization)
-   2. For each block:
-      a. Find exact matches (normalized label comparison)
-      b. Find semantic matches (embedding similarity > threshold)
-      c. Only match concepts from DIFFERENT sources
-   3. Build canonical URI mappings using Union-Find
-      - Canonical = existing > shortest > alphabetical
-   4. Generate owl:sameAs alignment triples
-
-   Args:
-     concepts - Vector of concept maps with :uri :label :entity-type :source-id :embedding
-     config - {:similarity-threshold 0.85, :emit-owl-sameAs? true, :existing-uris #{}}
-
-   Returns:
-     {:matches [{:source1-uri :source2-uri :similarity-score :match-type}]
-      :canonical-map {uri -> canonical-uri}
-      :alignment-triples [[s p o] ...]
-      :unmatched [concepts...]
-      :exact-matches count
-      :semantic-matches count}"
-  [concepts {:keys [similarity-threshold emit-owl-sameAs? existing-uris]
-             :or {similarity-threshold 0.85
-                  emit-owl-sameAs? true
-                  existing-uris #{}}}]
-  (let [
-        exact-matches (find-exact-matches-in-block concepts)
-        exact-pairs (set (map (fn [{:keys [source1-uri source2-uri]}]
-                                #{source1-uri source2-uri})
-                              exact-matches))
-        by-type (group-by-entity-type concepts)
-        semantic-matches (->> (vals by-type)
-                              (mapcat #(find-semantic-matches-in-block
-                                        % similarity-threshold exact-pairs))
-                              vec)
-        all-matches (into exact-matches semantic-matches)
-
-        uri-groups (group-matched-uris all-matches)
-        canonical-map (compute-canonical-uris uri-groups :existing-uris existing-uris)
-
-        alignment-triples (when emit-owl-sameAs?
-                            (generate-owl-sameAs-triples canonical-map))
-
-        matched-uris (set (keys canonical-map))
-        unmatched (->> concepts
-                       (remove #(contains? matched-uris (:uri %)))
-                       vec)
-        exact-count (count (filter #(= "exact" (:match-type %)) all-matches))
-        semantic-count (count (filter #(= "semantic" (:match-type %)) all-matches))]
-
-    {:matches all-matches
-     :canonical-map canonical-map
-     :alignment-triples (or alignment-triples [])
-     :unmatched unmatched
-     :exact-matches exact-count
-     :semantic-matches semantic-count}))
-
-(defn resolve-incremental
-  "Resolve new concepts against existing ontology.
-   Prefers existing URIs as canonical.
-
-   Args:
-     new-concepts - New concepts to resolve
-     existing-labels - Labels from existing ontology (for matching)
-     existing-uris - URIs from existing ontology
-     config - Same as resolve-within-batch
-
-   Returns: Same as resolve-within-batch"
-  [new-concepts existing-concepts existing-uris config]
-  (let [existing-concepts (mapv #(assoc % :source-id :ai.obney.orc.ontology.core.entity-resolver/existing) existing-concepts)
-        all-concepts (concat new-concepts existing-concepts)]
-    (resolve-within-batch all-concepts
-                          (assoc config :existing-uris existing-uris))))
-
-(defn emit-entities-resolved-event
-  "Create entities-resolved event from resolution result.
-
-   Args:
-     ontology-id - UUID of the ontology
-     mode - :batch or :incremental
-     result - Output from resolve-within-batch"
-  [ontology-id mode result]
-  (es/->event {:type :evolutionary/entities-resolved
-            :tags #{[:ontology ontology-id]}
-            :body {:ontology-id ontology-id
-                   :resolution-mode (name mode)
-                   :matches (:matches result)
-                   :canonical-map (:canonical-map result)
-                   :alignment-triples (:alignment-triples result)
-                   :exact-matches (:exact-matches result)
-                   :semantic-matches (:semantic-matches result)
-                   :resolved-at (str (java.time.Instant/now))}}))
-
-(defn canonical-uri-map-projection
-  "Reduce function for canonical-uri-map read model.
-   State: {original-uri -> canonical-uri}"
-  [state event]
-  (case (or (:event/type event) (:type event))
-    :evolutionary/entities-resolved
-    (merge state (:canonical-map (or (:body event) event)))
-
-    :evolutionary/canonical-uri-assigned
-    (let [{:keys [original-uri canonical-uri]} (or (:body event) event)]
-      (assoc state original-uri canonical-uri))
-
-    state))
-
-;; --- Evolutionary builder ---
-
-(def default-config
-  "Default configuration for evolutionary building"
-  {:base-uri "http://ontology.local/"
-   :similarity-threshold 0.85
-   :emit-owl-sameAs? true
-   :use-type-blocking? true
-   :include-metadata? true
-   :enable-colbert? true
-   :colbert-index-name nil
-   :colbert-fields nil
-   :auto-detect-colbert-fields? true
-   :enable-embeddings? true
-   :embedding-fields nil
-   :auto-detect-embedding-fields? true})
-
-(defn normalize-ontology-id
-  "Normalize ontology-id to UUID for Grain schema compliance.
-
-   Grain's tag schema requires [:tuple :keyword :uuid], so ontology-ids
-   must be UUIDs. This function:
-   - Passes through existing UUIDs unchanged
-   - Converts strings to deterministic UUIDs using nameUUIDFromBytes
-
-   Deterministic conversion means the same string always produces the
-   same UUID, preserving query semantics."
-  [id]
-  (if (uuid? id)
-    id
-    (java.util.UUID/nameUUIDFromBytes (.getBytes (str id)))))
-
-(defn load-source-content
-  "Load content from a source specification.
-   For SQL databases, returns the path (no content loading needed).
-   Returns {:content string :file-size int :db-path string (for SQL)}"
-  [{:keys [path content type]}]
-  (cond
-    (or (= type "sql") (= type "sqlite") (= type "db")
-        (and path (str/ends-with? path ".db")))
-    (if (and path (.exists (java.io.File. ^String path)))
-      {:content path
-       :db-path path
-       :file-size (.length (java.io.File. ^String path))}
-      (throw (ex-info "Database file not found" {:path path})))
-
-    content
-    {:content content
-     :file-size (count (.getBytes ^String content "UTF-8"))}
-
-    (and path (.exists (java.io.File. ^String path)))
-    {:content (slurp path)
-     :file-size (.length (java.io.File. ^String path))}
-
-    :else
-    (throw (ex-info "Source not found" {:path path}))))
-
-(defn parse-csv-string
-  "Parse a CSV string into a vector of maps with keyword keys.
-   First row is treated as headers."
-  [csv-string]
-  (with-open [reader (java.io.StringReader. csv-string)]
-    (let [[header & rows] (csv/read-csv reader)
-          header-keys (mapv keyword header)]
-      (mapv #(zipmap header-keys %) rows))))
-
-(def ^:private orc-sheet-ids
-  "Atom to cache built ORC sheet IDs by infrastructure, tenant, source type,
-  and pinned model. A process-global type-only cache leaks sheet IDs across
-  tenants and clean replay contexts."
-  (atom {}))
-
-(defn- sheet-cache-key [ctx source-type model]
-  [(System/identityHashCode (:event-store ctx))
-   (:tenant-id ctx)
-   source-type
-   model])
-
-(defn- evolutionary-builder-ensure-csv-sheet!
-  "Ensure the CSV ontology ORC sheet is built, return its ID."
-  [ctx model]
-  (let [cache-key (sheet-cache-key ctx :csv model)]
-    (or (get @orc-sheet-ids cache-key)
-      (let [
-            csv-ns #'build-csv-ontology-pipeline!
-            sheet-id (csv-ns ctx model)]
-        (swap! orc-sheet-ids assoc cache-key sheet-id)
-        sheet-id))))
-
-(defn- evolutionary-builder-ensure-text-sheet!
-  "Ensure the taxonomy ORC sheet is built, return its ID."
-  [ctx model]
-  (let [cache-key (sheet-cache-key ctx :text model)]
-    (or (get @orc-sheet-ids cache-key)
-      (let [
-            text-ns #'build-taxonomy-pipeline!
-            sheet-id (text-ns ctx model)]
-        (swap! orc-sheet-ids assoc cache-key sheet-id)
-        sheet-id))))
-
-(defn- evolutionary-builder-ensure-sql-sheet!
-  "Ensure the SQL ontology ORC sheet is built, return its ID."
-  [ctx model]
-  (let [cache-key (sheet-cache-key ctx :sql model)]
-    (or (get @orc-sheet-ids cache-key)
-      (let [
-            sql-ns #'build-sql-ontology-pipeline!
-            sheet-id (sql-ns ctx model)]
-        (swap! orc-sheet-ids assoc cache-key sheet-id)
-        sheet-id))))
-
-(defn- evolutionary-builder-ensure-json-sheet!
-  "Ensure the JSON ontology ORC sheet is built, return its ID."
-  [ctx model]
-  (let [cache-key (sheet-cache-key ctx :json model)]
-    (or (get @orc-sheet-ids cache-key)
-      (let [
-            json-ns #'build-json-ontology-pipeline!
-            sheet-id (json-ns ctx model)]
-        (swap! orc-sheet-ids assoc cache-key sheet-id)
-        sheet-id))))
-
-(defn extract-concepts-from-csv
-  "Extract concepts from CSV source using csv_ontology ORC sheet.
-
-   Args:
-     ctx - Context with :event-store
-     source-id - UUID of the source
-     csv-data - Vector of maps (parsed CSV) or CSV string
-     config - Configuration with :base-uri, :entity-column, :entity-type
-
-   Returns:
-     {:concepts [...] :relationships [...] :tbox {...} :owl-output string}"
-  [ctx source-id csv-data config]
-  (let [
-        parsed-data (if (string? csv-data)
-                      (parse-csv-string csv-data)
-                      csv-data)
-
-        entity-column (or (:entity-column config)
-                          (when (seq parsed-data)
-                            (name (first (keys (first parsed-data)))))
-                          "name")
-
-        sheet-id (evolutionary-builder-ensure-csv-sheet! ctx (:model config))
-
-        run-fn #'run-csv-to-ontology
-
-        result (run-fn ctx sheet-id
-                 {:csv-data parsed-data
-                  :entity-column entity-column
-                  :entity-type (or (:entity-type config) "Entity")
-                  :base-uri (or (:base-uri config) "http://ontology.local/")})]
-
-    (if (= :success (:status result))
-      (let [entities (or (:entities result) [])
-            relationships (or (:relationships result) [])
-            discovered-rels (or (:discovered-relationships result) [])
-            tbox (:tbox result)
-            abox (:abox result)]
-        {:concepts
-         (if (seq abox)
-           (mapv (fn [individual]
-                   {:uri (:uri individual)
-                    :label (:label individual)
-                    :definition (str (or (get-in individual [:properties "purpose"]) ""))
-                    :entity-type (or (:entity-type config) "Entity")
-                    :source-id source-id
-                    :confidence 1.0})
-                 abox)
-           (mapv (fn [e]
-                   (let [name (or (get e "name") (get e :name) "Unknown")]
-                     {:uri (str (:base-uri config) (str/replace name #"\s+" "_"))
-                      :label name
-                      :definition (or (get e "description") (get e :description) "")
-                      :entity-type (or (:entity-type config) "Entity")
-                      :source-id source-id
-                      :confidence 1.0}))
-                 entities))
-
-         :relationships
-         (into
-           (mapv (fn [r]
-                   {:subject (or (get r "subject") (get r :subject) "")
-                    :predicate (or (get r "predicate") (get r :predicate) "relatedTo")
-                    :object (or (get r "object") (get r :object) "")})
-                 relationships)
-           (mapv (fn [r]
-                   {:subject (or (get r "subject") (get r :subject) "")
-                    :predicate (or (get r "predicate") (get r :predicate) "relatedTo")
-                    :object (or (get r "object") (get r :object) "")
-                    :confidence (or (get r "confidence") (get r :confidence) 0.8)})
-                 discovered-rels))
-
-         :tbox {:classes (or (:classes tbox) [])
-                :object-properties (or (:object-properties tbox) [])
-                :datatype-properties (or (:datatype-properties tbox) [])}
-
-         :abox (or abox [])
-
-         :owl-output (:owl-output result)
-         :trace-id (:trace-id result)})
-
-      (throw (ex-info (str "ORC CSV extraction failed: "
-                           (or (:error result) "unknown execution failure"))
-                      {:error (:error result)
-                       :trace-id (:trace-id result)
-                       :source-id source-id
-                       :status (:status result)})))))
-
-(defn extract-concepts-from-text
-  "Extract concepts from text source using ontology_exploration ORC sheet.
-
-   Args:
-     ctx - Context with :event-store
-     source-id - UUID of the source
-     text-content - Text string to extract concepts from
-     config - Configuration with :base-uri, :domain, :existing-concepts
-
-   Returns:
-     {:concepts [...] :relationships [...] :skos-output string}"
-  [ctx source-id text-content config]
-  (let [
-        sheet-id (evolutionary-builder-ensure-text-sheet! ctx (:model config))
-
-        run-fn #'run-taxonomy-pipeline
-
-        result (run-fn ctx sheet-id
-                 {:source-text text-content
-                  :domain (or (:domain config) "general")
-                  :existing-concepts (or (:existing-concepts config) [])})]
-
-    (if (= :success (:status result))
-      (let [concepts (or (:concepts result) [])
-            relationships (or (:relationships result) [])
-            causal-rels (get-in result [:validation :causal-relations] [])]
-        {:concepts
-         (mapv (fn [c]
-                 (let [label (or (get c "label") (get c :label) "Unknown")
-                       raw-alt-labels (or (get c "alt_labels") (get c :alt_labels))
-                       alt-labels (cond
-                                    (nil? raw-alt-labels) []
-                                    (string? raw-alt-labels) (if (str/blank? raw-alt-labels)
-                                                               []
-                                                               (vec (map str/trim (str/split raw-alt-labels #","))))
-                                    (sequential? raw-alt-labels) (vec raw-alt-labels)
-                                    :else [])]
-                   {:uri (str (:base-uri config) (str/replace label #"\s+" "_"))
-                    :label label
-                    :definition (or (get c "definition") (get c :definition) "")
-                    :entity-type (or (get c "entity_type") (get c :entity_type) "Concept")
-                    :alt-labels alt-labels
-                    :source-id source-id
-                    :confidence (or (get c "confidence") (get c :confidence) 0.8)}))
-               concepts)
-
-         :relationships
-         (into
-           (mapv (fn [r]
-                   {:subject (str (:base-uri config)
-                                  (str/replace (or (get r "narrower") (get r :narrower) "") #"\s+" "_"))
-                    :predicate "skos:broader"
-                    :object (str (:base-uri config)
-                                 (str/replace (or (get r "broader") (get r :broader) "") #"\s+" "_"))})
-                 relationships)
-           (mapv (fn [rp]
-                   {:subject (str (:base-uri config)
-                                  (str/replace (or (get rp "concept1") (get rp :concept1) "") #"\s+" "_"))
-                    :predicate "skos:related"
-                    :object (str (:base-uri config)
-                                 (str/replace (or (get rp "concept2") (get rp :concept2) "") #"\s+" "_"))
-                    :reason (or (get rp "reason") (get rp :reason) "")})
-                 (or (:related-pairs result) [])))
-
-         :top-concepts (:top-concepts result)
-         :skos-output (:skos-output result)
-         :trace-id (:trace-id result)})
-
-      (throw (ex-info (str "ORC text extraction failed: "
-                           (or (:error result) "unknown execution failure"))
-                      {:error (:error result)
-                       :trace-id (:trace-id result)
-                       :source-id source-id
-                       :status (:status result)})))))
-
-(defn extract-concepts-from-sql
-  "Extract concepts from SQL database using sql_ontology ORC sheet.
-
-   Args:
-     ctx - Context with :event-store
-     source-id - UUID of the source
-     db-path - Path to SQLite database file
-     config - Configuration with :base-uri, :max-tables, :max-instances
-
-   Returns:
-     {:concepts [...] :relationships [...] :tbox {...} :abox [...] :owl-output string}"
-  [ctx source-id db-path config]
-  (let [
-        sheet-id (evolutionary-builder-ensure-sql-sheet! ctx (:model config))
-
-        run-fn #'run-sql-to-ontology
-
-        result (run-fn ctx sheet-id
-                 {:db-path db-path
-                  :base-uri (or (:base-uri config) "http://db.local/")
-                  :max-tables (or (:max-tables config) 50)
-                  :max-instances (or (:max-instances config) 10)})]
-
-    (if (= :success (:status result))
-      (let [table-entities (or (:table-entities result) {})
-            tbox (:tbox result)
-            abox (or (:abox result) [])]
-        {:concepts
-         (vec
-          (for [[table-name entity-info] table-entities]
-            {:uri (str (:base-uri config)
-                       (or (:class-name entity-info) table-name))
-             :label (or (:class-name entity-info) table-name)
-             :definition (or (:definition entity-info) "")
-             :entity-type (or (:entity-type entity-info) "DatabaseEntity")
-             :source-id source-id
-             :source-table table-name
-             :confidence 1.0}))
-
-         :relationships
-         (vec
-          (for [prop (get tbox :object-properties [])]
-            {:subject (:domain prop)
-             :predicate (:label prop)
-             :object (:range prop)
-             :source "foreign-key"}))
-
-         :tbox tbox
-         :abox abox
-         :domain (:domain result)
-         :domain-description (:domain-description result)
-         :owl-output (:owl-output result)
-         :trace-id (:trace-id result)})
-
-      (throw (ex-info "ORC SQL extraction failed"
-                      {:error (:error result)
-                       :source-id source-id
-                       :db-path db-path
-                       :status (:status result)})))))
-
-(defn extract-concepts-from-json
-  "Extract concepts from JSON source using json_ontology ORC sheet.
-
-   Args:
-     ctx - Context with :event-store
-     source-id - UUID of the source
-     json-data - Parsed JSON data (map or vector) or JSON string
-     config - Configuration with :base-uri, :domain
-
-   Returns:
-     {:concepts [...] :relationships [...] :tbox {...} :abox [...] :owl-output string}"
-  [ctx source-id json-data config]
-  (let [
-        parsed-data (if (string? json-data)
-                      (json/read-str json-data :key-fn keyword)
-                      json-data)
-
-        sheet-id (evolutionary-builder-ensure-json-sheet! ctx (:model config))
-
-        run-fn #'run-json-to-ontology
-
-        result (run-fn ctx sheet-id
-                 {:json-data parsed-data
-                  :base-uri (or (:base-uri config) "http://json.local/")
-                  :domain (:domain config)})]
-
-    (if (= :success (:status result))
-      (let [concepts (or (:concepts result) [])
-            relationships (or (:relationships result) [])
-            tbox (:tbox result)
-            abox (or (:abox result) [])]
-        {:concepts
-         (mapv (fn [c]
-                 {:uri (or (:uri c) (str (:base-uri config) (str/replace (or (:label c) "Unknown") #"\s+" "_")))
-                  :label (or (:label c) "Unknown")
-                  :definition (or (:definition c) "")
-                  :entity-type (or (:entity-type c) "Entity")
-                  :source-id source-id
-                  :confidence (or (:confidence c) 0.8)})
-               concepts)
-
-         :relationships
-         (mapv (fn [r]
-                 {:subject (or (:subject r) "")
-                  :predicate (or (:predicate r) "relatedTo")
-                  :object (or (:object r) "")
-                  :confidence (or (:confidence r) 0.8)})
-               relationships)
-
-         :tbox {:classes (or (:classes tbox) [])
-                :object-properties (or (:object-properties tbox) [])
-                :datatype-properties (or (:datatype-properties tbox) [])}
-
-         :abox abox
-         :owl-output (:owl-output result)
-         :trace-id (:trace-id result)})
-
-      (throw (ex-info (str "ORC JSON extraction failed: "
-                           (or (:error result) "unknown execution failure"))
-                      {:error (:error result)
-                       :trace-id (:trace-id result)
-                       :source-id source-id
-                       :status (:status result)})))))
-
-(def ^:private rdf-type-uri
-  "http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
-
-(def ^:private rdf-label-uris
-  #{"http://www.w3.org/2000/01/rdf-schema#label"
-    "http://www.w3.org/2004/02/skos/core#prefLabel"})
-
-(def ^:private rdf-description-uris
-  #{"http://www.w3.org/2000/01/rdf-schema#comment"
-    "http://www.w3.org/2004/02/skos/core#definition"})
-
-(def ^:private rdf-predicate-aliases
-  {"http://www.w3.org/2004/02/skos/core#broader" "skos:broader"
-   "http://www.w3.org/2004/02/skos/core#narrower" "skos:narrower"
-   "http://www.w3.org/2004/02/skos/core#related" "skos:related"})
-
-(defn- rdf-uri-label [uri]
-  (let [tail (last (str/split uri #"[/#:]"))]
-    (if (str/blank? tail) uri tail)))
-
-(defn- parse-ntriples-line [line-number line]
-  (when-not (or (str/blank? line) (str/starts-with? (str/trim line) "#"))
-    (if-let [[_ subject predicate object-uri literal]
-             (re-matches
-              #"\s*<([^>]+)>\s+<([^>]+)>\s+(?:<([^>]+)>|\"((?:\\.|[^\"])*)\"(?:@[A-Za-z0-9-]+|\^\^<[^>]+>)?)\s*\.\s*"
-              line)]
-      {:subject subject
-       :predicate predicate
-       :object-uri object-uri
-       :literal (some-> literal
-                        (str/replace "\\\"" "\"")
-                        (str/replace "\\n" "\n")
-                        (str/replace "\\\\" "\\"))}
-      (throw (ex-info "Malformed N-Triples statement"
-                      {:line line-number :statement line})))))
-
-(defn extract-concepts-from-rdf
-  "Deterministically import an RDF graph encoded as N-Triples.
-
-   URI subjects become concepts. URI objects also become concepts so every
-   imported edge has a resolvable endpoint. rdfs:label/skos:prefLabel and
-   rdfs:comment/skos:definition populate descriptive fields; SKOS graph
-   predicates are normalized to the relationship vocabulary used by ORC."
-  [source-id content _config]
-  (when-not (string? content)
-    (throw (ex-info "RDF import requires N-Triples string content"
-                    {:source-id source-id})))
-  (let [triples (->> (str/split-lines content)
-                     (map-indexed #(parse-ntriples-line (inc %1) %2))
-                     (remove nil?)
-                     vec)
-        uri-objects (keep :object-uri triples)
-        uris (into #{} (concat (map :subject triples) uri-objects))
-        labels (into {} (keep (fn [{:keys [subject predicate literal]}]
-                                (when (and literal (contains? rdf-label-uris predicate))
-                                  [subject literal])))
-                     triples)
-        descriptions (into {} (keep (fn [{:keys [subject predicate literal]}]
-                                      (when (and literal
-                                                 (contains? rdf-description-uris predicate))
-                                        [subject literal])))
-                           triples)
-        types (into {} (keep (fn [{:keys [subject predicate object-uri]}]
-                               (when (and (= rdf-type-uri predicate) object-uri)
-                                 [subject (rdf-uri-label object-uri)])))
-                    triples)
-        concepts (mapv (fn [uri]
-                         {:uri uri
-                          :label (get labels uri (rdf-uri-label uri))
-                          :definition (get descriptions uri "Imported RDF concept")
-                          :entity-type (get types uri "Concept")
-                          :source-id source-id
-                          :confidence 1.0})
-                       (sort uris))
-        relationships (->> triples
-                           (keep (fn [{:keys [subject predicate object-uri]}]
-                                   (when (and object-uri (not= rdf-type-uri predicate))
-                                     {:subject subject
-                                      :predicate (get rdf-predicate-aliases predicate predicate)
-                                      :object object-uri
-                                      :confidence 1.0})))
-                           vec)]
-    {:concepts concepts
-     :relationships relationships
-     :tbox {:classes [] :object-properties [] :datatype-properties []}
-     :abox []}))
-
-(defn extract-from-source
-  "Extract concepts and relationships from a source.
-   Dispatches to the appropriate ORC extraction pipeline based on source type.
-
-   Args:
-     ctx - Context with :event-store (needed for ORC sheet execution)
-     source-id - UUID of the source
-     source-type - Type string: 'csv', 'text', 'json', 'sql', 'sqlite', 'db', 'rdf'
-     content - Content to extract from (string, parsed data, or db path for SQL)
-     config - Configuration options (may include :db-path for SQL sources)
-
-   Returns:
-     {:concepts [...] :relationships [...]}"
-  [ctx source-id source-type content config]
-  (case source-type
-    "csv" (extract-concepts-from-csv ctx source-id content config)
-    "text" (extract-concepts-from-text ctx source-id content config)
-
-    ("sql" "sqlite" "db")
-    (let [
-          db-path (or (when (and (string? content)
-                                 (str/ends-with? content ".db"))
-                        content)
-                      (:db-path config)
-                      (:path config))]
-      (if db-path
-        (extract-concepts-from-sql ctx source-id db-path config)
-        (throw (ex-info "SQL extraction requires :db-path or .db file path"
-                        {:source-id source-id :source-type source-type}))))
-
-    "json" (extract-concepts-from-json ctx source-id content config)
-    "rdf" (extract-concepts-from-rdf source-id content config)
-
-    (cond
-      (and (string? content) (str/ends-with? content ".db"))
-      (extract-concepts-from-sql ctx source-id content config)
-
-      (and (string? content) (str/includes? content ",") (str/includes? content "\n"))
-      (extract-concepts-from-csv ctx source-id content config)
-
-      :else
-      (extract-concepts-from-text ctx source-id content config))))
-
-;; --- Source registry ---
-
-(defn sha256
-  "Compute SHA-256 hash of a string.
-   Returns hex string, matches Python: hashlib.sha256(content.encode()).hexdigest()"
-  [^String content]
-  (let [digest (MessageDigest/getInstance "SHA-256")
-        bytes (.digest digest (.getBytes content "UTF-8"))]
-    (apply str (map #(format "%02x" %) bytes))))
-
-(defn compute-content-hash
-  "Compute content hash for a source.
-   For file paths, reads the file content.
-   For direct content, hashes the content string."
-  [source-uri content]
-  (cond
-    (and content (string? content))
-    (sha256 content)
-
-    (and source-uri (.exists (File. ^String source-uri)))
-    (sha256 (slurp source-uri))
-
-    :else
-    (sha256 (or source-uri ""))))
-
-(defn get-file-size
-  "Get file size in bytes, or content length for strings."
-  [source-uri content]
-  (cond
-    (and content (string? content))
-    (count (.getBytes ^String content "UTF-8"))
-
-    (and source-uri (.exists (File. ^String source-uri)))
-    (.length (File. ^String source-uri))
-
-    :else
-    0))
-
-(defn generate-source-id
-  "Generate a UUID source ID.
-   Note: We use UUIDs because grain event tags require UUID values."
-  [_content-hash]
-  (java.util.UUID/randomUUID))
-
-(defn source-registry-detect-source-type
-  "Auto-detect source type from URI/path.
-   Matches Python's _detect_source_type method."
-  [source-uri]
-  (when source-uri
-    (let [lower-uri (str/lower-case source-uri)]
-      (cond
-        (str/ends-with? lower-uri ".csv") "csv"
-        (str/ends-with? lower-uri ".json") "json"
-        (str/ends-with? lower-uri ".ttl") "rdf"
-        (str/ends-with? lower-uri ".rdf") "rdf"
-        (str/ends-with? lower-uri ".owl") "rdf"
-        (str/ends-with? lower-uri ".txt") "text"
-        (str/ends-with? lower-uri ".md") "text"
-        (str/starts-with? lower-uri "jdbc:") "sql"
-        (str/starts-with? lower-uri "postgresql:") "sql"
-        (str/starts-with? lower-uri "mysql:") "sql"
-        :else "text"))))
-
-(defn register-source!
-  "Register a new data source for processing.
-
-   Args:
-     source-uri - Path or URI of the source
-     source-type - Type of source (csv, sql, text, rdf, json) or auto-detect
-     content - Optional direct content (for text/json sources)
-     namespace - Optional namespace prefix for generated URIs
-     metadata - Optional additional metadata
-
-   Returns:
-     {:source-id string
-      :content-hash string
-      :already-registered? bool
-      :events [...]} - events to emit
-
-   Matches Python: SourceRegistry.register_source()"
-  [{:keys [source-registry content-hash-index] :as read-models}
-   {:keys [source-uri source-type content namespace metadata]}]
-  (let [
-        content-hash (compute-content-hash source-uri content)
-        existing-source-id (get content-hash-index content-hash)
-
-        detected-type (or source-type (source-registry-detect-source-type source-uri) "text")
-
-        file-size (get-file-size source-uri content)
-
-        source-id (or existing-source-id (generate-source-id content-hash))
-
-        ns-prefix (or namespace
-                      (when source-uri
-                        (str "http://ontology.local/"
-                             (-> source-uri
-                                 (str/replace #"[^a-zA-Z0-9]" "_")
-                                 (str/lower-case))
-                             "#"))
-                      "http://ontology.local/source#")]
-
-    (if existing-source-id
-      {:source-id existing-source-id
-       :content-hash content-hash
-       :already-registered? true
-       :existing-source (get source-registry existing-source-id)
-       :events []}
-
-      {:source-id source-id
-       :content-hash content-hash
-       :already-registered? false
-       :events [(es/->event {:type :evolutionary/source-registered
-                          :tags #{[:source source-id]}
-                          :body {:source-id source-id
-                                 :source-uri (or source-uri "inline-content")
-                                 :source-type detected-type
-                                 :content-hash content-hash
-                                 :file-size file-size
-                                 :namespace ns-prefix
-                                 :metadata (or metadata {})
-                                 :registered-at (str (java.time.Instant/now))}})]})))
-
-(defn source-registry-projection
-  "Reduce function for source-registry read model.
-   State: {source-id -> source-entry}"
-  [state event]
-  (case (or (:event/type event) (:type event))
-    :evolutionary/source-registered
-    (let [{:keys [source-id] :as body} (or (:body event) event)]
-      (assoc state source-id body))
-
-    :evolutionary/source-stats-updated
-    (let [{:keys [source-id concepts-extracted triples-generated entities-resolved]}
-          (or (:body event) event)]
-      (update state source-id merge
-              {:concepts-extracted concepts-extracted
-               :triples-generated triples-generated
-               :entities-resolved entities-resolved}))
-
-    state))
-
-(defn content-hash-index-projection
-  "Reduce function for content-hash-index read model.
-   State: {content-hash -> source-id}"
-  [state event]
-  (case (or (:event/type event) (:type event))
-    :evolutionary/source-registered
-    (let [{:keys [content-hash source-id]} (or (:body event) event)]
-      (assoc state content-hash source-id))
-
-    state))
-
-;; --- Evolutionary builder ---
-
-(defn register-sources
-  "Register all sources, returning registration results and events."
-  ([read-models sources]
-   (register-sources read-models sources nil))
-  ([read-models sources ontology-id]
-  (let [result
-        (reduce (fn [{:keys [registered events registry-state]} source]
-            (let [{:keys [path content type]} source
-                  content-loaded (when (and path (nil? content))
-                                   (load-source-content (assoc source :type type)))
-                  actual-content (or content (:content content-loaded))
-                  db-path (:db-path content-loaded)
-
-                  result (register-source!
-                           registry-state
-                           {:source-uri path
-                            :source-type type
-                            :content actual-content})
-                  emitted-events (cond->> (:events result)
-                                   ontology-id
-                                   (mapv #(update % :event/tags
-                                                  (fnil conj #{})
-                                                  [:ontology ontology-id])))
-                  next-events (into events emitted-events)
-                  next-registry-state
-                  (reduce (fn [state event]
-                            {:source-registry
-                             (source-registry-projection
-                              (:source-registry state) event)
-                             :content-hash-index
-                             (content-hash-index-projection
-                              (:content-hash-index state) event)})
-                          registry-state
-                          emitted-events)]
-
-              {:registered (conj registered
-                                 (assoc result
-                                        :source source
-                                        :loaded-content actual-content
-                                        :db-path db-path))
-               :events next-events
-               :registry-state next-registry-state}))
-          {:registered []
-           :events []
-           :registry-state read-models}
-          sources)]
-    (dissoc result :registry-state))))
-
 ;; --- Seeds ---
 
 (defn read-seeds
@@ -10103,404 +5510,7 @@ per input candidate."))
 
 ;; --- Embedding ---
 
-(def default-dimensions
-  "Dimension count for default model."
-  384)
-
-(defn close-embedding-model!
-  "Close and remove a specific embedding model.
-
-   Args:
-     model-id: Model identifier to close"
-  [model-id]
-  (locking embedding-models
-    (when-let [model (get @embedding-models model-id)]
-      (println "[DJL] Closing embedding model:" model-id)
-      (try
-        (.close model)
-        (catch Exception e
-          (println "[DJL] Warning closing model:" (.getMessage e))))
-      (swap! embedding-models dissoc model-id)
-      (println "[DJL] Model closed:" model-id))))
-
-(defn close-all-embedding-models!
-  "Close all loaded embedding models. Useful for REPL cleanup."
-  []
-  (locking embedding-models
-    (doseq [[model-id _] @embedding-models]
-      (close-embedding-model! model-id))
-    (reset! embedding-models {})
-    (println "[DJL] All embedding models closed.")))
-
-(defn normalize-vector
-  "Normalize a vector to unit length."
-  [v]
-  (let [mag (magnitude v)]
-    (if (zero? mag)
-      v
-      (mapv #(/ % mag) v))))
-
-(defn tree-profile->embedding-text
-  "Convert a tree profile to text suitable for embedding.
-
-   Summarizes strengths, weaknesses, and problem types.
-
-   Args:
-     profile: Tree profile map
-
-   Returns:
-     Summary text for embedding"
-  [profile]
-  (let [strengths (->> (:strengths profile)
-                       (map :pattern)
-                       (str/join ", "))
-        weaknesses (->> (:weaknesses profile)
-                        (map :failure)
-                        (str/join ", "))
-        problems (->> (:solves profile)
-                      (map :problem-uri)
-                      (str/join ", "))]
-    (str/join ". "
-              (remove str/blank?
-                      [(when (seq strengths)
-                         (str "Strengths: " strengths))
-                       (when (seq weaknesses)
-                         (str "Weaknesses: " weaknesses))
-                       (when (seq problems)
-                         (str "Solves: " problems))]))))
-
-(defn evaluation-feedback->embedding-text
-  "Convert evaluation feedback to text for embedding.
-
-   Args:
-     feedback: Feedback string
-     dimension: Evaluation dimension name
-
-   Returns:
-     Formatted text for embedding"
-  [feedback dimension]
-  (str dimension " feedback: " feedback))
-
-(def ^:private semantic-field-names
-  "Field names that likely contain semantic text worth embedding."
-  #{:description :feedback :label :name :title :summary
-    :content :text :message :explanation :reasoning
-    :instructions :notes :comments})
-
-(def ^:private vector-semantic-names
-  "Vector field names that likely contain semantic content."
-  #{:indicators :triggers :keywords :tags :reasons
-    :examples :hints :suggestions})
-
-(defn- string-schema?
-  "Check if a schema represents a string type."
-  [schema]
-  (when schema
-    (let [type-name (m/type schema)]
-      (or (= type-name :string)
-          (= type-name 'string)
-          (= schema :string)))))
-
-(defn- string-vector-schema?
-  "Check if a schema represents a vector of strings."
-  [schema]
-  (when schema
-    (let [type-name (m/type schema)]
-      (and (= type-name :vector)
-           (let [children (m/children schema)]
-             (and (= 1 (count children))
-                  (string-schema? (first children))))))))
-
-(defn- has-description-property?
-  "Check if schema has a :description property in metadata."
-  [schema]
-  (when schema
-    (let [props (m/properties schema)]
-      (contains? props :description))))
-
-(defn- explain-embeddability
-  "Explain why a field is embeddable."
-  [field-name schema]
-  (cond
-    (contains? semantic-field-names field-name)
-    "Semantic field name indicates natural language content"
-
-    (contains? vector-semantic-names field-name)
-    "Vector field with semantic content items"
-
-    (has-description-property? schema)
-    "Field has description metadata"
-
-    (string-schema? schema)
-    "String field that may contain text"
-
-    (string-vector-schema? schema)
-    "Vector of strings"
-
-    :else
-    "Unknown"))
-
-(defn detect-embeddable-fields
-  "Analyze a Malli schema to find fields suitable for embedding.
-
-   Heuristics:
-   - :string fields with semantic names (:description, :feedback, :label)
-   - [:vector :string] fields (indicators, triggers)
-   - Fields with {:description ...} metadata
-
-   Args:
-     schema: Malli schema to analyze
-
-   Returns:
-     {:embeddable-fields [:description :feedback ...]
-      :reasoning {'description' 'reason...'}}
-
-   Returns nil if schema is not a map schema."
-  [schema]
-  (when (and schema (= :map (m/type schema)))
-    (let [entries (m/entries schema)
-          embeddable (filter
-                       (fn [[field-name field-schema]]
-                         (or (contains? semantic-field-names field-name)
-                             (contains? vector-semantic-names field-name)
-                             (has-description-property? field-schema)
-                             (and (string-schema? field-schema)
-                                  (not (contains? #{:id :uuid :uri :url :email :phone
-                                                    :created-at :updated-at :timestamp}
-                                                  field-name)))))
-                       entries)]
-      {:embeddable-fields (mapv first embeddable)
-       :reasoning (into {}
-                        (map (fn [[k v]] [k (explain-embeddability k v)])
-                             embeddable))})))
-
-(defn analyze-concept-schema
-  "Analyze concept schemas to determine embedding strategy.
-
-   Returns fields to embed for different concept types."
-  []
-  {:failure {:fields #{:label :description :indicators}
-             :strategy "Combine label, description, and indicators for failure detection"}
-   :success {:fields #{:label :description}
-             :strategy "Combine label and description for pattern matching"}
-   :problem {:fields #{:label :description}
-             :strategy "Combine label and description for problem similarity"}
-   :tree-profile {:fields #{:strengths :weaknesses :solves}
-                  :strategy "Summarize profile into text then embed"}
-   :evaluation {:fields #{:feedback :dimension}
-                :strategy "Embed feedback with dimension context"}})
-
-(defn find-most-similar
-  "Find the most similar items from a collection based on embedding similarity.
-
-   Args:
-     query-embedding: Query vector
-     items: Collection of maps with :embedding key
-     opts: {:limit 10, :min-similarity 0.0}
-
-   Returns:
-     Vector of items with :similarity score, sorted descending"
-  [query-embedding items & {:keys [limit min-similarity]
-                            :or {limit 10 min-similarity 0.0}}]
-  (when (and query-embedding (seq items))
-    (->> items
-         (filter :embedding)
-         (map (fn [item]
-                (let [sim (embedding-cosine-similarity query-embedding (:embedding item))]
-                  (assoc item :similarity sim))))
-         (filter #(>= (:similarity %) min-similarity))
-         (sort-by :similarity >)
-         (take limit)
-         vec)))
-
-(defn search-concepts-by-embedding
-  "Search concepts by semantic similarity.
-
-   Args:
-     query-embedding: Query vector
-     concept-embeddings: Map of uri -> {:embedding [...]}
-     opts: {:limit 10, :min-similarity 0.5}
-
-   Returns:
-     Vector of {:uri :similarity} sorted by similarity"
-  [query-embedding concept-embeddings & {:keys [limit min-similarity]
-                                          :or {limit 10 min-similarity 0.5}}]
-  (when query-embedding
-    (->> concept-embeddings
-         (map (fn [[uri data]]
-                (when (:embedding data)
-                  {:uri uri
-                   :similarity (embedding-cosine-similarity query-embedding (:embedding data))})))
-         (remove nil?)
-         (filter #(>= (:similarity %) min-similarity))
-         (sort-by :similarity >)
-         (take limit)
-         vec)))
-
-(defn concept->embedding-text-multi-field
-  "Convert a concept to text using multiple fields.
-
-   Unlike concept->embedding-text which only supports a fixed set of fields,
-   this function handles any field detected by field analysis.
-
-   Args:
-     concept: Concept map
-     fields: Vector or set of field keywords to include
-
-   Returns:
-     Combined text string for embedding"
-  [concept fields]
-  (let [fields-set (set fields)
-        parts (->> fields-set
-                   (map (fn [field-key]
-                          (let [value (get concept field-key)]
-                            (cond
-                              (string? value) value
-                              (sequential? value) (str/join ", " value)
-                              :else nil))))
-                   (remove str/blank?))]
-    (str/join ". " parts)))
-
-(defn embed-concepts-batch!
-  "Embed all concepts for an ontology (used by evolutionary builder).
-
-   Auto-detects fields if not provided, using same logic as ColBERT.
-   Returns results for event emission by the caller.
-
-   This function is designed to mirror the ColBERT indexing pattern in
-   evolutionary_builder.clj, enabling automatic embedding during ontology builds.
-
-   Args:
-     concepts: Vector of concept maps to embed
-     opts: {:embedding-fields nil     ;; Auto-detect if nil
-            :auto-detect? true        ;; Use field analyzer
-            :model-id nil             ;; Use default MiniLM
-            :batch-size 32            ;; Process in batches
-            :ctx nil}                 ;; Context for LLM field detection
-
-   Returns:
-     {:embedded-count N
-      :fields-used [:label :description ...]
-      :model-id \"sentence-transformers/all-MiniLM-L6-v2\"
-      :embeddings [{:uri \"...\" :embedding [...] :text-embedded \"...\"}]
-      :skipped-count N}"
-  [concepts {:keys [embedding-fields auto-detect? model-id batch-size ctx]
-             :or {auto-detect? true
-                  model-id default-model-id
-                  batch-size 32}}]
-  (if (empty? concepts)
-    (do
-      (u/log :ai.obney.orc.ontology.core.embedding/embed-concepts-batch-empty)
-      {:embedded-count 0
-       :fields-used []
-       :model-id model-id
-       :embeddings []
-       :skipped-count 0})
-
-    (let [
-        fields (cond
-                 (seq embedding-fields)
-                 (vec embedding-fields)
-
-                 auto-detect?
-                 (let [detected (if ctx
-                                  (detect-embedding-fields ctx concepts)
-                                  (detect-embedding-fields concepts))]
-                   (:embedding-fields detected))
-
-                 :else
-                 [:label :description])
-
-        _ (u/log :ai.obney.orc.ontology.core.embedding/embed-concepts-batch-start
-                  :concept-count (count concepts)
-                  :fields-to-use fields
-                  :model-id model-id)
-
-        texts-with-uris (->> concepts
-                             (map (fn [concept]
-                                    (let [text (concept->embedding-text-multi-field concept fields)]
-                                      {:uri (or (:uri concept) (str (random-uuid)))
-                                       :text text})))
-                             (filter #(not (str/blank? (:text %)))))
-
-        start-time (System/currentTimeMillis)
-        embeddings-result
-        (loop [remaining texts-with-uris
-               results []]
-          (if (empty? remaining)
-            results
-            (let [batch (take batch-size remaining)
-                  rest-items (drop batch-size remaining)
-                  texts (mapv :text batch)
-                  embedded (embedding-embed-texts-batch texts {:model-id model-id})
-                  batch-results (mapv (fn [item emb]
-                                        {:uri (:uri item)
-                                         :embedding emb
-                                         :text-embedded (:text item)})
-                                      batch
-                                      embedded)]
-              (recur rest-items (into results batch-results)))))
-
-        duration-ms (- (System/currentTimeMillis) start-time)
-        successful (filter :embedding embeddings-result)
-        skipped (- (count concepts) (count texts-with-uris))]
-
-      (u/log :ai.obney.orc.ontology.core.embedding/embed-concepts-batch-complete
-              :embedded-count (count successful)
-              :skipped-count skipped
-              :duration-ms duration-ms)
-
-      {:embedded-count (count successful)
-       :fields-used fields
-       :model-id model-id
-       :embeddings successful
-       :skipped-count skipped
-       :duration-ms duration-ms})))
-
 ;; --- Classifier ---
-
-(def failure-severity-weights
-  "Base severity weights for failure categories.
-   Grounding and Reasoning failures are typically more severe."
-  {"failure:Grounding" :high
-   "failure:InstructionFollowing" :medium
-   "failure:Reasoning" :high
-   "failure:Completeness" :medium
-   "failure:Hallucination" :critical
-   "failure:Contradiction" :high
-   "failure:CircularReasoning" :high
-   "failure:TruncatedOutput" :low})
-
-(defn estimate-severity
-  "Estimate severity level for a classified failure.
-   Returns :low, :medium, :high, or :critical"
-  [{:keys [uri confidence dimension-score]}]
-  (let [base-severity (get failure-severity-weights uri
-                           (get failure-severity-weights
-                                (get classifier-dimension->failure-uri (:dimension uri))
-                                :medium))]
-    (cond
-      (and (= base-severity :critical) (>= confidence 0.8)) :critical
-      (and (#{:high :critical} base-severity) (>= confidence 0.7)) :high
-      (and (>= confidence 0.5) (<= dimension-score 0.3)) :high
-      (>= confidence 0.3) :medium
-      :else :low)))
-
-(defn extract-triggers
-  "Extract trigger phrases from failure evidence.
-   Triggers are short phrases that describe what caused the failure."
-  [failures]
-  (->> failures
-       (mapcat (fn [{:keys [evidence]}]
-                 (when (seq evidence)
-                   (let [sentences (str/split evidence #"[.!?]")]
-                     (->> sentences
-                          (filter #(> (count %) 10))
-                          (filter #(< (count %) 200))
-                          (map str/trim)
-                          (take 3))))))
-       distinct
-       vec))
 
 ;; --- Evidence projection ---
 
@@ -10520,6 +5530,17 @@ per input candidate."))
   [m k v]
   (if (contains? m k) m (assoc m k v)))
 
+(defn- usage-by-node-entries
+  "A recorded run's per-node usage is a map keyed by node PATHS (vectors of
+   segments), which the model call's lossless input identity cannot carry as
+   keys. The same information as a vector of {:node path :usage usage} entries,
+   in a stable order. A value already a vector, or no map, is returned as is."
+  [by-node]
+  (if (map? by-node)
+    (into [] (map (fn [[path usage]] {:node path :usage usage}))
+          (sort-by (comp pr-str key) by-node))
+    by-node))
+
 (defn project-observation
   "Reduce one observation's value payloads to shape, keeping every field the
    evidence identity depends on.
@@ -10532,6 +5553,10 @@ per input candidate."))
    `[sheet-id tick-id]` occurrence pair CC-4's guard and CC-7's support counts
    resolve against — is passed through untouched.
 
+   `:total-usage :by-node` (a map keyed by node paths) becomes a vector of
+   `{:node path :usage usage}` entries: the usage is kept, in a form the model
+   call can carry. The recorded event is unchanged.
+
    Pure, total, and idempotent: a non-map, or an observation with no value
    payload (every `:tree-class` observation, for instance), comes back
    unchanged."
@@ -10543,6 +5568,8 @@ per input candidate."))
           exec-context (into {} (filter (fn [[k _]] (namespaced-key? k))) inputs)
           read-values (into {} (remove (fn [[k _]] (namespaced-key? k))) inputs)]
       (cond-> observation
+        (map? (get-in observation [:total-usage :by-node]))
+        (update-in [:total-usage :by-node] usage-by-node-entries)
         (some? inputs)     (dissoc :inputs)
         (seq exec-context) (assoc :inputs exec-context)
         (seq read-values)  (-> (retain :read-keys (vec (keys read-values)))
@@ -10570,16 +5597,11 @@ per input candidate."))
    the banked '±1.6%, all 10')."
   0.016)
 
-(def ^:private banked-reflection-instruction-chars
-  "The length of `reflection-instruction` at the time the CC-21 envelope was
-   banked against production prompts. Pinned EXACTLY by test: any edit to the
-   instruction changes the +9,000-char overhead, so the envelope must be
-   re-measured and this constant re-banked — never silently absorbed."
-  5251)
-
 (def ^:private banked-claim-reflection-instruction-chars
-  "As `banked-reflection-instruction-chars`, for the claim path's
-   `claim-reflection-instruction`."
+  "The length of the generic claim reflection instruction (`claim-reflection-instruction-for`,
+   kind nil) at the time the CC-21 envelope was banked against production prompts. Pinned
+   EXACTLY by test: any edit to an instruction changes the +9,000-char overhead, so the
+   envelope must be re-measured and this constant re-banked, never silently absorbed."
   3920)
 
 (def ^:private evidence-density-chars-per-token
@@ -10706,92 +5728,6 @@ per input candidate."))
             (result selected fact sum-chars n)))
         (result selected nil sum-chars n)))))
 
-(def ^:private reflection-instruction
-  "Instruction text for the reflection LLM. The model is asked to
-   synthesize a principle-shaped description body from the inputs."
-  (str "You are consolidating an evolving description of a behavior-tree component "
-       "from observed execution evidence. Your job is to produce a principle-shaped "
-       "description body that captures the component's strengths, weaknesses, and "
-       "actionable usage guidance.\n\n"
-       "ANTI-RECENCY DISCIPLINE — read this carefully:\n"
-       "  :aggregate-metrics is the STABLE BASELINE accumulated across the target's lifetime.\n"
-       "  :recent-events is a LEADING INDICATOR slice (most recent events only).\n"
-       "  :recent-vs-historical-delta is the computed gap between recent and historical.\n"
-       "  Update strength/weakness confidences GRADUALLY — large recent swings against a strong\n"
-       "  historical baseline should produce SMALL confidence changes, not big ones. Erasing a\n"
-       "  prior strong principle because of one bad burst is the failure mode to avoid.\n"
-       "  A consistent + substantial recent shift (delta of >0.20 sustained, OR aggregate\n"
-       "  evidence-count high but recent counter-evidence consistent) warrants larger changes.\n\n"
-       "INPUTS PROVIDED:\n"
-       "- :target-type — the granularity: :node-type, :node-instance, :tree-fingerprint, or :tree-class\n"
-       "  (:tree-class is the substrate the model's prompt-injection reads from —\n"
-       "  per-class descriptions evolve across runs of tasks assigned to the same class)\n"
-       "- :target-id — the identity within that granularity (keyword, [sheet node] tuple, or string/UUID)\n"
-       "- :current-description — the latest existing description body, or nil if this is the first consolidation\n"
-       "- :recent-events — the last W events involving this target (status, duration, etc.).\n"
-       "  Each observation MAY also carry :judge-scores, a vector of per-event evaluator outputs from "
-       "judges attached to the host node — each entry has :judge-name, :score (0.0-1.0), and :feedback.\n"
-       "- :learning-runs — a few CHOSEN runs from the window (the failed, the lowest scored, the highest scored), "
-       "each with every recorded input and output of its nodes, verbatim and complete, and the judge's "
-       "score and feedback. Use them to see WHY a run went the way it did.\n"
-       "  DESCRIBE PATTERNS AND CAUSES. NEVER COPY recorded data — names, numbers or quotes from inputs or "
-       "outputs — into the description; state what kind of input leads to what kind of result.\n"
-       "- :aggregate-metrics — accumulated rolling metrics across this target's lifetime.\n"
-       "  May include :judge-averages — a map of {judge-name -> mean-score} computed across all "
-       "observations of this target's lifetime. This is the STABLE BASELINE for judge signal.\n"
-       "- :recent-vs-historical-delta — {:recent-success-rate :historical-success-rate :delta}, or nil on first consolidation\n"
-       "  JUDGE WEIGHTING: when a recent observation's :judge-scores diverge from "
-       ":judge-averages, treat that the same way you treat success-rate deltas — a single bad "
-       "judge score against a long-stable :judge-averages baseline is NOT grounds to invert a "
-       "strength; consistent + substantial divergence across multiple recent observations IS.\n"
-       "- :structural-context — for trees: the canonical tree-raw S-expression; "
-       "for instances: the node config; for node-types: the keyword alone\n\n"
-       "OUTPUT — :description-body is a single map with ALL of these top-level keys:\n"
-       "  :capabilities         — vector of short strings, what the component CAN do\n"
-       "  :strengths            — vector of principle-entry maps (see below)\n"
-       "  :weaknesses           — vector of principle-entry maps (see below)\n"
-       "  :representative-uses  — vector of short strings, concrete situations the component is good for\n"
-       "  :avoid-when           — vector of short strings, contexts to AVOID using the component\n"
-       "  :summary              — one-paragraph free-text synthesis (self-contained — NO file paths, NO internal slice names)\n"
-       "  :version              — int (any value; consolidator overwrites with computed)\n"
-       "  :consolidated-from-event-count — int (any value; consolidator overwrites with computed)\n\n"
-       "EVERY one of those 8 keys MUST be present in your output. Empty vectors are acceptable for\n"
-       ":capabilities, :strengths, :weaknesses, :representative-uses, :avoid-when when truly nothing applies,\n"
-       "but you must include the key with an empty vector ([]) — DO NOT OMIT THE KEY.\n\n"
-       "PRINCIPLE-ENTRY shape — every map in :strengths or :weaknesses must contain:\n"
-       "  :trait                   — a concrete observable pattern (NOT a status like 'investigate')\n"
-       "  :good-when               — context guard (strengths only)\n"
-       "  :avoid-when              — context guard (weaknesses only)\n"
-       "  :recommended-pattern     — actionable advice (strengths only)\n"
-       "  :recommended-alternative — actionable advice (weaknesses only)\n"
-       "  :confidence              — 0.0–1.0 weight signal\n"
-       "  :evidence-count          — integer count of supporting observations\n"
-       "  :first-observed-at       — ISO timestamp string\n"
-       "  :last-reinforced-at      — ISO timestamp string\n\n"
-       "NEVER produce status-shaped entries (avoid words like 'investigate', 'observed', "
-       "'unclear'). Every entry, even at low confidence, must carry concrete actionable guidance.\n\n"
-       "EXAMPLE OUTPUT (illustrative shape — your content will differ):\n"
-       "  {:capabilities [\"runs a sub-LLM call\" \"produces structured output\"]\n"
-       "   :strengths [{:trait \"...\" :good-when \"...\" :recommended-pattern \"...\"\n"
-       "                :confidence 1.0 :evidence-count 8\n"
-       "                :first-observed-at \"2026-05-20T00:00:00Z\"\n"
-       "                :last-reinforced-at \"2026-05-26T00:00:00Z\"}]\n"
-       "   :weaknesses [{:trait \"...\" :avoid-when \"...\" :recommended-alternative \"...\"\n"
-       "                 :confidence 1.0 :evidence-count 2\n"
-       "                 :first-observed-at \"2026-05-20T00:00:00Z\"\n"
-       "                 :last-reinforced-at \"2026-05-26T00:00:00Z\"}]\n"
-       "   :representative-uses [\"per-chunk extraction inside :map-each\"]\n"
-       "   :avoid-when [\"deterministic work — use :code instead\"]\n"
-       "   :summary \"One-paragraph synthesis.\"\n"
-       "   :version 1\n"
-       "   :consolidated-from-event-count 10}"))
-
-(def ^:private current-description-schema
-  [:map
-   [:summary {:optional true} :string]
-   [:capabilities {:optional true} [:vector :string]]
-   [:version {:optional true} :int]])
-
 (def ^:private recent-event-schema
   [:map
    [:event/type {:optional true} :keyword]
@@ -10865,7 +5801,9 @@ per input candidate."))
    PURE, and public for test access. The reason classes are the CLOSED set
    `ontology-schemas/consolidation-failure-reason`; the matching here is a
    heuristic over the executor's terminal shapes, but what it PRODUCES is
-   always one of the closed contract classes:
+   always one of five of the six contract classes in `consolidation-failure-reason`
+   (the sixth, :invalid-setting, is recorded by `consolidate!` before any
+   reflection call, so it is never produced here):
 
      :timeout           — the exec-result's own :status. The executor does
        not surface which attempt the deadline died on, so :attempts is the
@@ -10993,8 +5931,8 @@ per input candidate."))
        (or model "(default model)")
        ". Predicted prompt tokens: " predicted-prompt-tokens
        ". Evidence budget in force: " budget-tokens " tokens"
-       " (the derived default unless set with :ontology/set-evidence-token-budget)."
-       " Lower the budget with :ontology/set-evidence-token-budget, or use a model with a larger context."
+       " (the derived default unless set with :living-description/set-evidence-token-budget)."
+       " Lower the budget with :living-description/set-evidence-token-budget, or use a model with a larger context."
        " Provider said: " error))
 
 (defn- failed-attempt-evidence
@@ -11030,6 +5968,14 @@ per input candidate."))
         (cond-> {:status :failure :error (.getMessage e)}
           failure-kind (assoc :failure-kind failure-kind)
           provider-evidence (assoc :provider-evidence provider-evidence))))))
+
+(defn sha256
+  "Compute SHA-256 hash of a string.
+   Returns hex string, matches Python: hashlib.sha256(content.encode()).hexdigest()"
+  [^String content]
+  (let [digest (java.security.MessageDigest/getInstance "SHA-256")
+        bytes (.digest digest (.getBytes content "UTF-8"))]
+    (apply str (map #(format "%02x" %) bytes))))
 
 (defn- named-by-content
   "Name a reflection workflow `<base>-<hash of its definition>`. The workflow
@@ -11069,87 +6015,6 @@ per input candidate."))
                              :value (:ontology-consolidator-output-mode context)})))
   (:ontology-consolidator-output-mode context))
 
-(defn- reflection-workflow*
-  "The whole-body reflection workflow, with the instruction it is given and the
-   extra evidence blackboard keys (`extra-schema`, a map of key -> schema) it
-   reads beside the common ones."
-  [model output-mode instruction extra-schema]
-  (named-by-content "ontology-consolidator-reflection"
-   (orc/workflow "ontology-consolidator-reflection"
-    (orc/blackboard
-      (merge
-        {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]
-         :target-id target-identity-schema
-         :current-description [:maybe current-description-schema]
-         :recent-events [:vector recent-event-schema]
-         :learning-runs [:vector learning-run-schema]
-         :aggregate-metrics [:maybe aggregate-metrics-schema]
-         :recent-vs-historical-delta [:maybe history-delta-schema]
-         :structural-context [:maybe target-identity-schema]
-         :capabilities [:vector :string]
-         :strengths [:vector schemas/principle-entry]
-         :weaknesses [:vector schemas/principle-entry]
-         :representative-uses [:vector :string]
-         :avoid-when [:vector :string]
-         :summary :string}
-        extra-schema))
-
-    (cond->
-      (orc/llm "reflect"
-        :instruction instruction
-        :reads (into [:target-type :target-id :current-description
-                      :recent-events :learning-runs :aggregate-metrics
-                      :recent-vs-historical-delta :structural-context]
-                     (keys extra-schema))
-        :writes [:capabilities :strengths :weaknesses
-                 :representative-uses :avoid-when :summary]
-        :options (reflection-options output-mode))
-      model (assoc :model model)))))
-
-(defn reflection-workflow
-  "Single-:llm-node ORC workflow for the consolidator's reflection call.
-
-   The blackboard schemas for each :writes key drive llm's structured-
-   output spec — that's how the LLM is told the per-field types. Each of
-   the six top-level description-body fields is its own :writes slot with
-   a precise schema; in particular :strengths/:weaknesses use the rich
-   principle-entry schema so the LLM is told to produce maps with
-   :trait/:good-when/:recommended-pattern/:confidence/:evidence-count/...
-   fields, not just `:map`.
-
-   `output-mode` is the consolidator's configured request mode (nil: the
-   reflection asks the way any model step does)."
-  ([model]
-   (reflection-workflow model nil))
-  ([model output-mode]
-   (reflection-workflow* model output-mode reflection-instruction {})))
-
-(def workflow-instruction-addition
-  "What a tree summary's reflection is told beyond the whole-body reflection's
-   instruction."
-  (str "\n\nTHIS TARGET IS A WORKFLOW — you are writing its TREE SUMMARY, the description of how the "
-       "whole workflow performs. :target-id is the workflow; there is no :aggregate-metrics baseline.\n"
-       "  :node-summaries — the current summaries of the workflow's judged nodes, each with its :node-name: "
-       "what each does well and badly. Roll them up; do not repeat them.\n"
-       "  :delegated-summaries — the tree summaries of tracked workflows this one delegates to. They stand "
-       "for those workflows' runs, which are NOT shown: treat what they say as given.\n"
-       "  :recent-events — one entry per run of the workflow: a line of facts (:nodes) for EVERY node that "
-       "ran, judged or not — status, duration, fallback branch, failure message, key names and value "
-       "shapes — plus :judge-scores, each with the :node-id it judged. A score whose :node-id is the run's "
-       ":root-node-id is feedback on the WHOLE run. The run's score is the root judge's when there is one, "
-       "else the mean of its judges' scores.\n"
-       "  :learning-runs — chosen complete runs (failed, lowest scored, highest scored) with every node's "
-       "recorded inputs and outputs in order. A run marked :narrowed? lists only the nodes whose values it "
-       "keeps — the judged nodes, the nodes that produce what they read and the failed nodes; the facts "
-       "of its other nodes are in :recent-events under the same :tick-id.\n"
-       "WHAT TO WRITE: how the workflow performs and where it is weak, CONNECTING CAUSES ACROSS NODES — "
-       "for example an unjudged node whose failures, odd output shapes or slowness precede a judged "
-       "node's low scores. Name nodes by their :node-name. State patterns and causes, never recorded "
-       "data: what kind of input leads to what kind of result.\n"))
-
-(def workflow-reflection-instruction
-  (str reflection-instruction workflow-instruction-addition))
-
 (def ^:private workflow-summary-entry-schema
   [:map {:closed false}
    [:node-id {:optional true} :uuid]
@@ -11157,16 +6022,6 @@ per input candidate."))
    [:node-name {:optional true} :string]
    [:node-type {:optional true} :keyword]
    [:body schemas/description-body]])
-
-(defn workflow-reflection-workflow
-  "The whole-body reflection workflow of a tree summary: the common evidence
-   plus the workflow's node summaries and its tracked delegates' tree summaries."
-  ([model]
-   (workflow-reflection-workflow model nil))
-  ([model output-mode]
-   (reflection-workflow* model output-mode workflow-reflection-instruction
-                         {:node-summaries [:vector workflow-summary-entry-schema]
-                          :delegated-summaries [:vector workflow-summary-entry-schema]})))
 
 (def ^:private claim-operation-proposal
   "What ONE reflection operation may look like ON THE WIRE.
@@ -11192,11 +6047,68 @@ per input candidate."))
    [:context-guard  {:optional true} [:maybe :string]]
    [:recommendation {:optional true} [:maybe :string]]])
 
-(def ^:private claim-reflection-instruction
-  (str
-    "You are updating an accumulated set of CLAIMS about a behavior-tree "
-    "component from newly observed execution evidence.\n\n"
+(def ^:private descriptive-only-instruction
+  (str "\n\nNO RUN IN THIS WINDOW WAS SCORED BY A JUDGE. The runs show what the target "
+       "does, not whether it does it well, so propose only DESCRIPTIVE claims: a :capability "
+       "(what it does) or a :representative-use (when to reach for it). :kind can only be "
+       ":capability or :representative-use; a strength, a weakness or a guard needs a "
+       "judge's score and cannot be proposed. :support, :edit and :contradict apply to "
+       "descriptive claims only."))
 
+(def ^:private claim-target-framings
+  "How a claim reflection is told what its target IS, by the kind of the target, for the
+   kinds that have a framing of their own. A tree class, and a target with no kind, are told
+   only that it is a behavior-tree component."
+  {:node-type
+   (str "The target is a NODE TYPE: one kind of behavior-tree node (the :target-id is its "
+        "keyword, for example :llm or :code), across every workflow that uses it. A claim "
+        "states what this node type does well or badly, when it fits and what to do about "
+        "it, whichever workflow it runs in. It is not about one workflow's node, and not "
+        "about a tree.")
+   :node-instance
+   (str "The target is a NODE INSTANCE: one particular node in one particular workflow (the "
+        ":target-id is [sheet-id node-id]), with its own instruction, reads and writes. A "
+        "claim states what this node does well or badly in its place, which inputs it "
+        "handles and which it fails on, and what to do about it. It is not what the node's "
+        "type does in general.")
+   :tree-fingerprint
+   (str "The target is an OBSERVED TREE: the executions of every tree with one canonical "
+        "structure (the :target-id is the fingerprint of that structure and "
+        ":structural-context is the tree itself). A claim states what this structure "
+        "achieves, when it works, where it fails and what to change, as a whole tree and "
+        "not as one of its nodes.")
+   :workflow
+   (str "The target is a WORKFLOW: the whole workflow whose tree summary these claims make up "
+        "(the :target-id is the workflow). A claim states how the workflow as a whole "
+        "performs, where it is weak and why, CONNECTING CAUSES ACROSS NODES, for example an "
+        "unjudged node whose failures, odd output shapes or slowness precede a judged node's "
+        "low scores. Name nodes by their :node-name. State patterns and causes, never "
+        "recorded data: what kind of input leads to what kind of result. A claim is about "
+        "the workflow, not about one node on its own.\n"
+        "Beside the inputs below, a workflow is given:\n"
+        "  :node-summaries — the current summaries of the workflow's nodes, each with its "
+        ":node-name: what each does well and badly. Roll them up; do not repeat them.\n"
+        "  :delegated-summaries — the tree summaries of tracked workflows this one delegates "
+        "to. They stand for those workflows' runs, which are NOT shown: treat what they say "
+        "as given.\n"
+        "Here :recent-events has one entry per run of the workflow: a line of facts (:nodes) "
+        "for EVERY node that ran, judged or not — status, duration, fallback branch, failure "
+        "message, key names and value shapes — plus :judge-scores, each with the :node-id it "
+        "judged. A score whose :node-id is the run's :root-node-id is feedback on the WHOLE "
+        "run. The run's score is the root judge's when there is one, else the mean of its "
+        "judges' scores. A run in :learning-runs marked :narrowed? lists only the nodes whose "
+        "values it keeps — the judged nodes, the nodes that produce what they read and the "
+        "failed nodes; the facts of its other nodes are in :recent-events under the same "
+        ":tick-id. There is no :aggregate-metrics baseline for a workflow.")
+   :behavior
+   (str "The target is a BEHAVIOR: an accomplishment-shaped competency, such as researching, "
+        "extracting or validating, which trees of different structures are composed from "
+        "(the :target-id names it). A claim states what it takes to do it well, when to "
+        "reach for it and how it fails, in terms that hold across the trees that carry it "
+        "and not in terms of one tree's structure.")})
+
+(def ^:private claim-reflection-instruction-body
+  (str
     "You are NOT writing a description. You do not rewrite, summarise or "
     "replace anything. You emit a list of OPERATIONS over the numbered claim "
     "set you are given, and deterministic code applies them. A claim you say "
@@ -11273,6 +6185,39 @@ per input candidate."))
     "Emit an empty operation list only when the evidence genuinely bears on "
     "nothing in the set and contains no new insight."))
 
+(defn behavior-description?
+  "Whether a tree-fingerprint target's current description states the scope
+   `:behavioral-subtree`, which is what makes the target a behaviour."
+  [description]
+  (= :behavioral-subtree (:scope description)))
+
+(defn claim-target-kind
+  "What a claim reflection is told its target is: a node type, a node instance, a tree
+   fingerprint, a behavior (a tree fingerprint whose `description` states the scope
+   `:behavioral-subtree`) or a workflow (its tree summary). Nil for a tree class, which keeps
+   the generic instruction."
+  [target-type description]
+  (case target-type
+    :tree-class nil
+    :tree-fingerprint (if (behavior-description? description) :behavior :tree-fingerprint)
+    target-type))
+
+(defn- claim-reflection-instruction-for
+  "The instruction of the claim reflection for a target of `kind` (see `claim-target-kind`):
+   the same procedure and reply contract for every kind, opened by what the target is. When
+   `descriptive-only?` it ends by asking for descriptive claims only."
+  [kind & [descriptive-only?]]
+  (str "You are updating an accumulated set of CLAIMS about "
+       (if (contains? claim-target-framings kind) "one target" "a behavior-tree component")
+       " from newly observed execution evidence.\n\n"
+       (when-let [framing (get claim-target-framings kind)] (str framing "\n\n"))
+       claim-reflection-instruction-body
+       (when descriptive-only? descriptive-only-instruction)))
+
+(def ^:private claim-reflection-instruction
+  "The generic claim reflection instruction: a target of no kind of its own (a tree class)."
+  (claim-reflection-instruction-for nil))
+
 (defn claim-reflection-workflow
   "Single-:llm-node ORC workflow for the CLAIM reflection call.
 
@@ -11281,41 +6226,78 @@ per input candidate."))
    OPEN malli map — which is exactly why `prepare-operations` has to reject
    unknown keys itself: a drifted key VALIDATES here and would vanish silently.
 
-   The input schemas mirror `reflection-workflow`'s: both workflows are fed by
+   The input schemas are those of the evidence the gatherers produce: every kind is fed by
    the same gatherers (`gather-recent-events`, `gather-aggregate-metrics`,
    `compute-delta`, `gather-structural-context`), and the DSL layer rejects
    unconstrained schemas (`:any` / bare `:map`) outright.
 
-   CC-31: parameterized by `model` exactly as `reflection-workflow` is — the
+   CC-31: parameterized by `model` — the
    node's `:model` is what the engine stamps onto the completion event, and
    that stamp is what makes the recorded deltas' provenance extractable. A
    nil model leaves the node unpinned (ambient provider default), which is
-   the pre-CC-31 shape unchanged."
-  ([model]
-   (claim-reflection-workflow model nil))
-  ([model output-mode]
-   (named-by-content "ontology-consolidator-claim-reflection"
-    (orc/workflow "ontology-consolidator-claim-reflection"
-     (orc/blackboard
-       {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]
-        :target-id target-identity-schema
-        :claim-set :string
-        :recent-events [:vector recent-event-schema]
-        :learning-runs [:vector learning-run-schema]
-        :aggregate-metrics [:maybe aggregate-metrics-schema]
-        :recent-vs-historical-delta [:maybe history-delta-schema]
-        :structural-context [:maybe target-identity-schema]
-        :operations [:vector claim-operation-proposal]})
+   the pre-CC-31 shape unchanged.
 
-     (cond->
-       (orc/llm "propose-claim-operations"
-         :instruction claim-reflection-instruction
-         :reads [:target-type :target-id :claim-set
-                 :recent-events :learning-runs :aggregate-metrics
-                 :recent-vs-historical-delta :structural-context]
-         :writes [:operations]
-         :options (reflection-options output-mode))
-       model (assoc :model model))))))
+   `output-mode` is the consolidator's configured request mode (nil: the
+   reflection asks the way any model step does). `kind` is what the target is
+   (`claim-target-kind`); a node type, a node instance, a tree fingerprint, a behavior and a
+   workflow are each described as what they are, and any other kind keeps the generic
+   instruction. With `descriptive-only?` (a window that holds no judged run) the instruction asks for a
+   capability or a representative use only. The reply contract is the same: a model's slip
+   then loses one operation, which the evidence guard refuses and records, not the whole
+   reply and its retries. A workflow is also given its node summaries and its tracked delegates' tree
+   summaries (`:node-summaries`, `:delegated-summaries`). The procedure and the reply contract
+   are the same for every kind."
+  ([model]
+   (claim-reflection-workflow model nil nil))
+  ([model output-mode]
+   (claim-reflection-workflow model output-mode nil))
+  ([model output-mode kind]
+   (claim-reflection-workflow model output-mode kind false))
+  ([model output-mode kind descriptive-only?]
+  (let [workflow? (= :workflow kind)
+        summary-keys (when workflow?
+                       {:node-summaries [:vector workflow-summary-entry-schema]
+                        :delegated-summaries [:vector workflow-summary-entry-schema]})]
+  (named-by-content "ontology-consolidator-claim-reflection"
+   (orc/workflow "ontology-consolidator-claim-reflection"
+    (orc/blackboard
+      (merge
+        {:target-type [:enum :node-type :node-instance :tree-fingerprint :tree-class :workflow]
+         :target-id target-identity-schema
+         :claim-set :string
+         :recent-events [:vector recent-event-schema]
+         :learning-runs [:vector learning-run-schema]
+         :aggregate-metrics [:maybe aggregate-metrics-schema]
+         :recent-vs-historical-delta [:maybe history-delta-schema]
+         :structural-context [:maybe target-identity-schema]
+         :operations [:vector claim-operation-proposal]}
+        summary-keys))
+
+    (cond->
+      (orc/llm "propose-claim-operations"
+        :instruction (claim-reflection-instruction-for kind descriptive-only?)
+        :reads (into [:target-type :target-id :claim-set
+                      :recent-events :learning-runs :aggregate-metrics
+                      :recent-vs-historical-delta :structural-context]
+                     (keys summary-keys))
+        :writes [:operations]
+        :options (reflection-options output-mode))
+      model (assoc :model model)))))))
+
+(defn unrepresentable-learning-run
+  "Why the model call cannot carry this chosen run as it was recorded, or nil
+   when it can. Two rules, both the model call's own: the run fits the declared
+   input schema, and the model call's lossless input identity can carry every
+   key and value in it (`orc/unrepresentable-input`, the check the call itself
+   applies to its inputs: a uuid, number or vector key, or two spellings of
+   one key, cannot)."
+  [record]
+  (cond
+    (not (m/validate learning-run-schema record))
+    {:reason :does-not-fit-the-input-schema}
+
+    :else
+    (orc/unrepresentable-input [:vector learning-run-schema] [record])))
 
 (def default-learning-run-counts
   "How many runs of each class an AUTOMATIC (threshold) consolidation's
@@ -11326,7 +6308,7 @@ per input candidate."))
    values stay a small share of the budget (a researcher run is ~36 KB, six of
    them ~216 KB). A class absent from the map takes none; a class present as
    nil takes every run of it. Operators change them through
-   :ontology/set-learning-run-selection."
+   :living-description/set-learning-run-selection."
   {:failed 2 :lowest-scored 2 :highest-scored 2})
 
 (def default-on-demand-learning-run-counts
@@ -11547,7 +6529,7 @@ per input candidate."))
 (def default-evidence-fact-share
   "The most of the evidence budget the facts take when facts and chosen runs
    together exceed it, unless the tenant sets another share from 0 to 1 with
-   :ontology/set-evidence-fact-share (spec config default_evidence_fact_share)."
+   :living-description/set-evidence-fact-share (spec config default_evidence_fact_share)."
   0.5)
 
 (defn- predict-tokens [chars chars-per-token]
@@ -11629,25 +6611,37 @@ per input candidate."))
                            (:excluded narrow))]
         (result selected excluded (fit-learning-runs selected candidates constants budget) cap)))))
 
-(def ^:private evidence-instruction-growth-chars
-  "How many chars the reflection instructions have grown since CC-21 banked the
-   +9,000-char overhead: the instruction text goes into the prompt verbatim, so
-   the growth is added EXACTLY (the larger of the two paths, the conservative
-   direction) and the banked envelope stays a statement about the rest of the
-   prompt."
+(defn- instruction-growth-chars
+  "How many chars the claim reflection instructions of `kinds` (see `claim-target-kind`) have
+   grown since CC-21 banked the +9,000-char overhead: the instruction text goes into the
+   prompt verbatim, so the growth is added EXACTLY (of the kinds, the longest, a framed one;
+   the conservative direction) and the banked envelope stays a statement about the rest of
+   the prompt."
+  [kinds]
   (max 0
-       (- (count reflection-instruction) banked-reflection-instruction-chars)
-       (- (count claim-reflection-instruction) banked-claim-reflection-instruction-chars)))
+       (- (apply max (map #(count (claim-reflection-instruction-for %)) kinds))
+          banked-claim-reflection-instruction-chars)))
+
+(def ^:private evidence-instruction-growth-chars
+  "The growth of the instruction of every target but a workflow's tree summary."
+  (instruction-growth-chars [nil :node-type :node-instance :tree-fingerprint :behavior]))
+
+(def ^:private workflow-evidence-instruction-growth-chars
+  "The growth of the instruction of a workflow's tree summary: its framing tells the model
+   what the two summary inputs are and how a run's facts read."
+  (instruction-growth-chars [:workflow]))
 
 (def ^:private workflow-summary-schema-chars
   "What the rendered prompt of a tree summary's reflection spends describing the
    shape of the two summary keys (`:node-summaries`, `:delegated-summaries`: the
    whole description-body schema, shown in the supplied-evidence listing and in
-   the declared contract), measured by LD-3 against the rendered prompt of a small
-   tree: 12,668 chars beyond the instruction and the data. Pinned by
+   the declared contract), measured against the rendered prompt of a small tree
+   (`measured-prompt-sizes`): the rendered prompt, less the predicted prompt
+   without this constant, was 12,518 chars on the smallest tree (12,170 and 12,043
+   on the two other small cases), rounded up to the next hundred. Pinned by
    `measured-prompt-sizes`, which fails when the prediction falls more than the
    predictor's 1.6% envelope below the rendered prompt."
-  12700)
+  12600)
 
 (defn evidence-density-constants
   "The CC-21 density constants for one target-type, in the shape
@@ -11657,10 +6651,10 @@ per input candidate."))
   [target-type]
   {:chars-per-token (get evidence-density-chars-per-token target-type
                          evidence-density-fallback-chars-per-token)
-   :overhead-chars (+ evidence-prompt-overhead-chars evidence-instruction-growth-chars
+   :overhead-chars (+ evidence-prompt-overhead-chars
                       (if (= :workflow target-type)
-                        (+ (count workflow-instruction-addition) workflow-summary-schema-chars)
-                        0))})
+                        (+ workflow-evidence-instruction-growth-chars workflow-summary-schema-chars)
+                        evidence-instruction-growth-chars))})
 
 (defn source-event-type-for-target
   "Which source event-type carries observations for a given target-type?"
@@ -11669,7 +6663,7 @@ per input candidate."))
     :node-type        :sheet/node-execution-completed
     :node-instance    :sheet/node-execution-completed
     :tree-fingerprint :sheet/rlm-tree-execution-completed
-    :tree-class       :ontology/task-classified
+    :tree-class       :classification/task-classified
     :workflow         :sheet/node-execution-completed))
 
 (defn event-matches-target?
@@ -11770,52 +6764,6 @@ per input candidate."))
   [_ctx _target-type target-id]
   target-id)
 
-(defn parse-vector-of-maps
-  "llm returns simple-typed vector fields as native Clojure data, but
-   vector-of-map fields (like :strengths / :weaknesses with their rich
-   per-entry schema) sometimes arrive as EDN-or-JSON-encoded strings.
-   Parse those back into native data. Pass already-parsed vectors through."
-  [v]
-  (cond
-    (vector? v) v
-    (sequential? v) (vec v)
-    (not (string? v)) v
-    (str/blank? v) []
-    :else
-    (try
-      (let [parsed (read-string v)]
-        (if (sequential? parsed) (vec parsed) v))
-      (catch Exception _
-        (try
-          (cheshire/parse-string v true)
-          (catch Exception _ v))))))
-
-(defn record-description-command
-  "PR-2: `request-id` (optional, may be nil) is the consolidation request
-   this description answers — omitted from the command when nil so direct
-   callers' commands stay byte-shaped."
-  ([target-type target-id body model-provenance]
-   (record-description-command target-type target-id body model-provenance nil))
-  ([target-type target-id body model-provenance request-id]
-   (let [cmd-name (case target-type
-                    :node-type        :ontology/record-node-type-description
-                    :node-instance    :ontology/record-node-instance-description
-                    :tree-fingerprint :ontology/record-tree-description
-                    :tree-class       :ontology/record-tree-class-description
-                    :workflow         :ontology/record-workflow-description)]
-     (cond-> {:command/name cmd-name
-              :command/id (random-uuid)
-              :command/timestamp (time/now)
-              :target-id target-id
-              :body body
-              :model-provenance model-provenance}
-       (some? request-id) (assoc :request-id request-id)))))
-
-(defn next-version [current-description]
-  (if current-description
-    (inc (or (:version current-description) 0))
-    1))
-
 (def parent-inference-threshold
   "Confidence threshold used when asking classify-task to identify the
    abstract parent of a brand-new tree-fingerprint. Mirrors the
@@ -11851,6 +6799,15 @@ per input candidate."))
   [claims]
   (sort-by (juxt (comp - :support) :claim-id) claims))
 
+(defn enforcing-claims
+  "The VALIDATED claims of `claims`, best-supported first with `:claim-id` as the
+   tie-break, as a vector. Both `get-enforcing-claims` readers (the read model and the
+   learning ontology's) apply this one function to their claim set."
+  [claims]
+  (into []
+        (read-models-by-earned-support
+          (filter #(= :validated (:status %)) claims))))
+
 ;; --- Consolidator ---
 
 (def ^:private consolidator-by-earned-support
@@ -11859,6 +6816,17 @@ per input candidate."))
    drift apart. The order is the spec's `global support-rank` and the
    tie-break keeps a rebuild from the log byte-identical."
   @#'read-models-by-earned-support)
+
+(defn- section-text
+  "One section of a summary: `label`, then the contents joined by \"; \". An entry that ends in
+   terminal punctuation is not given a second mark: the entries before the last drop theirs
+   (the separator marks the boundary), and the last keeps its own or is closed with a period.
+   The claim's stored content is not altered."
+  [label items]
+  (let [terminal #"[.!?]+\s*$"
+        items (vec items)
+        body (str/join "; " (conj (mapv #(str/replace % terminal "") (pop items)) (peek items)))]
+    (str label ": " body (when-not (re-find terminal body) "."))))
 
 (defn- claim-query-render
   "One-pass render of a claim seq for the parent-inference query: the
@@ -11875,8 +6843,7 @@ per input candidate."))
                                   (distinct))
                          claims))
         section (fn [label items]
-                  (when (seq items)
-                    (str label ": " (str/join "; " items) ".")))
+                  (when (seq items) (section-text label items)))
         parts (remove nil?
                       [(section "Capabilities" (contents :capability))
                        (section "Representative uses" (contents :representative-use))
@@ -11885,20 +6852,17 @@ per input candidate."))
                        (section "Avoid when" (contents :guard))])]
     (str "TREE SUMMARY:\n" (str/join " " parts))))
 
-(defn- query-fits-fn
-  "A predicate `(fits? query-string)` — true when the string fits the
-   CONFIGURED encoder query budget (`maximum_query_tokens` minus the query
-   special tokens), measured by the REAL tokenizer via the colbert
-   interface's `query-truncation` (tokenizer-only, the same resolution order
-   production searches use — never a hardcoded budget, never chars/4).
+(defn query-fits-fn
+  "A predicate `(fits? query-string)` — true when the string fits the encoder's query budget
+   (the configured query rows minus the query special tokens), measured by the host's own
+   tokenizer: the context's `:description-query-truncation`, a function of a text returning the
+   late-interaction companion's truncation report (`:truncated?` among its keys).
 
-   Resolved lazily: ontology ships without a ColBERT dependency. nil when
-   colbert is not on the classpath — there is then no ColBERT query budget
-   to enforce (classification runs on graph + DJL-embedding signals) and the
-   caller LOUDLY reports the unbounded render."
-  []
-  (when-let [qt (integrations/capability :colbert :query-truncation)]
-    (fn [q] (not (:query-truncated? (qt {} {:query q}))))))
+   nil when the context holds none — there is then no query budget to enforce (classification
+   runs on graph + embedding signals) and the caller LOUDLY reports the unbounded render."
+  [ctx]
+  (when-let [report (:description-query-truncation ctx)]
+    (fn [q] (not (:truncated? (report q))))))
 
 (defn bounded-inference-query
   "CC-22b (contract ParentInferenceQuery): render a target's parent-inference
@@ -11916,17 +6880,20 @@ per input candidate."))
 
    Returns {:query :rendered-claim-ids :excluded-claim-ids :claim-backed?}.
 
+   The budget predicate arrives as the `:query-fits?` option (the callers pass
+   `(query-fits-fn context)`); with none, the render is unbounded and that is reported loudly.
+
    Public: the production callers are the consolidator's two hydration
    inference calls; tests exercise this seam with the banked real fixtures."
   ([body claims] (bounded-inference-query body claims nil))
-  ([body claims {:keys [target-id]}]
+  ([body claims {:keys [target-id query-fits?]}]
    (if (empty? claims)
      {:query (build-parent-inference-signature body)
       :rendered-claim-ids []
       :excluded-claim-ids []
       :claim-backed? false}
      (let [ranked (vec (consolidator-by-earned-support claims))
-           fits? (query-fits-fn)
+           fits? query-fits?
            kept-n (if fits?
                     (try
                       (loop [n 1]
@@ -11970,39 +6937,6 @@ per input candidate."))
    examples to triangulate."
   3)
 
-(defn claim-path-target-type?
-  "Which granularities consolidate as CLAIM DELTAS rather than as a whole body.
-
-   Today: `:tree-class` only, and the boundary is a consequence of two concrete
-   blockers rather than a preference.
-
-   `:node-type` and `:node-instance` CANNOT join the claim model at all. CC-1's
-   `:ontology/record-claim-deltas` types `:target-identifier` as
-   `[:or :string :uuid]` (so does the recorded event, and so does the spec's
-   ClaimDeltasRecorded). A node-type target is a KEYWORD (`:llm`) and a
-   node-instance target is a `[sheet-id node-id]` TUPLE. Neither is
-   representable, and stringifying them would key the claim set at a DIFFERENT
-   read-model node from the description they belong to — `[:node-type \":llm\"]`
-   is not `[:node-type :llm]` — which would fork one target's Living
-   Description into two. That is a schema change (CC-1's contract and the
-   spec's), not something this slice may make silently.
-
-   `:tree-fingerprint` is blocked by a different thing: its body is the ONLY
-   carrier for the C-2d-2 `:parent-tree-id` and R05d `:behavioral-subtree-ids`
-   graph metadata, which the reactive projector and the behavior:composes-into
-   edge growth both read off the emitted description event. CC-3's
-   `assemble-body` can only CARRY those keys FORWARD from a previous body, so a
-   brand-new tree-fingerprint consolidating through the claim path would never
-   be parented and would never grow its composes-into edges. A ClaimDelta has
-   no field for graph metadata, so giving it one is a spec change too.
-
-   Both are reported as findings rather than worked around. What matters for
-   the two-writers-on-one-slot defect is that the split is TOTAL: a target that
-   has a claim path never takes the body path, and a target that takes the body
-   path can never have claims. No `:current` slot has two writers."
-  [target-type]
-  (= :tree-class target-type))
-
 (def ^:private permitted-delta-keys
   "The key set an operation may carry, DERIVED from `claim-delta` rather than
    restated, so the two cannot drift apart.
@@ -12012,7 +6946,7 @@ per input candidate."))
    operations — VALIDATES, rides through the command, lands on the event, and
    its data is then never read by anything. Silent. Rejecting the operation
    here is the only place that failure is visible at all."
-  (into #{} (map first) (m/children (m/schema schemas/claim-delta))))
+  (into #{} (comp (map first) (remove #{:created-at :last-reinforced-at})) (m/children (m/schema schemas/claim-delta))))
 
 (def ^:private operation-precedence
   "Which operation wins when a consolidation names the same claim twice.
@@ -12105,8 +7039,13 @@ per input candidate."))
    at zero. An operation that arrived carrying its own episodes (a mechanical
    writer rather than the reflection LLM) keeps them.
 
+   `basis` is what the deltas rest on: `:judged-occurrences` (the default) when the window
+   holds a judged run, `:observed-runs` when it holds none.
+
    Returns `{:deltas [...] :rejected [{:operation .. :reason ..} ...]}`."
-  [operations claims episodes]
+  ([operations claims episodes]
+   (prepare-operations operations claims episodes :judged-occurrences))
+  ([operations claims episodes basis]
   (let [by-id (into {} (map (juxt :claim-id identity)) claims)
         rejected (volatile! [])
         reject! (fn [op reason] (vswap! rejected conj {:operation op :reason reason}) nil)
@@ -12152,9 +7091,9 @@ per input candidate."))
                      (assoc op
                             :episodes (vec (or (seq (:episodes op)) episodes))
                             :from-legacy-corpus (boolean (:from-legacy-corpus op))
-                            :evidence-basis :judged-occurrences))
+                            :evidence-basis basis))
                    (collapse-operations normalized))
-     :rejected @rejected}))
+     :rejected @rejected})))
 
 (def ^:private max-episodes-per-delta
   "How many of the evidence window's occurrences ride on one delta.
@@ -12210,28 +7149,125 @@ per input candidate."))
                   "content=" (pr-str (:content c)))))
          (str/join "\n"))))
 
-(defn legacy-body->claim-deltas
-  "Every insight a legacy whole-body description holds, expressed as `:add`
-   deltas — the body's sections mapped onto the claim kinds CC-3 assembles them
-   back out of."
+(defn legacy-knowledge?
+  "Whether a description body holds knowledge: a capability, a strength, a weakness, a
+   representative use or a guard. A body that holds none, such as the graph metadata of a
+   target that has no claims yet, is not a whole body to convert."
   [body]
-  (let [add (fn [kind content guard recommendation]
-              (when-not (str/blank? (str content))
-                {:operation :add
-                 :kind kind
-                 :content (str content)
-                 :context-guard guard
-                 :recommendation recommendation
-                 :episodes []
-                 :from-legacy-corpus true}))]
-    (vec (concat
-           (keep #(add :capability % nil nil) (:capabilities body))
-           (keep #(add :representative-use % nil nil) (:representative-uses body))
-           (keep #(add :guard % nil nil) (:avoid-when body))
-           (keep #(add :strength (:trait %) (:good-when %) (:recommended-pattern %))
-                 (:strengths body))
-           (keep #(add :weakness (:trait %) (:avoid-when %) (:recommended-alternative %))
-                 (:weaknesses body))))))
+  (boolean (some #(seq (get body %)) [:capabilities :strengths :weaknesses :representative-uses :avoid-when])))
+
+(defn legacy-body->claim-deltas
+  "Every insight a whole-body description holds, expressed as `:add` deltas: the body's
+   sections mapped onto the claim kinds `assemble-body` assembles them back out of.
+
+   `basis` is what the knowledge rests on: `:authored` for a seed the baseline corpus
+   recorded and nobody has changed, which is born validated and enforces as the whole body
+   did, and `:legacy-corpus` (the default) for any other body, which is visible and does
+   not enforce until it is reinforced by judged occurrences. A mint records a body it was
+   given on the basis its provenance gives: `:authored` for a human, `:agent-minted` for the
+   researcher, whose claims are candidates that cannot validate by themselves.
+
+   Each delta is dated: a strength or a weakness by its `:first-observed-at` (and its `:last-reinforced-at`, when the body states one), and every
+   other entry by the earliest date the body holds. A confidence is never carried, because
+   a claim's confidence is derived from its support."
+  ([body] (legacy-body->claim-deltas body :legacy-corpus))
+  ([body basis]
+   (let [earliest (first (sort (keep :first-observed-at (concat (:strengths body) (:weaknesses body)))))
+         add (fn [kind content guard recommendation observed reinforced]
+               (when-not (str/blank? (str content))
+                 (let [created (or observed earliest)]
+                   (cond-> {:operation :add
+                            :kind kind
+                            :content (str content)
+                            :context-guard guard
+                            :recommendation recommendation
+                            :episodes []
+                            :from-legacy-corpus (= :legacy-corpus basis)
+                            :evidence-basis basis}
+                     created (assoc :created-at created)
+                     (and created reinforced) (assoc :last-reinforced-at reinforced)))))]
+     (vec (concat
+            (keep #(add :capability % nil nil nil nil) (:capabilities body))
+            (keep #(add :representative-use % nil nil nil nil) (:representative-uses body))
+            (keep #(add :guard % nil nil nil nil) (:avoid-when body))
+            (keep #(add :strength (:trait %) (:good-when %) (:recommended-pattern %) (:first-observed-at %) (:last-reinforced-at %))
+                  (:strengths body))
+            (keep #(add :weakness (:trait %) (:avoid-when %) (:recommended-alternative %) (:first-observed-at %) (:last-reinforced-at %))
+                  (:weaknesses body)))))))
+
+(defn minted-behavior-id
+  "The identifier a mint gives the behavior named `name` under `parent-behavior`: stable, so
+   minting it again lands at the same target."
+  [name parent-behavior]
+  (java.util.UUID/nameUUIDFromBytes (.getBytes (str "mint:" name ":" parent-behavior) "UTF-8")))
+
+(defn minted-behavior-body
+  "The body a mint records for a behavior: the given `body` stating its scope, and its parent
+   behavior when it has one."
+  [body parent-behavior]
+  (cond-> (assoc body :scope :behavioral-subtree)
+    parent-behavior (assoc :parent-behavior parent-behavior)))
+
+(defn seed-refusal
+  "The `incorrect` anomaly that refuses a seed whose body is not a description body, or nil.
+   The anomaly carries the schema's explanation."
+  [granularity {:keys [target-id body]}]
+  (when-let [explained (m/explain schemas/description-body body)]
+    {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+     :cognitect.anomalies/message "A seed's body is a description body"
+     :granularity granularity
+     :target-identifier target-id
+     :error/explain (me/humanize explained)}))
+
+(defn mint-source-refusal
+  "The `incorrect` anomaly that refuses a mint whose sources disagree, or nil when they agree. A
+   harvested mint names the tree class it is harvested from, a mint that names a tree class is
+   a harvest, and a harvest is never made for a researcher's logical action. A harvest copies
+   its class's claims and every other mint records claims on the basis its provenance gives, so
+   a disagreement would record claims on a basis neither source supports."
+  [provenance harvested-from-tree-class logical-action-identity]
+  (when-let [message (cond
+                       (and harvested-from-tree-class logical-action-identity)
+                       "A harvest is never made for a researcher's logical action"
+
+                       (and (= :harvested provenance) (nil? harvested-from-tree-class))
+                       "A harvested mint names the tree class it is harvested from"
+
+                       (and harvested-from-tree-class (not= :harvested provenance))
+                       "A mint that names a source tree class has harvested provenance")]
+    (cond-> {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+             :cognitect.anomalies/message message
+             :provenance provenance}
+      harvested-from-tree-class (assoc :harvested-from-tree-class harvested-from-tree-class)
+      logical-action-identity (assoc :logical-action-identity logical-action-identity))))
+
+(def ^:private seed-bodies
+  "The bodies of the seeds the baseline corpus records, by target identifier: node types, the
+   structural tree classes (also recorded as tree fingerprints), the behavior parents and the
+   behavior children a mint records."
+  (delay
+    (merge (into {} (map (juxt :target-id :body))
+                 (concat (read-seeds "seeds/node-types.edn")
+                         (read-seeds "seeds/tree-classes.edn")
+                         (read-seeds "seeds/behavioral-subtrees.edn")))
+           (into {} (map (fn [{:keys [name parent-behavior body]}]
+                           [(minted-behavior-id name parent-behavior) (minted-behavior-body body parent-behavior)]))
+                 (read-seeds "seeds/behavioral-subtree-children.edn")))))
+
+(defn seed-body
+  "The body the baseline corpus records for the seed `target-id`, or nil when the corpus has no
+   such seed."
+  [target-id]
+  (get @seed-bodies target-id))
+
+(defn conversion-timestamp
+  "The timestamp of the command that records the claims a whole body converts to: the
+   earliest date its deltas carry, else the epoch. It is a function of the body alone, so
+   the claim identifiers derived from it are the same in every process."
+  [deltas]
+  (or (some->> (keep :created-at deltas) sort first
+               (#(try (java.time.OffsetDateTime/parse %) (catch Exception _ nil))))
+      (java.time.OffsetDateTime/ofInstant java.time.Instant/EPOCH java.time.ZoneOffset/UTC)))
 
 (def orphan-request-grace-ms
   "How old an unanswered consolidation request must be before the sweep may
@@ -12242,74 +7278,6 @@ per input candidate."))
    wall-clock a live reflection can still be inside. Overridable per
    context via :orphan-grace-ms (tests) or per call via :older-than-ms."
   (* 30 60 1000))
-
-;; --- Source registry ---
-
-(defn check-source-processed
-  "Check if a source has already been processed.
-   Returns {:processed? bool, :source-id string} or {:processed? false}.
-
-   Checks by:
-   1. Content hash (if content provided)
-   2. Source URI (if path provided)"
-  [{:keys [source-registry content-hash-index]} source-uri content]
-  (let [hash (compute-content-hash source-uri content)]
-    (if-let [existing-source-id (get content-hash-index hash)]
-      {:processed? true
-       :source-id existing-source-id
-       :existing-source (get source-registry existing-source-id)}
-      {:processed? false
-       :computed-hash hash})))
-
-(defn update-source-stats!
-  "Update processing statistics for a source after extraction.
-
-   source-id must be a UUID.
-   Returns event to emit."
-  [source-id concepts-extracted triples-generated entities-resolved]
-  {:pre [(uuid? source-id)]}
-  (es/->event {:type :evolutionary/source-stats-updated
-            :tags #{[:source source-id]}
-            :body {:source-id source-id
-                   :concepts-extracted concepts-extracted
-                   :triples-generated triples-generated
-                   :entities-resolved entities-resolved
-                   :updated-at (str (java.time.Instant/now))}}))
-
-(defn build-read-models
-  "Build source registry read models from events."
-  [events]
-  {:source-registry (reduce source-registry-projection {} events)
-   :content-hash-index (reduce content-hash-index-projection {} events)})
-
-(defn get-source
-  "Get source entry by ID."
-  [source-registry source-id]
-  (get source-registry source-id))
-
-(defn get-source-by-hash
-  "Get source by content hash."
-  [{:keys [source-registry content-hash-index]} content-hash]
-  (when-let [source-id (get content-hash-index content-hash)]
-    (get source-registry source-id)))
-
-(defn was-processed?
-  "Check if content was already processed."
-  [read-models source-uri content]
-  (:processed? (check-source-processed read-models source-uri content)))
-
-(defn all-sources
-  "Get all registered sources, optionally filtered by type."
-  [source-registry & {:keys [source-type]}]
-  (let [sources (vals source-registry)]
-    (if source-type
-      (filter #(= source-type (:source-type %)) sources)
-      sources)))
-
-(defn sources-by-type
-  "Group sources by type."
-  [source-registry]
-  (group-by :source-type (vals source-registry)))
 
 ;; --- Read models ---
 
@@ -12335,9 +7303,9 @@ per input candidate."))
    Append-only — each event is a new version of the target's description;
    the projection maintains both 'current' (latest body) and 'history'
    (chronological vector of all versions)."
-  #{:ontology/node-type-description-updated
-    :ontology/node-instance-description-updated
-    :ontology/tree-description-updated})
+  (names/name-types :living-description/node-type-description-updated
+               :living-description/node-instance-description-updated
+               :living-description/tree-description-updated))
 
 (def claim-events
   "CC-1 (ADR 0021): events that affect the CLAIM side of the Living
@@ -12348,273 +7316,33 @@ per input candidate."))
    spec's `LivingDescription.claims` relationship. Keeping them in one
    projection means one rebuild, and means a target's claim set and its
    assembled body can never drift into separate cache generations."
-  #{:ontology/claim-deltas-recorded})
+  (names/name-types :living-description/claim-deltas-recorded
+                    :living-description/claims-copied))
 
-(defmulti ontologies* (fn [_state event] (:event/type event)))
+(def lifecycle-events
+  "ORC's own lifecycle decisions about description targets: the merge of one target into
+   another of the same granularity, and the deletion of a target with every claim it holds.
+   They are read by the description fold and count in a target's claim-set version, but they
+   are not learning decisions whose writes `learning-operations` builds."
+  (names/name-types :living-description/targets-merged
+                    :living-description/target-deleted))
 
-(defmethod ontologies* :ontology/ontology-created
-  [state event]
-  (assoc state (:ontology-id event)
-         (cond-> {:ontology-id (:ontology-id event)
-                  :name (:name event)
-                  :scope (:scope event)
-                  :created-at (str (:created-at event))}
-           (contains? event :description) (assoc :description (:description event))
-           (contains? event :base-uri) (assoc :base-uri (:base-uri event)))))
+(def metadata-events
+  "A learning decision that states a target's place in the graph and its name: its scope,
+   parents, compositions and domain label (see `schemas/target-metadata-keys`), and the label
+   of its concept. It states no claim, so it does not advance the claim-set version. The
+   description fold carries what it states in the target's current description, which is
+   where a claim assembly carries the same keys forward from."
+  (names/name-types :living-description/target-metadata-set))
 
-(defmethod ontologies* :default [state _] state)
-
-(defn ontologies [initial-state events]
-  (reduce ontologies* initial-state events))
-
-(defmulti concepts*
-  "Apply event to concepts read model.
-   State: {uri -> concept-map}"
-  (fn [_state event] (:event/type event)))
-
-(defmethod concepts* :ontology/concept-created
-  [state event]
-  (let [uri (:uri event)
-        existing (get state uri)
-        state (if (and existing (not= (:ontology-id existing) (:ontology-id event)))
-                (-> state
-                    (dissoc uri)
-                    (assoc [(:ontology-id existing) uri] existing))
-                state)]
-    (assoc state uri
-         {:uri uri
-          :id (:concept-id event)
-          :ontology-id (:ontology-id event)
-          :label (:label event)
-          :description (:description event)
-          :scope (:scope event)
-          :broader (set (or (:broader event) []))
-          :narrower #{}
-          :related #{}
-          :indicators (or (:indicators event) [])
-          :provenance (or (:provenance event) {:kind :system-static})
-          :created-at (str (:created-at event))
-          :ai.obney.orc.ontology.core.read-models/projection-order (count state)})))
-
-(defmethod concepts* :ontology/concept-updated
-  [state event]
-  (if-let [[concept-key _] (some #(when (= (:concept-id event) (:id (val %))) %)
-                                  state)]
-    (update state concept-key merge
-            (cond-> (:changes event)
-              (contains? (:changes event) :broader)
-              (update :broader set)
-              true
-              (assoc :updated-at (str (:updated-at event)))))
-    state))
-
-(defn- concept-keys-for-uri [state uri ontology-id]
-  (->> state
-       (keep (fn [[k concept]]
-               (when (and (= uri (:uri concept))
-                          (or (nil? ontology-id) (= ontology-id (:ontology-id concept))))
-                 k)))))
-
-(defn- update-concepts-by-uri [state uri ontology-id field target-uri]
-  (reduce #(update-in %1 [%2 field] (fnil conj #{}) target-uri)
-          state
-          (concept-keys-for-uri state uri ontology-id)))
-
-(defmethod concepts* :ontology/relationship-created
-  [state event]
-  (let [{:keys [source-uri target-uri predicate source-ontology-id target-ontology-id]} event]
-    (case predicate
-      "skos:broader"
-      (-> state
-          (update-concepts-by-uri source-uri source-ontology-id :broader target-uri)
-          (update-concepts-by-uri target-uri target-ontology-id :narrower source-uri))
-
-      "skos:narrower"
-      (-> state
-          (update-concepts-by-uri source-uri source-ontology-id :narrower target-uri)
-          (update-concepts-by-uri target-uri target-ontology-id :broader source-uri))
-
-      "skos:related"
-      (-> state
-          (update-concepts-by-uri source-uri source-ontology-id :related target-uri)
-          (update-concepts-by-uri target-uri target-ontology-id :related source-uri))
-
-      "behavior:composes-into"
-      (-> state
-          (update-concepts-by-uri source-uri source-ontology-id :composes-into target-uri)
-          (update-concepts-by-uri target-uri target-ontology-id :composed-by source-uri))
-
-      (update-concepts-by-uri state source-uri source-ontology-id :related target-uri))))
-
-(defmethod concepts* :evolutionary/concepts-extracted
-  [state event]
-  (let [ontology-id (:ontology-id event)]
-    (reduce (fn [acc concept]
-              (let [uri (:uri concept)]
-                (let [existing-key (first (concept-keys-for-uri acc uri ontology-id))
-                      existing (get acc existing-key)
-                      uri-existing (get acc uri)
-                      acc (if (and uri-existing
-                                   (not= (:ontology-id uri-existing) ontology-id))
-                            (-> acc
-                                (dissoc uri)
-                                (assoc [(:ontology-id uri-existing) uri] uri-existing))
-                            acc)]
-                  (if existing
-                    acc
-                    (assoc acc uri
-                           {:uri uri
-                            :id (java.util.UUID/nameUUIDFromBytes
-                                 (.getBytes (str ontology-id "|" uri) "UTF-8"))
-                            :ontology-id ontology-id
-                            :label (:label concept)
-                            :description (or (:definition concept) "")
-                            :scope (keyword (or (:entity-type concept) "entity"))
-                            :broader #{}
-                            :narrower #{}
-                            :related #{}
-                            :indicators []
-                            :provenance {:kind :source-extracted
-                                         :source-reference (some-> (:source-id concept) str)}
-                            :alt-labels (or (:alt-labels concept) [])
-                            :confidence (:confidence concept 1.0)
-                            :source-id (:source-id concept)
-                            :created-at (:extracted-at event)
-                            :ai.obney.orc.ontology.core.read-models/projection-order (count acc)})))))
-            state
-            (:concepts event))))
-
-(defmethod concepts* :evolutionary/relationships-extracted
-  [state event]
-  (let [ontology-id (:ontology-id event)]
-    (reduce (fn [acc {:keys [subject predicate object]}]
-            (case predicate
-              "skos:broader"
-              (-> acc
-                  (update-concepts-by-uri subject ontology-id :broader object)
-                  (update-concepts-by-uri object ontology-id :narrower subject))
-
-              "skos:narrower"
-              (-> acc
-                  (update-concepts-by-uri subject ontology-id :narrower object)
-                  (update-concepts-by-uri object ontology-id :broader subject))
-
-              "skos:related"
-              (-> acc
-                  (update-concepts-by-uri subject ontology-id :related object)
-                  (update-concepts-by-uri object ontology-id :related subject))
-
-              (update-concepts-by-uri acc subject ontology-id :related object)))
-          state
-          (:relationships event))))
-
-(defmethod concepts* :default [state _] state)
-
-(defn concepts
-  "Build concepts graph from events."
-  [initial-state events]
-  (reduce concepts* initial-state events))
-
-(defmulti tree-profiles*
-  "Apply event to tree profiles read model.
-   State: {tree-id -> profile-map}"
-  (fn [_state event] (:event/type event)))
-
-(defmethod tree-profiles* :ontology/tree-strength-recorded
-  [state event]
-  (let [tree-id (:tree-id event)]
-    (-> state
-        (assoc-in [tree-id :tree-id] tree-id)
-        (update-in [tree-id :strengths]
-                   (fnil conj [])
-                   (cond-> {:pattern (:pattern-uri event)
-                            :confidence (:confidence event)
-                            :evidence-count (count (:evidence-trace-ids event))
-                            :avg-score (:avg-score event)
-                            :recorded-at (str (:recorded-at event))}
-                     (:context-conditions event)
-                     (assoc :context-conditions (:context-conditions event))
-                     (and (nil? (:context-conditions event)) (:state-conditions event))
-                     (assoc :context-conditions (:state-conditions event))
-                     (:action-taken event)
-                     (assoc :action-taken (:action-taken event))
-                     (:domain-type event)
-                     (assoc :domain-type (:domain-type event))
-                     (:expected-outcome event)
-                     (assoc :expected-outcome (:expected-outcome event)))))))
-
-(defmethod tree-profiles* :ontology/tree-weakness-recorded
-  [state event]
-  (let [tree-id (:tree-id event)]
-    (-> state
-        (assoc-in [tree-id :tree-id] tree-id)
-        (update-in [tree-id :weaknesses]
-                   (fnil conj [])
-                   (cond-> {:failure (:failure-uri event)
-                            :subtype (:subtype-uri event)
-                            :frequency (:frequency event)
-                            :severity (:severity event)
-                            :triggers (:triggers event)
-                            :recorded-at (str (:recorded-at event))}
-                     (:failure-context event)
-                     (assoc :failure-context (:failure-context event))
-                     (and (nil? (:failure-context event)) (:failure-conditions event))
-                     (assoc :failure-context (:failure-conditions event))
-                     (:attempted-action event)
-                     (assoc :attempted-action (:attempted-action event))
-                     (:domain-type event)
-                     (assoc :domain-type (:domain-type event)))))))
-
-(defmethod tree-profiles* :ontology/tree-problem-mapping-created
-  [state event]
-  (let [tree-id (:tree-id event)]
-    (-> state
-        (assoc-in [tree-id :tree-id] tree-id)
-        (update-in [tree-id :solves]
-                   (fnil conj [])
-                   {:problem-uri (:problem-uri event)
-                    :success-rate (:success-rate event)
-                    :execution-count (:execution-count event)
-                    :recorded-at (str (:recorded-at event))}))))
-
-(defmethod tree-profiles* :ontology/tree-problem-mapping-updated
-  [state event]
-  (let [tree-id (:tree-id event)
-        problem-uri (:problem-uri event)]
-    (update-in state [tree-id :solves]
-               (fn [solves]
-                 (mapv (fn [s]
-                         (if (= problem-uri (:problem-uri s))
-                           {:problem-uri problem-uri
-                            :success-rate (:success-rate event)
-                            :execution-count (:execution-count event)
-                            :updated-at (str (:updated-at event))}
-                           s))
-                       (or solves []))))))
-
-(defmethod tree-profiles* :ontology/domain-knowledge-added
-  [state event]
-  (let [tree-id (:tree-id event)]
-    (-> state
-        (assoc-in [tree-id :tree-id] tree-id)
-        (update-in [tree-id :domain-knowledge]
-                   (fnil conj [])
-                   {:id (:knowledge-id event)
-                    :description (:description event)
-                    :node-id (:node-id event)
-                    :impact-score (:impact-score event)
-                    :added-at (str (:added-at event))}))))
-
-(defmethod tree-profiles* :default [state _] state)
-
-(defn tree-profiles
-  "Build tree profiles from events."
-  [initial-state events]
-  (reduce tree-profiles* initial-state events))
+(def claim-set-events
+  "The events that advance a target's claim-set version: its claim deltas and the lifecycle
+   decisions that move or remove its claims."
+  (set/union claim-events lifecycle-events))
 
 (defmulti descriptions*
   "Apply an event to the Living Description read-model state."
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod descriptions* :default [state _] state)
 
@@ -12635,13 +7363,13 @@ per input candidate."))
         (update-in [granularity target-id :history]
                    (fnil conj []) history-entry))))
 
-(defmethod descriptions* :ontology/node-type-description-updated [state event]
+(defmethod descriptions* :living-description/node-type-description-updated [state event]
   (apply-description-event state event))
 
-(defmethod descriptions* :ontology/node-instance-description-updated [state event]
+(defmethod descriptions* :living-description/node-instance-description-updated [state event]
   (apply-description-event state event))
 
-(defmethod descriptions* :ontology/tree-description-updated [state event]
+(defmethod descriptions* :living-description/tree-description-updated [state event]
   (apply-description-event state event))
 
 (def ^:private confidence-support-scale
@@ -12747,9 +7475,14 @@ per input candidate."))
    `event`. Derived from the recording event's id, which is permanent, so
    a rebuild from the log reproduces byte-identical claim ids — and so a
    later delta can name this claim by string as the spec's
-   `ClaimDelta.target_claim` requires."
+   `ClaimDelta.target_claim` requires.
+
+   An event recorded with `:claim-ids` carries the identity its handler derived before
+   the commit, and that identity wins. An event without one keeps the identity the
+   event's own id gives, so every earlier recording folds exactly as it did."
   [event idx]
-  (str (:event/id event) "#" idx))
+  (or (get (:claim-ids event) idx)
+      (str (:event/id event) "#" idx)))
 
 (def ^:private authored-basis
   "The spec's `EvidenceBasis.authored` — designer-written corpus knowledge.
@@ -12760,6 +7493,13 @@ per input candidate."))
    `OnlyValidatedClaimsEnforce`). Three literal keywords agreeing by
    coincidence is how the exemption would half-disappear under a rename."
   :authored)
+
+(def ^:private unjudged-bases
+  "The evidence bases of a delta that rests on nothing a judge scored: runs no judge scored
+   (`:observed-runs`) and a behavior the researcher minted from its own reasoning
+   (`:agent-minted`). Their episodes are counted on the claim apart (`:observed-episodes`) and
+   never as post-guard evidence, so such a claim gains support and cannot validate by itself."
+  #{:observed-runs :agent-minted})
 
 (defn- authored?
   "CC-9d: does this claim rest on AUTHORSHIP rather than on accrual?
@@ -12797,7 +7537,7 @@ per input candidate."))
   [claims delta claim-id recorded-at]
   (let [basis (:evidence-basis delta)]
     (conj (or claims [])
-          {:claim-id               claim-id
+          (cond-> {:claim-id               claim-id
            :kind                   (:kind delta)
            :content                (:content delta)
            :context-guard          (:context-guard delta)
@@ -12808,8 +7548,10 @@ per input candidate."))
            :contradicting-episodes []
            :legacy-provenance      (boolean (:from-legacy-corpus delta))
            :evidence-basis         basis
-           :created-at             recorded-at
-           :updated-at             recorded-at})))
+           :created-at             (or (:created-at delta) recorded-at)
+           :updated-at             (or (:last-reinforced-at delta) (:created-at delta) recorded-at)}
+            (contains? unjudged-bases basis)
+            (assoc :observed-episodes (count (:episodes delta)))))))
 
 (defn- post-guard-episode-count
   "The spec's `post_guard_episode_count(claim)` — how many of this claim's
@@ -12831,7 +7573,8 @@ per input candidate."))
    well-supported and sorted high, and still must not be able to suppress a
    behavior on the strength of evidence nobody can re-examine."
   [claim]
-  (count (remove nil? (:supporting-episodes claim))))
+  (max 0 (- (count (remove nil? (:supporting-episodes claim)))
+            (or (:observed-episodes claim) 0))))
 
 (defn- earned-status
   "The spec's `ValidateWellSupportedClaim` rule AND its `validated ->
@@ -12910,8 +7653,7 @@ per input candidate."))
    RR-20: when THIS delta declares `:evidence-basis :campaign-verdict`,
    `:verdict-corroborations` is incremented (defaulting an absent/nil prior
    value to 0) — the durable count of how many distinct RR-19 campaign
-   verdicts have corroborated this shape, which
-   `harvest/best-recommended-pattern` ranks on ahead of raw support. A
+   verdicts have corroborated this shape. A
    `:support` delta that declares any OTHER (or no) basis leaves this field
    untouched — an ordinary re-emit of the same bookend is not a campaign
    verdict."
@@ -12919,6 +7661,8 @@ per input candidate."))
   (cond-> (-> claim
               (update :support inc)
               (update :supporting-episodes (fnil into []) (:episodes delta))
+              (cond-> (contains? unjudged-bases (:evidence-basis delta))
+                (update :observed-episodes (fnil + 0) (count (:episodes delta))))
               (assoc :updated-at recorded-at)
               (with-earned-status))
     (= campaign-verdict-basis (:evidence-basis delta))
@@ -13262,7 +8006,7 @@ per input candidate."))
    keeps the assembly mechanical."
   [{:keys [capabilities representative-uses strengths weaknesses avoid-when]}]
   (let [section (fn [label items]
-                  (when (seq items) (str label ": " (str/join "; " items) ".")))
+                  (when (seq items) (section-text label items)))
         parts (remove nil?
                       [(section "Capabilities" capabilities)
                        (section "Representative uses" representative-uses)
@@ -13270,6 +8014,13 @@ per input candidate."))
                        (section "Known weaknesses" (map :trait weaknesses))
                        (section "Avoid when" avoid-when)])]
     (if (seq parts) (str/join " " parts) empty-body-summary)))
+
+(def ^:private asserted-bases
+  "The evidence bases of claims that state what a body or a mint asserted, not something
+   learned: the claims a whole body converts to (`:authored`, `:legacy-corpus`) and those a
+   researcher's mint records (`:agent-minted`). Recording them is no consolidation and leaves
+   the summary a target was authored with as its description text."
+  #{:authored :legacy-corpus :agent-minted})
 
 (def ^:private carried-body-keys
   "Body fields that are NOT derivable from claims and must survive an
@@ -13281,14 +8032,19 @@ per input candidate."))
    Dropping these would silently unparent a tree-class the first time a claim
    landed on it — the assembled body replaces the KNOWLEDGE, not the target's
    place in the graph."
-  [:parent-tree-id :scope :composes-into :parent-behavior :behavioral-subtree-ids])
+  schemas/target-metadata-keys)
 
-(defn- assemble-body
+(defn assemble-body
   "The spec's `assemble_body(description.claims)` — a pure function of the
    claim set (plus the carried-forward graph metadata and the previous
    version number). Called from the fold, so it must never read a clock or
    any state outside its arguments: a rebuild from the log has to reproduce
-   this body exactly."
+   this body exactly.
+
+   The `:strengths` list the claims a campaign verdict corroborated more often
+   first (a worked pattern a campaign proved is offered before one only
+   emitted, however often), and keep the earned-support order within equal
+   corroboration."
   [claims prev-body evidence-event-count]
   (let [ranked     (read-models-by-earned-support claims)
         of-kind    (fn [k] (filter #(= k (:kind %)) ranked))
@@ -13296,17 +8052,22 @@ per input candidate."))
                     :representative-uses (claim-contents ranked :representative-use)
                     :avoid-when          (claim-contents ranked :guard)
                     :strengths           (mapv #(principle-entry % :good-when :recommended-pattern)
-                                               (of-kind :strength))
+                                               (sort-by #(- (or (:verdict-corroborations %) 0))
+                                                        (of-kind :strength)))
                     :weaknesses          (mapv #(principle-entry % :avoid-when :recommended-alternative)
                                                (of-kind :weakness))}
-        prev-version (:version prev-body)]
-    (merge (select-keys (or prev-body {}) carried-body-keys)
+        prev-version (:version prev-body)
+        carried (select-keys (or prev-body {}) carried-body-keys)
+        learned? (some #(not (contains? asserted-bases (:evidence-basis %))) claims)]
+    (merge carried
            sections
-           {:summary (assemble-summary sections)
+           {:summary (if (and (:authored-summary carried) (not learned?))
+                       (:authored-summary carried)
+                       (assemble-summary sections))
             :version (inc (if (int? prev-version) prev-version 0))
             :consolidated-from-event-count (or evidence-event-count 0)})))
 
-(defmethod descriptions* :ontology/claim-deltas-recorded
+(defmethod descriptions* :living-description/claim-deltas-recorded
   [state event]
   (let [granularity (:granularity event)
         target-id   (:target-identifier event)
@@ -13329,10 +8090,83 @@ per input candidate."))
                    {:body assembled :recorded-at recorded-at :event-id (:event/id event)})
         (update-in (conj path :claim-set-version) (fnil inc 0)))))
 
+(defmethod descriptions* :living-description/claims-copied
+  [state event]
+  (let [path        [(:granularity event) (:target-identifier event)]
+        recorded-at (:recorded-at event)
+        claims      (into (vec (get-in state (conj path :claims))) (:claims event))
+        assembled   (assemble-body claims
+                                   (get-in state (conj path :current))
+                                   (:evidence-event-count event))]
+    (-> state
+        (assoc-in (conj path :claims) claims)
+        (update-in (conj path :retired-claims) #(or % []))
+        (assoc-in (conj path :current) assembled)
+        (assoc-in (conj path :updated-at) recorded-at)
+        (update-in (conj path :history) (fnil conj [])
+                   {:body assembled :recorded-at recorded-at :event-id (:event/id event)})
+        (update-in (conj path :claim-set-version) (fnil inc 0)))))
+
+(defmethod descriptions* :living-description/target-metadata-set
+  [state event]
+  (let [path [(:granularity event) (:target-identifier event)]
+        authored-summary (:authored-summary (:metadata event))]
+    (cond-> state
+      (seq (:metadata event))
+      (update-in (conj path :current) merge (:metadata event))
+
+      (and authored-summary (empty? (get-in state (conj path :claims))))
+      (assoc-in (conj path :current :summary) authored-summary))))
+
+(defmethod descriptions* :living-description/targets-merged
+  [state event]
+  (let [granularity (:granularity event)
+        source-path [granularity (:source-identifier event)]
+        survivor-path [granularity (:survivor-identifier event)]
+        source-value (:source-value event)
+        survivor (get-in state survivor-path)
+        claim-backed? (or (contains? survivor :claims) (contains? source-value :claims))
+        claims (into (vec (:claims survivor)) (:claims source-value))
+        retired (into (vec (:retired-claims survivor)) (:retired-claims source-value))
+        assembled (when claim-backed?
+                    (assemble-body claims (:current survivor) (:consolidated-from-event-count (:current survivor))))
+        merged (cond-> (update survivor :claim-set-version (fnil inc 0))
+                 claim-backed?
+                 (-> (assoc :claims claims :retired-claims retired :current assembled
+                            :updated-at (:recorded-at event))
+                     (update :history (fnil conj [])
+                             {:body assembled :recorded-at (:recorded-at event) :event-id (:event/id event)})))]
+    (-> state
+        (assoc-in survivor-path merged)
+        (update-in source-path #(-> (apply dissoc % [:current :claims :retired-claims :updated-at])
+                                    (update :claim-set-version (fnil inc 0)))))))
+
+(defmethod descriptions* :living-description/target-deleted
+  [state event]
+  (update-in state [(:granularity event) (:target-identifier event)]
+             #(-> (apply dissoc % [:current :claims :retired-claims :updated-at])
+                  (update :claim-set-version (fnil inc 0)))))
+
 (defn descriptions
   "Build the Living Description state from a seq of events."
   [initial-state events]
   (reduce descriptions* initial-state events))
+
+(defn proposed-body
+  "The body a target's description becomes when `deltas` are recorded against an empty claim
+   set: the fold's own assembly of them, so a first consolidation's graph keys can be
+   inferred from what the consolidation proposes before it is recorded. Pure: nothing of the
+   returned body depends on a clock, and the event it folds is never recorded."
+  [granularity target-id deltas]
+  (get-in (descriptions* {} {:event/type :living-description/claim-deltas-recorded
+                             :event/id (random-uuid)
+                             :granularity granularity
+                             :target-identifier target-id
+                             :deltas deltas
+                             :evidence-event-count 0
+                             :claim-set-version 0
+                             :recorded-at "1970-01-01T00:00:00Z"})
+          [granularity target-id :current]))
 
 (def default-consolidation-threshold
   "Default delta-since-last-consolidation count that triggers a
@@ -13340,20 +8174,21 @@ per input candidate."))
   10)
 
 (def default-consolidation-thresholds
-  "Per-target-type defaults that differ from `default-consolidation-threshold`.
-   A tree summary is refreshed by each change of one of its node summaries, which
-   is already a consolidation's outcome, so the workflow target crosses at one.
-   An operator changes it with :ontology/set-consolidation-threshold."
+  "Per-target-type defaults that differ from `default-consolidation-threshold`
+   (config `tree_summary_threshold`). A tree summary is refreshed by each change
+   of one of its node summaries, which is already a consolidation's outcome, so
+   the workflow target crosses at one. An operator changes it with
+   :living-description/set-consolidation-threshold."
   {:workflow 1})
 
 (defmulti consolidation-thresholds*
   "Apply an event to the threshold-config state map.
    State: {target-type → int}."
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod consolidation-thresholds* :default [state _] state)
 
-(defmethod consolidation-thresholds* :ontology/consolidation-threshold-set
+(defmethod consolidation-thresholds* :living-description/consolidation-threshold-set
   [state event]
   (assoc state (:target-type event) (:threshold event)))
 
@@ -13362,27 +8197,13 @@ per input candidate."))
   [initial-state events]
   (reduce consolidation-thresholds* initial-state events))
 
-(defmulti living-description-enabled*
-  (fn [_state event] (:event/type event)))
-
-(defmethod living-description-enabled* :default [state _] state)
-
-(defmethod living-description-enabled* :ontology/living-description-enabled-set
-  [state event]
-  (assoc state :enabled? (boolean (:enabled? event))))
-
-(defn living-description-enabled
-  "Build the opt-in flag state from a seq of events."
-  [initial-state events]
-  (reduce living-description-enabled* initial-state events))
-
 (defmulti tree-tracking*
   "Apply an event to the tree-tracking state: {sheet-id enabled?}."
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod tree-tracking* :default [state _] state)
 
-(defmethod tree-tracking* :ontology/tree-tracking-set
+(defmethod tree-tracking* :living-description/tree-tracking-set
   [state event]
   (assoc state (:sheet-id event) (boolean (:enabled? event))))
 
@@ -13397,11 +8218,11 @@ per input candidate."))
   100)
 
 (defmulti consolidation-budgets*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod consolidation-budgets* :default [state _] state)
 
-(defmethod consolidation-budgets* :ontology/consolidation-budget-set
+(defmethod consolidation-budgets* :living-description/consolidation-budget-set
   [state event]
   (assoc state (:target-type event) (:budget event)))
 
@@ -13456,7 +8277,7 @@ per input candidate."))
    `largest-clean-anchor-prompt-tokens`.
 
    The min binds at ceiling 2. Raising it is an operator decision through
-   :ontology/set-evidence-token-budget, with the derivation above as the
+   :living-description/set-evidence-token-budget, with the derivation above as the
    thing being consciously overridden."
   (min (quot provider-context-token-limit 2)
        largest-clean-anchor-prompt-tokens))
@@ -13466,7 +8287,7 @@ per input candidate."))
 
 (defmethod learning-run-selection* :default [state _] state)
 
-(defmethod learning-run-selection* :ontology/learning-run-selection-set
+(defmethod learning-run-selection* :living-description/learning-run-selection-set
   [state event]
   (assoc state [(or (:target-type event) :tenant)
                 (if (:on-demand? event) :on-demand :automatic)]
@@ -13488,12 +8309,13 @@ per input candidate."))
             (get state [:tenant mode])
             (get state [target-type mode])))))
 
+
 (defmulti evidence-token-budget*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod evidence-token-budget* :default [state _] state)
 
-(defmethod evidence-token-budget* :ontology/evidence-token-budget-set
+(defmethod evidence-token-budget* :living-description/evidence-token-budget-set
   [_state event]
   {:budget-tokens (:budget-tokens event)})
 
@@ -13503,22 +8325,22 @@ per input candidate."))
   (reduce evidence-token-budget* initial-state events))
 
 (defmulti evidence-fact-share*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod evidence-fact-share* :default [state _] state)
 
-(defmethod evidence-fact-share* :ontology/evidence-fact-share-set
+(defmethod evidence-fact-share* :living-description/evidence-fact-share-set
   [_state event]
   {:share (:share event)})
 
 (defmulti reflection-evidence-exclusions*
   "State: {[target-type target-id] [exclusion-entry ...]} — entries oldest
    first, one per consolidation-with-exclusions."
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod reflection-evidence-exclusions* :default [state _event] state)
 
-(defmethod reflection-evidence-exclusions* :ontology/reflection-evidence-excluded
+(defmethod reflection-evidence-exclusions* :living-description/reflection-evidence-excluded
   [state event]
   (update state [(:target-type event) (:target-id event)]
           (fnil conj [])
@@ -13540,63 +8362,8 @@ per input candidate."))
   [initial-state events]
   (reduce reflection-evidence-exclusions* initial-state events))
 
-(def default-reindex-config
-  {:reindex-threshold-events 10
-   :reindex-timer-minutes 5})
-
-(defmulti reindex-config*
-  (fn [_state event] (:event/type event)))
-
-(defmethod reindex-config* :default [state _] state)
-
-(defmethod reindex-config* :ontology/reindex-config-set
-  [_state event]
-  {:reindex-threshold-events (:reindex-threshold-events event)
-   :reindex-timer-minutes (:reindex-timer-minutes event)})
-
-(defn reindex-config
-  "Build the re-index config state from a seq of events."
-  [initial-state events]
-  (reduce reindex-config* initial-state events))
-
-(def initial-reindex-state
-  {:events-since-last-rebuild 0
-   :last-rebuild-timestamp nil
-   :index-built? false})
-
-(defmulti reindex-state*
-  (fn [_state event] (:event/type event)))
-
-(defmethod reindex-state* :default [state _] state)
-
-(defmethod reindex-state* :ontology/node-type-description-updated [state _event]
-  (update state :events-since-last-rebuild (fnil inc 0)))
-
-(defmethod reindex-state* :ontology/node-instance-description-updated [state _event]
-  (update state :events-since-last-rebuild (fnil inc 0)))
-
-(defmethod reindex-state* :ontology/tree-description-updated [state _event]
-  (update state :events-since-last-rebuild (fnil inc 0)))
-
-(defmethod reindex-state* :ontology/claim-deltas-recorded [state _event]
-  (update state :events-since-last-rebuild (fnil inc 0)))
-
-(defmethod reindex-state* :colbert/index-created [state event]
-  (if (= "ontology-descriptions" (:index-name event))
-    (assoc state
-           :events-since-last-rebuild 0
-           :last-rebuild-timestamp (str (or (:event/timestamp event)
-                                            (java.time.Instant/now)))
-           :index-built? true)
-    state))
-
-(defn reindex-state
-  "Build the re-index state from a seq of events."
-  [initial-state events]
-  (reduce reindex-state* (or initial-state initial-reindex-state) events))
-
 (defmulti recent-consolidations*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod recent-consolidations* :default [state _] state)
 
@@ -13605,19 +8372,21 @@ per input candidate."))
         ts (or (some-> event :event/timestamp str) (str (java.time.Instant/now)))]
     (update state target-type (fnil conj []) ts)))
 
-(defmethod recent-consolidations* :ontology/node-type-description-updated [state event]
+(defmethod recent-consolidations* :living-description/node-type-description-updated [state event]
   (record-consolidation-timestamp state event))
 
-(defmethod recent-consolidations* :ontology/node-instance-description-updated [state event]
+(defmethod recent-consolidations* :living-description/node-instance-description-updated [state event]
   (record-consolidation-timestamp state event))
 
-(defmethod recent-consolidations* :ontology/tree-description-updated [state event]
+(defmethod recent-consolidations* :living-description/tree-description-updated [state event]
   (record-consolidation-timestamp state event))
 
-(defmethod recent-consolidations* :ontology/claim-deltas-recorded [state event]
-  (record-consolidation-timestamp state (assoc event :target-type (:granularity event))))
+(defmethod recent-consolidations* :living-description/claim-deltas-recorded [state event]
+  (if (some? (:request-id event))
+    (record-consolidation-timestamp state (assoc event :target-type (:granularity event)))
+    state))
 
-(defmethod recent-consolidations* :ontology/description-consolidation-failed [state event]
+(defmethod recent-consolidations* :living-description/consolidation-failed [state event]
   (record-consolidation-timestamp state (assoc event :target-type (:granularity event))))
 
 (defn recent-consolidations
@@ -13635,21 +8404,21 @@ per input candidate."))
   "Every event type that ANSWERS a consolidation request: deltas recorded,
    the ClaimSetUnchanged exclusion shape, a stale refusal, a failure record,
    a description update, or the budget gate's skip."
-  #{:ontology/claim-deltas-recorded
-    :ontology/promotion-evidence-excluded
-    :ontology/claim-deltas-refused
-    :ontology/description-consolidation-failed
-    :ontology/node-type-description-updated
-    :ontology/node-instance-description-updated
-    :ontology/tree-description-updated
-    :ontology/consolidation-skipped})
+  (names/name-types :living-description/claim-deltas-recorded
+               :living-description/promotion-evidence-excluded
+               :living-description/claim-deltas-refused
+               :living-description/consolidation-failed
+               :living-description/node-type-description-updated
+               :living-description/node-instance-description-updated
+               :living-description/tree-description-updated
+               :living-description/consolidation-skipped))
 
 (defn consolidation-request-ledger*
   "Apply one event to the ledger state:
    {:requests {request-id {:target-type … :target-id … :requested-at <str>}}
     :outcomes {request-id [{:event-type … :at <str> (:reason …)} …]}}"
   [state event]
-  (if (= :ontology/consolidation-requested (:event/type event))
+  (if (names/same-name? :living-description/consolidation-requested (:event/type event))
     (assoc-in state [:requests (:event/id event)]
               {:target-type (:target-type event)
                :target-id (:target-id event)
@@ -13675,11 +8444,11 @@ per input candidate."))
       (update-in (conj path :total) (fnil inc 0))))
 
 (defmulti consolidation-delta-counters*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod consolidation-delta-counters* :default [state _] state)
 
-(defmethod consolidation-delta-counters* :ontology/relevant-learning-event-recorded
+(defmethod consolidation-delta-counters* :living-description/relevant-learning-event-recorded
   [state event]
   (bump-counter state [(:target-type event) (:target-id event)]))
 
@@ -13688,10 +8457,20 @@ per input candidate."))
    count is of occurrences, whatever the learning setting: harvest and the
    retrieval gate read it."
   [state event]
-  (if-let [tree-class-id (and (= :ontology/tree-class-occurrence-recorded (:event/type event))
+  (if-let [tree-class-id (and (names/same-name? :harvest/tree-class-occurrence-recorded
+                                                (:event/type event))
                               (:assigned-tree-id event))]
     (update state tree-class-id (fnil inc 0))
     state))
+
+(defn learning-setting-on?
+  "The tenant's learning setting (`:evaluation/learning-judges-enabled`), read
+   through ORC's evaluation capability. It reads as off when evaluation is not
+   loaded: nothing then counts and a threshold request ends in a skip."
+  [context]
+  (if-let [enabled? (integrations/capability :evaluation :learning-judges-enabled?)]
+    (boolean (enabled? context))
+    false))
 
 (defn relevant-learning-targets
   "The description targets a source event counts toward, as `[target-type
@@ -13699,15 +8478,15 @@ per input candidate."))
    being on and the run carrying no origin let a pair count (decided by the
    caller); this says which targets the event itself is relevant to.
 
-   A completion of a REPL researcher counts toward its node type, its node in
-   its workflow, and (for the completion of the tree it emitted) the tree; a
-   verdict occurrence counts toward its task family. A completion of any other
+   A completion of a REPL researcher counts toward its node type and its node in
+   its workflow; a completion of the tree it emitted counts toward the tree; a
+   verdict occurrence counts toward its tree class. A completion of any other
    node counts toward nothing; a learning judge's scored result that carries
    feedback counts toward the judged node in its workflow; a change of a node
-   summary counts toward the workflow the node belongs to (the caller keeps it
-   only while tree tracking is switched on for that workflow)."
+   summary, a claim decision on the node that is not the conversion of a whole body, counts toward the workflow the node belongs to (the
+   caller keeps it only while tree tracking is switched on for that workflow)."
   [event]
-  (case (:event/type event)
+  (case (names/canonical-name (:event/type event))
     :sheet/node-execution-completed
     (if (= :repl-researcher (:node-type event))
       (cond-> [[:node-type :repl-researcher]]
@@ -13720,7 +8499,7 @@ per input candidate."))
       [[:tree-fingerprint fingerprint]]
       [])
 
-    :ontology/tree-class-occurrence-recorded
+    :harvest/tree-class-occurrence-recorded
     (if-let [tree-class-id (:assigned-tree-id event)]
       [[:tree-class tree-class-id]]
       [])
@@ -13730,13 +8509,27 @@ per input candidate."))
       [[:node-instance [(:sheet-id event) (:node-id event)]]]
       [])
 
-    :ontology/node-instance-description-updated
+    :living-description/node-instance-description-updated
     (if-let [sheet-id (when (= :node-instance (:target-type event))
                         (first (:target-id event)))]
       [[:workflow sheet-id]]
       [])
 
+    :living-description/claim-deltas-recorded
+    (if (and (= :node-instance (:granularity event))
+             (some #(not (contains? asserted-bases (:evidence-basis %))) (:deltas event)))
+      [[:workflow (first (:target-identifier event))]]
+      [])
+
     []))
+
+(defn assigned-behavior-ids
+  "The behaviours a classification assigned, as distinct ids in the order assigned. A
+   fresh-mint marker (the classifier's answer when no behaviour fits) is no behaviour, and
+   a classification that assigned none (or no classification) yields []."
+  [classification]
+  (into [] (comp (remove :was-fresh-mint?) (keep :behavior-id) (distinct))
+        (:behavioral-subtrees classification)))
 
 (def ^:private rolling-window-size
   "How many recent executions a baseline keeps (the size the rolling-metrics read
@@ -13770,11 +8563,34 @@ per input candidate."))
   (into [] (comp (keep identity) (distinct))
         [(:tick-id event) (:source-tick-id event)]))
 
-(defmethod consolidation-delta-counters* :ontology/consolidation-requested
+(def given-back-skip-reasons
+  "The reasons of a consolidation skip that mean the consolidation did not run
+   over the evidence its request cleared, so the skip gives the count back. A
+   skip with any other reason (`:no-operations-proposed`) answers a run that
+   did read the evidence."
+  #{:budget-exhausted :history-not-cut-over :learning-off})
+
+(defmethod consolidation-delta-counters* :living-description/consolidation-requested
   [state event]
   (let [target-type (:target-type event)
-        target-id   (:target-id event)]
-    (assoc-in state [target-type target-id :delta] 0)))
+        target-id   (:target-id event)
+        path        [target-type target-id]
+        cleared     (get-in state (conj path :delta) 0)]
+    (cond-> (assoc-in state (conj path :delta) 0)
+      (and (pos? cleared) (some? (:event/id event)))
+      (assoc-in (conj path :cleared (:event/id event)) cleared))))
+
+(defmethod consolidation-delta-counters* :living-description/consolidation-skipped
+  [state event]
+  (let [path    [(:target-type event) (:target-id event)]
+        rid     (:request-id event)
+        cleared (when (some? rid) (get-in state (conj path :cleared rid)))]
+    (if (and cleared (contains? given-back-skip-reasons (:reason event)))
+      (-> state
+          (update-in (conj path :delta) (fnil + 0) cleared)
+          (update-in (conj path :cleared) dissoc rid)
+          (update-in (conj path :given-back) (fnil inc 0)))
+      state)))
 
 (defn consolidation-delta-counters
   "Build the delta-counter state from a seq of events."
@@ -13825,11 +8641,11 @@ per input candidate."))
           v)))))
 
 (defmulti tree-class-judge-averages*
-  (fn [_state event] (:event/type event)))
+  (fn [_state event] (names/canonical-name (:event/type event))))
 
 (defmethod tree-class-judge-averages* :default [state _] state)
 
-(defmethod tree-class-judge-averages* :ontology/task-classified
+(defmethod tree-class-judge-averages* :classification/task-classified
   [state event]
   (if-let [class-id (:assigned-tree-id event)]
     (-> state
@@ -13837,7 +8653,7 @@ per input candidate."))
         (assoc-in [:occurrence->class [(:source-sheet-id event) (:source-tick-id event)]] class-id))
     state))
 
-(defmethod tree-class-judge-averages* :ontology/tree-class-occurrence-recorded
+(defmethod tree-class-judge-averages* :harvest/tree-class-occurrence-recorded
   [state event]
   (if-let [class-id (:assigned-tree-id event)]
     (update-in state [:class->recent-occurrences class-id]
@@ -13902,825 +8718,10 @@ per input candidate."))
           acc))
       {} (get class->recent-occurrences tree-class-id []))))
 
-(defmulti node-experiences*
-  "Apply event to node experiences read model.
-   State: {node-type -> {pattern-type -> {:effective [...] :ineffective [...]}}}
-   Aggregates across all nodes of the same type."
-  (fn [_state event] (:event/type event)))
-
-(defmethod node-experiences* :ontology/node-pattern-learned
-  [state event]
-  (let [node-type (:node-type event)
-        pattern-type (:pattern-type event)
-        category (if (:effective? event) :effective :ineffective)]
-    (update-in state [node-type pattern-type category]
-               (fnil conj [])
-               {:pattern (:pattern-description event)
-                :metrics (:metrics event)
-                :evidence-count (count (:evidence-trace-ids event))
-                :node-id (:node-id event)
-                :sheet-id (:sheet-id event)
-                :learned-at (str (:learned-at event))})))
-
-(defmethod node-experiences* :default [state _] state)
-
-(defn node-experiences
-  "Build node experiences from events (aggregated by node-type)."
-  [initial-state events]
-  (reduce node-experiences* initial-state events))
-
-(defmulti concept-embeddings*
-  "Apply event to concept embeddings read model.
-   State: {uri -> {:embedding [...] :text-embedded ... :model-id ...}}"
-  (fn [_state event] (:event/type event)))
-
-(defmethod concept-embeddings* :ontology/concept-embedded
-  [state event]
-  (let [{:keys [uri concept-id embedding text-embedded field-source model-id embedded-at ontology-id scope]} event]
-    (assoc state uri
-           {:uri uri
-            :concept-id concept-id
-            :ontology-id ontology-id
-            :scope scope
-            :embedding embedding
-            :text-embedded text-embedded
-            :field-source field-source
-            :model-id model-id
-            :embedded-at (str embedded-at)})))
-
-(defmethod concept-embeddings* :default [state _] state)
-
-(defn concept-embeddings
-  "Build concept embeddings from events."
-  [initial-state events]
-  (reduce concept-embeddings* initial-state events))
-
-(defmulti tree-profile-embeddings*
-  "Apply event to tree profile embeddings read model.
-   State: {tree-id -> {:embedding [...] :text-embedded ...}}"
-  (fn [_state event] (:event/type event)))
-
-(defmethod tree-profile-embeddings* :ontology/tree-profile-embedded
-  [state event]
-  (assoc state (:tree-id event)
-         {:tree-id (:tree-id event)
-          :embedding (:embedding event)
-          :text-embedded (:text-embedded event)
-          :model-id (:model-id event)
-          :embedded-at (str (:embedded-at event))}))
-
-(defmethod tree-profile-embeddings* :default [state _] state)
-
-(defn tree-profile-embeddings
-  "Build tree profile embeddings from events."
-  [initial-state events]
-  (reduce tree-profile-embeddings* initial-state events))
-
-(defmulti embedding-config*
-  "Apply event to embedding config read model.
-   State: {scope -> {:model-id ... :dimensions ...}}"
-  (fn [_state event] (:event/type event)))
-
-(defmethod embedding-config* :ontology/embedding-model-configured
-  [state event]
-  (assoc state (:scope event)
-         {:model-id (:model-id event)
-          :dimensions (:dimensions event)
-          :configured-at (str (:configured-at event))}))
-
-(defmethod embedding-config* :default [state _] state)
-
-(defn embedding-config
-  "Build embedding configuration from events."
-  [initial-state events]
-  (reduce embedding-config* initial-state events))
-
-(def ontology-colbert-events
-  "Events that track ontology-to-ColBERT index mappings."
-  #{:evolutionary/colbert-indexed
-    :evolutionary/colbert-index-updated})
-
-(defn ontology-colbert-indexes*
-  "Reducer for ontology-colbert-indexes read model.
-   Tracks which ColBERT index is associated with each ontology.
-
-   NB: events arrive with :event/type and their body flattened to the top level
-   (v3 event store), exactly like every other read model here — NOT as a nested
-   {:type :body}. Reading :type/:body meant this projection never fired."
-  [state event]
-  (case (:event/type event)
-    :evolutionary/colbert-indexed
-    (assoc state (:ontology-id event)
-           {:colbert-index-id (:index-id event)
-            :index-name (:index-name event)
-            :colbert-fields (vec (:colbert-fields event))
-            :document-count (:document-count event)
-            :indexed-at (:indexed-at event)})
-
-    :evolutionary/colbert-index-updated
-    (update state (:ontology-id event) merge
-            {:colbert-index-id (:index-id event)
-             :updated-at (:updated-at event)})
-
-    state))
-
-(def ontology-embedding-events
-  "Events that track ontology embedding state."
-  #{:evolutionary/concepts-embedded
-    :evolutionary/concepts-embedding-updated})
-
-(defn ontology-embedding-state*
-  "Reducer for ontology-embedding-state read model.
-   Tracks which concepts have been embedded for each ontology."
-  [state {:keys [type body]}]
-  (case type
-    :evolutionary/concepts-embedded
-    (assoc state (:ontology-id body)
-           {:embedded? true
-            :build-id (:build-id body)
-            :embedded-count (:embedded-count body)
-            :embedding-fields (vec (:embedding-fields body))
-            :model-id (:model-id body)
-            :embedded-at (:embedded-at body)})
-
-    :evolutionary/concepts-embedding-updated
-    (update state (:ontology-id body)
-            (fn [existing]
-              (merge existing
-                     {:embedded? true
-                      :embedded-count (:total-embedded-count body)
-                      :embedding-fields (vec (:embedding-fields body))
-                      :updated-at (:updated-at body)})))
-
-    state))
-
-(defmulti learned-rules*
-  "Apply event to learned rules read model.
-   State: {tree-id -> [rule ...]}"
-  (fn [_state event] (:event/type event)))
-
-(defmethod learned-rules* :ontology/learned-rule-extracted
-  [state event]
-  (let [tree-id (:tree-id event)
-        rule {:rule-id (:rule-id event)
-              :condition (get-in event [:rule :condition])
-              :action (get-in event [:rule :action])
-              :confidence (get-in event [:rule :confidence])
-              :success-rate (get-in event [:rule :success-rate])
-              :evidence-episodes (vec (get-in event [:rule :evidence-episodes] []))
-              :problem-type (:problem-type event)
-              :domain-type (:domain-type event)
-              :extracted-at (str (:extracted-at event))}]
-    (update state tree-id (fnil conj []) rule)))
-
-(defmethod learned-rules* :default [state _] state)
-
-(defn learned-rules
-  "Build learned rules from events."
-  [initial-state events]
-  (reduce learned-rules* initial-state events))
-
-(defmulti site-registry*
-  "Apply event to site registry read model.
-   State: {:by-domain {domain -> site}
-           :by-trust [domains sorted by trust]
-           :patterns {domain -> [patterns]}}"
-  (fn [_state event] (:event/type event)))
-
-(defmethod site-registry* :site/registered
-  [state event]
-  (let [{:keys [site-id domain display-name category discovered-via
-                url-pattern requires-headed known-challenges notes registered-at]} event
-        site {:site-id site-id
-              :domain domain
-              :display-name display-name
-              :category category
-              :discovered-via discovered-via
-              :url-pattern url-pattern
-              :requires-headed (boolean requires-headed)
-              :known-challenges (vec (or known-challenges []))
-              :notes notes
-              :trust-score 0.5
-              :extraction-count 0
-              :registered-at (str registered-at)}]
-    (-> state
-        (assoc-in [:by-domain domain] site)
-        (update :by-trust (fn [domains]
-                            (->> (conj (or domains []) domain)
-                                 (sort-by (fn [d]
-                                            (- (get-in state [:by-domain d :trust-score] 0.5))))
-                                 vec))))))
-
-(defmethod site-registry* :site/trust-updated
-  [state event]
-  (let [{:keys [domain trust-score extraction-count
-                last-success-at last-failure-at updated-at]} event]
-    (-> state
-        (update-in [:by-domain domain] merge
-                   {:trust-score trust-score
-                    :extraction-count extraction-count
-                    :last-success-at last-success-at
-                    :last-failure-at last-failure-at})
-        (update :by-trust (fn [domains]
-                            (->> (or domains [])
-                                 (sort-by (fn [d]
-                                            (- (get-in state [:by-domain d :trust-score] 0.5))))
-                                 vec))))))
-
-(defmethod site-registry* :site/pattern-learned
-  [state event]
-  (let [{:keys [domain pattern-type pattern-data confidence learned-at]} event
-        pattern {:pattern-type pattern-type
-                 :pattern-data pattern-data
-                 :confidence confidence
-                 :learned-at (str learned-at)}]
-    (update-in state [:patterns domain] (fnil conj []) pattern)))
-
-(defmethod site-registry* :default [state _] state)
-
-(defn site-registry
-  "Build site registry from events."
-  [initial-state events]
-  (reduce site-registry* initial-state events))
-
-;; --- Colbert indexer ---
-
-(defn- require-colbert
-  "Resolve a fn from the colbert component, or throw a clear error.
-   colbert-indexer's index/search functions inherently need the colbert
-   component (an optional Layer-5 upgrade). This namespace LOADS without
-   colbert on the classpath — so the ontology builds colbert-free — but
-   calling these functions without it is a clear, named error rather than
-   an obscure NPE."
-  [fn-name]
-  (or (integrations/capability :colbert (keyword fn-name))
-      (throw (ex-info (str "ColBERT indexing requires the colbert component on the "
-                           "classpath (optional Layer-5 upgrade — see COMPONENT-MAP.md).")
-                      {:fn fn-name}))))
-
-(defn- format-field-value
-  "Format a field value for document content."
-  [value]
-  (cond
-    (nil? value) nil
-    (string? value) (when-not (str/blank? value) value)
-    (sequential? value) (when (seq value) (str/join ", " value))
-    (map? value) (pr-str value)
-    :else (str value)))
-
-(defn- format-field-with-label
-  "Format a field with its name as a label."
-  [field-name value]
-  (when-let [formatted (format-field-value value)]
-    (str (-> field-name name str/upper-case (str/replace #"[-_]" " ")) ": " formatted)))
-
-(defn build-document
-  "Build a single ColBERT document from a concept and its fields.
-
-   Args:
-     concept: Concept map with :uri and various fields
-     colbert-fields: Vector of field keywords to include
-     opts: {:include-field-labels? true, :separator \"\\n\\n\"}
-
-   Returns:
-     {:document-id \"uri\" :content \"combined text\"}"
-  [concept colbert-fields & [{:keys [include-field-labels? separator]
-                               :or {include-field-labels? true
-                                    separator "\n\n"}}]]
-  (let [uri (or (:uri concept) (str "concept:" (random-uuid)))
-        content-parts (if include-field-labels?
-                        (keep (fn [field]
-                                (format-field-with-label field (get concept field)))
-                              colbert-fields)
-                        (keep (fn [field]
-                                (format-field-value (get concept field)))
-                              colbert-fields))]
-    {:document-id uri
-     :content (str/join separator content-parts)}))
-
-(defn build-enriched-document
-  "Build enriched document with related data (tasks, skills, knowledge).
-
-   For O*NET occupations, related data includes:
-   - :tasks - Core tasks for the occupation
-   - :skills - Required skills
-   - :knowledge - Knowledge areas
-   - :abilities - Physical/cognitive abilities
-
-   Args:
-     concept: Base concept with :uri, :label, :description
-     related-data: Map with :tasks, :skills, :knowledge, :abilities
-     opts: {:max-tasks 8, :max-skills 6, :max-knowledge 6}
-
-   Returns:
-     {:document-id \"uri\" :content \"enriched text\"}"
-  [concept related-data & [{:keys [max-tasks max-skills max-knowledge max-abilities]
-                             :or {max-tasks 8
-                                  max-skills 6
-                                  max-knowledge 6
-                                  max-abilities 6}}]]
-  (let [uri (or (:uri concept) (str "concept:" (random-uuid)))
-        label (or (:label concept) "")
-        description (or (:description concept) "")
-
-        tasks (take max-tasks (:tasks related-data))
-        skills (take max-skills (:skills related-data))
-        knowledge (take max-knowledge (:knowledge related-data))
-        abilities (take max-abilities (:abilities related-data))
-
-        content (str "OCCUPATION: " label
-                     (when-not (str/blank? description)
-                       (str "\n\nDESCRIPTION: " description))
-                     (when (seq tasks)
-                       (str "\n\nKEY TASKS:\n- " (str/join "\n- " tasks)))
-                     (when (seq skills)
-                       (str "\n\nSKILLS: " (str/join ", " skills)))
-                     (when (seq knowledge)
-                       (str "\n\nKNOWLEDGE: " (str/join ", " knowledge)))
-                     (when (seq abilities)
-                       (str "\n\nABILITIES: " (str/join ", " abilities))))]
-    {:document-id uri
-     :content content}))
-
-(defn build-documents-from-concepts
-  "Build ColBERT documents for all concepts.
-
-   Args:
-     concepts: Vector of concept maps
-     opts: {:colbert-fields nil ;; auto-detect if nil
-            :include-field-labels? true
-            :separator \"\\n\\n\"}
-
-   Returns:
-     Vector of {:document-id :content} maps"
-  [concepts & [{:keys [colbert-fields include-field-labels? separator]
-                :or {include-field-labels? true
-                     separator "\n\n"}}]]
-  (let [
-        detected-fields (when (nil? colbert-fields)
-                          (:colbert-fields (detect-colbert-fields concepts)))
-        fields-to-use (or colbert-fields detected-fields [:label :description])]
-
-    (u/log :ai.obney.orc.ontology.core.colbert-indexer/building-documents
-            :concept-count (count concepts)
-            :fields-to-use fields-to-use)
-
-    (mapv #(build-document % fields-to-use
-                           {:include-field-labels? include-field-labels?
-                            :separator separator})
-          concepts)))
-
-(defn index-concepts!
-  "Create a ColBERT index from concepts with auto-detected fields.
-
-   Args:
-     ctx: Context map with :event-store
-     concepts: Vector of concept maps
-     config: {:index-name \"my-index\"
-              :colbert-fields [:description :tasks ...] ;; or nil for auto-detect
-              :auto-detect-colbert-fields true}
-
-   Returns:
-     {:index-id uuid
-      :document-count int
-      :colbert-fields [...]}"
-  [ctx concepts {:keys [index-name colbert-fields auto-detect-colbert-fields]
-                 :or {auto-detect-colbert-fields true}}]
-  (when (empty? concepts)
-    (throw (ex-info "No concepts to index" {:concepts-count 0})))
-
-  (let [
-        detected (when (and auto-detect-colbert-fields (nil? colbert-fields))
-                   (detect-colbert-fields concepts))
-        fields-to-use (or colbert-fields
-                          (:colbert-fields detected)
-                          [:label :description])
-
-        _ (u/log :ai.obney.orc.ontology.core.colbert-indexer/indexing-concepts
-                  :concept-count (count concepts)
-                  :index-name index-name
-                  :colbert-fields fields-to-use)
-
-        documents (build-documents-from-concepts concepts
-                    {:colbert-fields fields-to-use})
-
-        valid-docs (filterv #(not (str/blank? (:content %))) documents)
-
-        _ (when (< (count valid-docs) (count documents))
-            (u/log :ai.obney.orc.ontology.core.colbert-indexer/filtered-empty-documents
-                    :original-count (count documents)
-                    :valid-count (count valid-docs)))
-
-        final-index-name (or index-name
-                             (str "ontology-" (subs (str (random-uuid)) 0 8)))
-
-        index-id ((require-colbert (quote create-index!)) ctx
-                   {:collection (mapv :content valid-docs)
-                    :document-ids (mapv :document-id valid-docs)
-                    :index-name final-index-name})]
-
-    (u/log :ai.obney.orc.ontology.core.colbert-indexer/index-created
-            :index-id index-id
-            :document-count (count valid-docs)
-            :index-name final-index-name)
-
-    {:index-id index-id
-     :index-name final-index-name
-     :document-count (count valid-docs)
-     :colbert-fields fields-to-use
-     :detected-confidence (when detected (:confidence-scores detected))}))
-
-(defn index-with-related-data!
-  "Create enriched ColBERT index with related data.
-
-   For O*NET-style data, provide related-data-fn that looks up
-   tasks/skills/knowledge by concept URI.
-
-   Args:
-     ctx: Context with :event-store
-     concepts: Vector of base concepts
-     related-data-fn: (fn [uri] {:tasks [...] :skills [...] :knowledge [...] :abilities [...]})
-     config: {:index-name \"enriched-index\"
-              :max-tasks 8
-              :max-skills 6
-              :max-knowledge 6}
-
-   Returns:
-     {:index-id uuid :document-count int :avg-doc-length float}"
-  [ctx concepts related-data-fn {:keys [index-name max-tasks max-skills
-                                         max-knowledge max-abilities]
-                                  :or {max-tasks 8
-                                       max-skills 6
-                                       max-knowledge 6
-                                       max-abilities 6}
-                                  :as config}]
-  (when (empty? concepts)
-    (throw (ex-info "No concepts to index" {:concepts-count 0})))
-
-  (u/log :ai.obney.orc.ontology.core.colbert-indexer/building-enriched-index
-          :concept-count (count concepts)
-          :index-name index-name)
-
-  (let [
-        documents (mapv (fn [concept]
-                          (let [uri (:uri concept)
-                                related (when related-data-fn
-                                          (related-data-fn uri))]
-                            (build-enriched-document concept related config)))
-                        concepts)
-
-        valid-docs (filterv #(not (str/blank? (:content %))) documents)
-
-        avg-length (when (seq valid-docs)
-                     (/ (reduce + (map #(count (:content %)) valid-docs))
-                        (count valid-docs)))
-
-        final-index-name (or index-name
-                             (str "ontology-enriched-" (subs (str (random-uuid)) 0 8)))
-
-        index-id ((require-colbert (quote create-index!)) ctx
-                   {:collection (mapv :content valid-docs)
-                    :document-ids (mapv :document-id valid-docs)
-                    :index-name final-index-name})]
-
-    (u/log :ai.obney.orc.ontology.core.colbert-indexer/enriched-index-created
-            :index-id index-id
-            :document-count (count valid-docs)
-            :avg-doc-length avg-length)
-
-    {:index-id index-id
-     :index-name final-index-name
-     :document-count (count valid-docs)
-     :avg-doc-length avg-length
-     :config config}))
-
-;; --- Graph ---
-
-(def default-edge-weights
-  "Edge weights for different predicate types.
-   Higher weight = stronger semantic connection."
-  {
-   "skos:exactMatch"   1.0
-   "skos:closeMatch"   0.95
-   "skos:broader"      0.9
-   "skos:narrower"     0.85
-   "skos:broadMatch"   0.8
-   "skos:narrowMatch"  0.8
-   "skos:related"      0.7
-
-   "rdfs:subClassOf"   0.9
-   "rdfs:seeAlso"      0.6
-
-   "owl:sameAs"        1.0
-   "owl:equivalentClass" 1.0
-
-   "failure:causes"    0.85
-   "failure:indicates" 0.8
-   "success:enables"   0.85
-   "problem:solvedBy"  0.8
-
-   "edu:hasCIPCodeEntity"    0.95
-   "edu:mapsToSOC"           0.9
-   "edu:atInstitution"       0.8
-   "edu:hasOccupation"       0.85
-   "edu:relatedProgram"      0.7
-   "edu:prerequisiteFor"     0.75
-   "cip:mapsToSOC"           0.9
-   "soc:hasOccupation"       0.85
-   "a"                       0.3
-
-   :default            0.5})
-
-(defn- parse-turtle-triple
-  "Parse a single Turtle triple line into [subject predicate object]."
-  [line]
-  (when-let [match (re-matches #"^<?([^>\s]+)>?\s+<?([^>\s]+)>?\s+<?([^>\s]+)>?\s*\.?\s*$"
-                               (str/trim line))]
-    [(second match) (nth match 2) (nth match 3)]))
-
-(defn- extract-uri
-  "Extract URI from various Turtle formats.
-   Handles: <http://...>, prefix:localname"
-  [token]
-  (cond
-    (nil? token) nil
-    (str/blank? token) nil
-    (str/starts-with? token "<")
-    (-> token (str/replace #"^<" "") (str/replace #">$" ""))
-    :else token))
-
-(defn- extract-value
-  "Extract value from Turtle object.
-   Handles:
-   - URIs: <http://...> or prefix:local
-   - Literals: \"value\"
-   - Language-tagged: \"value\"@en
-   - Typed: \"value\"^^xsd:type or 52131.0"
-  [token]
-  (cond
-    (nil? token) nil
-    (str/blank? token) nil
-
-    (str/starts-with? token "<")
-    {:type :uri :value (extract-uri token)}
-
-    (and (re-matches #"^[a-zA-Z][a-zA-Z0-9]*:[^\s\"]+$" token)
-         (not (str/starts-with? token "\"")))
-    {:type :uri :value token}
-
-    (re-matches #"^\".*\"@[a-z]+$" token)
-    (let [[_ val lang] (re-matches #"^\"(.*)\"@([a-z]+)$" token)]
-      {:type :literal :value val :lang lang})
-
-    (re-matches #"^\".*\"\^\^.*$" token)
-    (let [[_ val dtype] (re-matches #"^\"(.*)\"\^\^(.+)$" token)]
-      {:type :typed-literal :value val :datatype dtype})
-
-    (re-matches #"^\".*\"$" token)
-    {:type :literal :value (subs token 1 (dec (count token)))}
-
-    (re-matches #"^-?[0-9]+\.?[0-9]*$" token)
-    {:type :number :value (try (Double/parseDouble token) (catch Exception _ token))}
-
-    (contains? #{"true" "false"} (str/lower-case token))
-    {:type :boolean :value (= "true" (str/lower-case token))}
-
-    :else
-    {:type :uri :value token}))
-
-(defn- tokenize-turtle-line
-  "Tokenize a Turtle line handling quoted strings.
-   Returns vector of tokens."
-  [line]
-  (let [line (str/trim line)]
-    (when-not (str/blank? line)
-      (loop [chars (seq line)
-             tokens []
-             current ""
-             in-quotes false
-             in-uri false]
-        (if (empty? chars)
-          (if (str/blank? current)
-            tokens
-            (conj tokens current))
-          (let [c (first chars)]
-            (cond
-              (and (= c \") (not in-quotes))
-              (recur (rest chars) tokens (str current c) true in-uri)
-
-              (and (= c \") in-quotes)
-              (recur (rest chars) tokens (str current c) false in-uri)
-
-              (and (= c \<) (not in-quotes))
-              (recur (rest chars) tokens (str current c) in-quotes true)
-
-              (and (= c \>) (not in-quotes))
-              (recur (rest chars) tokens (str current c) in-quotes false)
-
-              (and (Character/isWhitespace c) (not in-quotes) (not in-uri))
-              (if (str/blank? current)
-                (recur (rest chars) tokens "" in-quotes in-uri)
-                (recur (rest chars) (conj tokens current) "" in-quotes in-uri))
-
-              :else
-              (recur (rest chars) tokens (str current c) in-quotes in-uri))))))))
-
-(defn parse-turtle-multiline
-  "Parse Turtle with multi-line support (handles ; continuation syntax).
-
-   Handles real-world Turtle files with:
-   - @prefix declarations (stored but not expanded)
-   - Semicolon (;) continuation - same subject, new predicate-object
-   - Comma (,) continuation - same subject and predicate, new object
-   - Period (.) termination - end of statement
-   - Literal values with @en language tags
-   - Typed literals with ^^xsd:type
-   - Numeric literals
-
-   Returns:
-     {:nodes #{uri...}
-      :edges {uri [{:to uri :predicate pred :weight w :value val}...]}
-      :prefixes {\"prefix\" \"expansion\"}
-      :properties {uri {:predicate value ...}}
-      :triple-count N}
-
-   Usage:
-     (parse-turtle-multiline (slurp \"data.ttl\"))"
-  [turtle-str]
-  (let [lines (str/split-lines (or turtle-str ""))
-        prefixes (atom {})
-        nodes (atom #{})
-        edges (atom {})
-        properties (atom {})
-        triple-count (atom 0)
-
-        current-subject (atom nil)
-        current-predicate (atom nil)]
-
-    (doseq [line lines]
-      (let [trimmed (str/trim line)]
-        (cond
-          (or (str/blank? trimmed)
-              (str/starts-with? trimmed "#"))
-          nil
-
-          (str/starts-with? trimmed "@prefix")
-          (when-let [[_ prefix expansion]
-                     (re-matches #"@prefix\s+([^:]+):\s+<([^>]+)>\s*\.$" trimmed)]
-            (swap! prefixes assoc prefix expansion))
-
-          (str/starts-with? trimmed "@base")
-          nil
-
-          :else
-          (let [tokens (tokenize-turtle-line trimmed)
-                ends-with-period (str/ends-with? trimmed ".")
-                ends-with-semi (str/ends-with? trimmed ";")
-                ends-with-comma (str/ends-with? trimmed ",")
-                tokens (cond-> tokens
-                         (and (seq tokens)
-                              (contains? #{"." ";" ","} (last tokens)))
-                         (subvec 0 (dec (count tokens))))]
-
-            (when (seq tokens)
-              (cond
-                (and (nil? @current-subject) (>= (count tokens) 3))
-                (let [[subj pred & objs] tokens
-                      subj-uri (extract-uri subj)]
-                  (reset! current-subject subj-uri)
-                  (reset! current-predicate pred)
-                  (swap! nodes conj subj-uri)
-                  (doseq [obj objs]
-                    (let [obj-val (extract-value obj)]
-                      (when obj-val
-                        (swap! triple-count inc)
-                        (if (= :uri (:type obj-val))
-                          (let [obj-uri (:value obj-val)
-                                weight (get default-edge-weights pred
-                                            (get default-edge-weights :default))]
-                            (swap! nodes conj obj-uri)
-                            (swap! edges update subj-uri (fnil conj [])
-                                   {:to obj-uri :predicate pred :weight weight})
-                            (swap! edges update obj-uri (fnil conj [])
-                                   {:to subj-uri :predicate pred :weight weight :reverse true}))
-                          (swap! properties update subj-uri assoc
-                                 (keyword pred) (:value obj-val)))))))
-
-                (and @current-subject (>= (count tokens) 2))
-                (let [[pred & objs] tokens]
-                  (reset! current-predicate pred)
-                  (doseq [obj objs]
-                    (let [obj-val (extract-value obj)]
-                      (when obj-val
-                        (swap! triple-count inc)
-                        (if (= :uri (:type obj-val))
-                          (let [obj-uri (:value obj-val)
-                                weight (get default-edge-weights pred
-                                            (get default-edge-weights :default))]
-                            (swap! nodes conj obj-uri)
-                            (swap! edges update @current-subject (fnil conj [])
-                                   {:to obj-uri :predicate pred :weight weight})
-                            (swap! edges update obj-uri (fnil conj [])
-                                   {:to @current-subject :predicate pred :weight weight :reverse true}))
-                          (swap! properties update @current-subject assoc
-                                 (keyword pred) (:value obj-val)))))))
-
-                (and @current-subject @current-predicate (= (count tokens) 1))
-                (let [obj (first tokens)
-                      obj-val (extract-value obj)]
-                  (when obj-val
-                    (swap! triple-count inc)
-                    (if (= :uri (:type obj-val))
-                      (let [obj-uri (:value obj-val)
-                            pred @current-predicate
-                            weight (get default-edge-weights pred
-                                        (get default-edge-weights :default))]
-                        (swap! nodes conj obj-uri)
-                        (swap! edges update @current-subject (fnil conj [])
-                               {:to obj-uri :predicate pred :weight weight})
-                        (swap! edges update obj-uri (fnil conj [])
-                               {:to @current-subject :predicate pred :weight weight :reverse true}))
-                      (swap! properties update @current-subject update
-                             (keyword @current-predicate)
-                             (fn [v]
-                               (if (vector? v)
-                                 (conj v (:value obj-val))
-                                 (if v [v (:value obj-val)] (:value obj-val))))))))))
-
-            (when ends-with-period
-              (reset! current-subject nil)
-              (reset! current-predicate nil))
-            (when ends-with-comma
-              nil)))))
-
-    {:nodes @nodes
-     :edges @edges
-     :prefixes @prefixes
-     :properties @properties
-     :triple-count @triple-count
-     :node-count (count @nodes)}))
-
-(defn parse-turtle-graph
-  "Parse Turtle string into graph representation.
-   Returns {:nodes #{uri...} :edges {uri [{:to uri :predicate pred :weight w}...]}}"
-  [turtle-str]
-  (let [lines (str/split-lines (or turtle-str ""))
-        triples (->> lines
-                     (remove #(str/starts-with? (str/trim %) "@prefix"))
-                     (remove #(str/starts-with? (str/trim %) "#"))
-                     (remove str/blank?)
-                     (map parse-turtle-triple)
-                     (remove nil?))
-        nodes (atom #{})
-        edges (atom {})]
-    (doseq [[subj pred obj] triples]
-      (swap! nodes conj subj)
-      (swap! nodes conj obj)
-      (let [weight (get default-edge-weights pred
-                        (get default-edge-weights :default))]
-        (swap! edges update subj (fnil conj [])
-               {:to obj :predicate pred :weight weight})
-        (swap! edges update obj (fnil conj [])
-               {:to subj :predicate pred :weight weight :reverse true})))
-    {:nodes @nodes
-     :edges @edges
-     :triple-count (count triples)}))
-
-(defn apply-temporal-scoring
-  "Apply temporal relevance scoring to search results.
-
-   Final score = graph_score × temporal_relevance
-
-   Args:
-     results: Vector of {:uri :score ...}
-     temporal-entities: Map of uri -> effective-year
-     reference-year: Current year for relevance calculation
-
-   Returns:
-     Results with adjusted scores"
-  [results temporal-entities reference-year]
-  (mapv (fn [result]
-          (let [uri (:uri result)
-                year (get temporal-entities uri)
-                temporal-score (graph-compute-temporal-relevance year reference-year)]
-            (assoc result
-                   :temporal-relevance temporal-score
-                   :score (* (:score result) temporal-score))))
-        results))
-
-(defn expand-from-concept
-  "Expand neighborhood from a single concept URI.
-   Convenience wrapper around BFS."
-  [graph uri & {:keys [max-depth decay] :or {max-depth 2 decay 0.6}}]
-  (graph-bfs-spreading-activation graph [uri] {:max-depth max-depth :decay decay}))
-
 ;; --- Commands ---
 
 (defn now-str []
   (str (time/now)))
-
-(defn generate-uuid []
-  (random-uuid))
 
 (defn nonblank? [value]
   (and (string? value) (not (str/blank? value))))
@@ -14736,23 +8737,18 @@ per input candidate."))
 (defn commands-tenant-scoped? [ctx]
   (some? (:tenant-id ctx)))
 
-(def supported-relationship-predicates
-  #{"skos:broader" "skos:narrower" "skos:related" "behavior:composes-into"})
-
-(def commands-tree-class-ontology-id
-  "Stable UUID for the dedicated tree-class ontology (mirrors
-   todo_processors.clj's identically-derived constant)."
-  (java.util.UUID/nameUUIDFromBytes (.getBytes "tree-class-ontology" "UTF-8")))
-
-(defn commands-tree-class-uri [target-id]
-  (str "tree-class:" target-id))
-
 (defn stable-uuid-from
   "Derive a deterministic UUID from a stringifiable value. Used for
    tag values where the target-id is not natively a UUID (node-type
    keyword, tree-fingerprint hash)."
   [v]
   (java.util.UUID/nameUUIDFromBytes (.getBytes (str v) "UTF-8")))
+
+(defn conversion-marker-tag
+  "The tag of the marker that records the conversion of the whole bodies of the targets of
+   `granularity` for a tenant."
+  [granularity]
+  [:whole-bodies-converted (stable-uuid-from (str "whole-bodies-converted:" (name granularity)))])
 
 (defn relevant-learning-target-uuid
   "The stable `:description-target` tag value of a counted target."
@@ -14766,6 +8762,30 @@ per input candidate."))
    (stable-uuid-from
     (str "researcher-logical-action:" logical-action-identity))])
 
+(def ^:private uuid-text-pattern
+  #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+(defn canonical-target-identifier
+  "The identifier a claim target is known by. A tree class and a workflow are identified by
+   a UUID, and a UUID and its text are one target: the text spelling is read as the UUID, so
+   the claim-set tag, the read model's key and the recorded body all name the same target.
+   Every other identifier is returned as given."
+  [granularity target-identifier]
+  (if (and (contains? #{:tree-class :workflow} granularity)
+           (string? target-identifier)
+           (re-matches uuid-text-pattern target-identifier))
+    (java.util.UUID/fromString target-identifier)
+    target-identifier))
+
+(defn claim-target-lookup
+  "What the descriptions model `model` holds at `leaf` under the target, read by the
+   identifier the target is canonically known by (see `canonical-target-identifier`) and,
+   for a target recorded before that, by the identifier as given."
+  [model granularity target-id leaf]
+  (let [canonical (canonical-target-identifier granularity target-id)]
+    (or (get-in model [granularity canonical leaf])
+        (when (not= canonical target-id) (get-in model [granularity target-id leaf])))))
+
 (defn claim-target-uuid
   "Tag value for a claim set. Event-store tags must be UUIDs, and a
    target-identifier may be a UUID (tree-class) or a string (fingerprint),
@@ -14776,10 +8796,10 @@ per input candidate."))
   (stable-uuid-from (str "claims:" (name granularity) ":" target-identifier)))
 
 (defn description-target-uuid
-  "Tag value for a consolidation target, derived EXACTLY as the four
-   record-*-description commands derive theirs — same namespacing, same
-   stable-uuid — so a target's failure events land in the same
-   [:description-target …] tag stream as its successes."
+  "Tag value for a consolidation target, derived exactly as the description events an
+   earlier ORC recorded for a whole body were tagged (same namespacing, same stable-uuid), so
+   a target's failure events land in the same [:description-target …] tag stream as its
+   history."
   [granularity target-identifier]
   (case granularity
     :node-instance (let [[sheet-id node-id] target-identifier]
@@ -14825,7 +8845,7 @@ per input candidate."))
    identity: retries may carry a fresh command id after recovery."
   [events source-sheet-id source-tick-id]
   (reduce (fn [_ event]
-            (if (and (= :ontology/task-classified (:event/type event))
+            (if (and (names/same-name? :classification/task-classified (:event/type event))
                      (= source-sheet-id (:source-sheet-id event))
                      (= source-tick-id (:source-tick-id event)))
               (reduced true)
@@ -14841,7 +8861,7 @@ per input candidate."))
   (let [active-cas (when (some? ownership-epoch)
                      (active-researcher-classification-cas
                       source-tick-id source-node-id ownership-epoch))]
-    {:types (cond-> #{:ontology/task-classified}
+    {:types (cond-> (names/name-types :classification/task-classified)
               active-cas (into (:types active-cas)))
      :tags #{[:tick source-tick-id]}
      :predicate-fn
@@ -14855,7 +8875,7 @@ per input candidate."))
 (defn- tree-class-occurrence-recorded?
   [events source-sheet-id source-tick-id]
   (reduce (fn [_ event]
-            (if (and (= :ontology/tree-class-occurrence-recorded
+            (if (and (names/same-name? :harvest/tree-class-occurrence-recorded
                         (:event/type event))
                      (= source-sheet-id (:source-sheet-id event))
                      (= source-tick-id (:source-tick-id event)))
@@ -14875,7 +8895,7 @@ per input candidate."))
 (defn- matching-classification?
   [events source-sheet-id source-tick-id source-node-id assigned-tree-id]
   (reduce (fn [_ event]
-            (if (and (= :ontology/task-classified (:event/type event))
+            (if (and (names/same-name? :classification/task-classified (:event/type event))
                      (= source-sheet-id (:source-sheet-id event))
                      (= source-tick-id (:source-tick-id event))
                      (= source-node-id (:source-node-id event))
@@ -14940,11 +8960,8 @@ per input candidate."))
 (defn tree-class-occurrence-cas
   [source-sheet-id source-tick-id source-node-id
    source-completion-event-id assigned-tree-id verdict]
-  {:types #{:ontology/tree-class-occurrence-recorded
-            :ontology/task-classified
-            :sheet/tick-cancelled
-            :sheet/tree-tick-completed
-            :sheet/node-execution-completed}
+  {:types (into (names/name-types :harvest/tree-class-occurrence-recorded :classification/task-classified)
+                #{:sheet/tick-cancelled :sheet/tree-tick-completed :sheet/node-execution-completed})
    :tags #{[:tick source-tick-id]}
    :predicate-fn
    (fn [existing]
@@ -14955,7 +8972,7 @@ per input candidate."))
 (defn shape-coherence-reported?
   [events tree-class source-sheet-id source-tick-id]
   (reduce (fn [_ event]
-            (if (and (= :ontology/shape-coherence-reported (:event/type event))
+            (if (and (names/same-name? :harvest/shape-coherence-reported (:event/type event))
                      (= tree-class (:tree-class event))
                      (= source-sheet-id (:source-sheet-id event))
                      (= source-tick-id (:source-tick-id event)))
@@ -14966,7 +8983,7 @@ per input candidate."))
 
 (defn shape-coherence-report-cas
   [tree-class source-sheet-id source-tick-id]
-  {:types #{:ontology/shape-coherence-reported}
+  {:types (names/name-types :harvest/shape-coherence-reported)
    :tags #{[:tick source-tick-id]}
    :predicate-fn
    (fn [existing]
@@ -14979,1859 +8996,1220 @@ per input candidate."))
   [events source-sheet-id source-tick-id]
   (boolean
    (some (fn [event]
-           (and (= :ontology/task-classification-deferred (:event/type event))
+           (and (names/same-name? :classification/task-classification-deferred (:event/type event))
                 (= :domain-coverage (:fallback-source event))
                 (= source-sheet-id (:source-sheet-id event))
                 (= source-tick-id (:source-tick-id event))))
          events)))
 
-(defn mint-reindex-forced-tag
-  "Stable event-store tag guarding at-most-once forced reindex per minted
-   event id."
-  [minted-event-id]
-  [:mint-reindex-forced
-   (stable-uuid-from (str "mint-reindex-forced:" minted-event-id))])
-
 ;; --- Reranker ---
-
-(defn timed-out?
-  "True when a `rerank!` return value is the exhausted-timeout marker (the
-   call timed out and so did its retry). False for every other result,
-   including nil, a genuine empty result, and success."
-  [rerank-result]
-  (boolean (:rerank-timeout? (meta rerank-result))))
-
-;; --- Sql ontology ---
-
-(defn get-connection
-  "Get a JDBC connection to the SQLite database."
-  [db-path]
-  (when (and db-path (.exists (io/file db-path)))
-    (java.sql.DriverManager/getConnection (str "jdbc:sqlite:" db-path))))
-
-(defn query-db
-  "Execute a query and return results as vector of maps."
-  [conn sql]
-  (try
-    (with-open [stmt (.createStatement conn)
-                rs (.executeQuery stmt sql)]
-      (let [meta (.getMetaData rs)
-            col-count (.getColumnCount meta)
-            col-names (mapv #(.getColumnName meta (inc %)) (range col-count))]
-        (loop [results []]
-          (if (.next rs)
-            (recur (conj results
-                         (into {}
-                               (map-indexed
-                                (fn [idx col-name]
-                                  [(keyword col-name) (.getObject rs (inc idx))])
-                                col-names))))
-            results))))
-    (catch Exception e
-      (println "SQL Error:" (.getMessage e))
-      [])))
-
-(defn get-tables
-  "Get all table names from SQLite database."
-  [conn]
-  (->> (query-db conn "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-       (mapv :name)))
-
-(defn get-columns
-  "Get column info for a table using PRAGMA."
-  [conn table-name]
-  (query-db conn (str "PRAGMA table_info('" table-name "')")))
-
-(defn get-foreign-keys
-  "Get foreign key relationships for a table."
-  [conn table-name]
-  (query-db conn (str "PRAGMA foreign_key_list('" table-name "')")))
-
-(defn get-indexes
-  "Get indexes for a table."
-  [conn table-name]
-  (query-db conn (str "PRAGMA index_list('" table-name "')")))
-
-(defn get-row-count
-  "Get row count for a table."
-  [conn table-name]
-  (let [result (query-db conn (str "SELECT COUNT(*) as cnt FROM \"" table-name "\""))]
-    (or (:cnt (first result)) 0)))
-
-(defn get-sample-values
-  "Get sample values from a column."
-  [conn table-name column-name & {:keys [limit] :or {limit 5}}]
-  (->> (query-db conn (str "SELECT DISTINCT \"" column-name "\" FROM \"" table-name
-                           "\" WHERE \"" column-name "\" IS NOT NULL LIMIT " limit))
-       (mapv (keyword column-name))))
-
-(def sqlite-to-xsd-type
-  "Map SQLite types to XSD datatypes."
-  {"INTEGER" "xsd:integer"
-   "REAL" "xsd:decimal"
-   "TEXT" "xsd:string"
-   "BLOB" "xsd:base64Binary"
-   "NUMERIC" "xsd:decimal"
-   "VARCHAR" "xsd:string"
-   "CHAR" "xsd:string"
-   "BOOLEAN" "xsd:boolean"
-   "DATE" "xsd:date"
-   "DATETIME" "xsd:dateTime"
-   "TIMESTAMP" "xsd:dateTime"})
-
-(def semantic-column-patterns
-  "Patterns for detecting semantic column types from names."
-  {:identifier  #"(?i)(^id$|_id$|unitid|code$)"
-   :label       #"(?i)(name|title|label|instnm)"
-   :description #"(?i)(desc|description|definition|notes)"
-   :url         #"(?i)(url|link|website|webaddr)"
-   :date        #"(?i)(date|created|updated|timestamp|year)"
-   :currency    #"(?i)(price|cost|earning|salary|income|tuition|fee)"
-   :percentage  #"(?i)(rate|percent|ratio|pct)"
-   :code        #"(?i)(cip|soc|fips|naics|_code$)"
-   :boolean     #"(?i)(flag|is_|has_|can_)"})
-
-(defn detect-semantic-type
-  "Detect semantic type from column name."
-  [col-name]
-  (or (some (fn [[type pattern]]
-              (when (re-find pattern (str col-name)) type))
-            semantic-column-patterns)
-      :data))
-
-(defn sql-ontology-to-pascal-case
-  "Convert string to PascalCase for class names."
-  [s]
-  (if (str/blank? s)
-    ""
-    (let [words (str/split (str/replace (str s) #"[_\-\s]+" " ") #"\s+")]
-      (apply str (map str/capitalize words)))))
-
-(defn sql-ontology-to-camel-case
-  "Convert string to camelCase for property names."
-  [s]
-  (if (str/blank? s)
-    ""
-    (let [words (str/split (str/replace (str s) #"[_\-\s]+" " ") #"\s+")]
-      (if (empty? words)
-        ""
-        (str (str/lower-case (first words))
-             (apply str (map str/capitalize (rest words))))))))
-
-(defn sql-ontology-slugify
-  "Convert string to URL-safe slug."
-  [s]
-  (if (str/blank? s)
-    ""
-    (-> (str s)
-        str/lower-case
-        (str/replace #"[^a-z0-9\s-]" "")
-        (str/replace #"\s+" "-")
-        (str/replace #"-+" "-"))))
-
-(defn connect-to-database-fn
-  "Connect to SQLite database and extract basic metadata.
-   Note: Connection is NOT returned to avoid ORC serialization issues."
-  [{:keys [inputs]}]
-  (let [db-path (get inputs :db-path)
-        conn (when db-path (get-connection db-path))]
-    (if conn
-      (let [tables (get-tables conn)]
-        (.close conn)
-        {:db-connected true
-         :table-names tables
-         :table-count (count tables)})
-      {:db-connected false
-       :error "Could not connect to database"})))
-
-(defn analyze-schema-fn
-  "Analyze database schema - tables, columns, types, and foreign keys."
-  [{:keys [inputs]}]
-  (let [db-path (get inputs :db-path)
-        table-names (get inputs :table-names [])
-        max-tables (get inputs :max-tables 50)]
-    (if-let [conn (get-connection db-path)]
-      (try
-        (let [tables-to-analyze (take max-tables table-names)
-
-              table-analysis
-              (vec
-               (for [table-name tables-to-analyze]
-                 (let [columns (get-columns conn table-name)
-                       foreign-keys (get-foreign-keys conn table-name)
-                       row-count (get-row-count conn table-name)
-                       pk-cols (filterv #(pos? (or (:pk %) 0)) columns)]
-                   {:table-name table-name
-                    :row-count row-count
-                    :columns (mapv (fn [col]
-                                     {:name (:name col)
-                                      :type (or (:type col) "TEXT")
-                                      :nullable (zero? (or (:notnull col) 0))
-                                      :primary-key (pos? (or (:pk col) 0))
-                                      :default (:dflt_value col)
-                                      :semantic-type (detect-semantic-type (:name col))
-                                      :xsd-type (get sqlite-to-xsd-type
-                                                     (str/upper-case (or (:type col) "TEXT"))
-                                                     "xsd:string")})
-                                   columns)
-                    :primary-keys (mapv :name pk-cols)
-                    :foreign-keys (mapv (fn [fk]
-                                          {:from-column (:from fk)
-                                           :to-table (:table fk)
-                                           :to-column (:to fk)})
-                                        foreign-keys)})))
-
-              total-columns (reduce + (map #(count (:columns %)) table-analysis))
-              total-rows (reduce + (map :row-count table-analysis))
-              total-fks (reduce + (map #(count (:foreign-keys %)) table-analysis))]
-
-          (.close conn)
-          {:table-analysis table-analysis
-           :schema-summary {:table-count (count table-analysis)
-                            :total-columns total-columns
-                            :total-rows total-rows
-                            :total-foreign-keys total-fks}})
-        (catch Exception e
-          {:error (.getMessage e)
-           :table-analysis []
-           :schema-summary {}}))
-      {:error "Could not connect to database"
-       :table-analysis []
-       :schema-summary {}})))
-
-(defn build-schema-context-fn
-  "Build context strings for LLM schema analysis."
-  [{:keys [inputs]}]
-  (let [table-analysis (get inputs :table-analysis [])
-        schema-summary (get inputs :schema-summary {})
-
-        table-summary
-        (str "DATABASE SCHEMA (" (:table-count schema-summary) " tables, "
-             (:total-rows schema-summary) " total rows)\n\n"
-             (str/join "\n\n"
-               (for [t table-analysis]
-                 (str "TABLE: " (:table-name t) " (" (:row-count t) " rows)\n"
-                      "  Columns:\n"
-                      (str/join "\n"
-                        (for [col (:columns t)]
-                          (str "    - " (:name col) " (" (:type col) ")"
-                               (when (:primary-key col) " [PK]")
-                               (when-not (:nullable col) " NOT NULL"))))
-                      (when (seq (:foreign-keys t))
-                        (str "\n  Foreign Keys:\n"
-                             (str/join "\n"
-                               (for [fk (:foreign-keys t)]
-                                 (str "    - " (:from-column fk) " -> "
-                                      (:to-table fk) "." (:to-column fk))))))))))
-
-        fk-summary
-        (let [fks (mapcat (fn [t]
-                           (map #(assoc % :from-table (:table-name t))
-                                (:foreign-keys t)))
-                         table-analysis)]
-          (str "FOREIGN KEY RELATIONSHIPS (" (count fks) " total):\n"
-               (str/join "\n"
-                 (for [fk fks]
-                   (str "  " (:from-table fk) "." (:from-column fk)
-                        " -> " (:to-table fk) "." (:to-column fk))))))]
-
-    {:table-summary table-summary
-     :fk-summary fk-summary
-     :detected-patterns (str "Tables: " (count table-analysis)
-                             ", FKs: " (:total-foreign-keys schema-summary))}))
-
-(defn prepare-table-context-fn
-  "Prepare context for individual table entity extraction."
-  [{:keys [inputs]}]
-  (let [current-table (get inputs :current-table {})
-        table-name (or (get current-table :table-name)
-                       (get current-table "table-name") "")
-        columns (or (get current-table :columns)
-                    (get current-table "columns") [])
-        row-count (or (get current-table :row-count)
-                      (get current-table "row-count") 0)
-
-        label-cols (filterv #(= :label (:semantic-type %)) columns)
-        id-cols (filterv #(= :identifier (:semantic-type %)) columns)
-        desc-cols (filterv #(= :description (:semantic-type %)) columns)]
-
-    {:table-name table-name
-     :row-count row-count
-     :column-names (mapv :name columns)
-     :label-columns (mapv :name label-cols)
-     :id-columns (mapv :name id-cols)
-     :description-columns (mapv :name desc-cols)}))
-
-(defn collect-table-entities-fn
-  "Collect entity definitions from map-each results."
-  [{:keys [inputs]}]
-  (let [entity-results (get inputs :entity-results [])
-        table-analysis (get inputs :table-analysis [])]
-    {:table-entities
-     (into {}
-           (map-indexed
-            (fn [idx table]
-              (let [table-name (or (:table-name table) (get table "table-name"))
-                    result (nth entity-results idx nil)]
-                [table-name
-                 {:class-name (or (:class-name result) (get result "class-name")
-                                  (sql-ontology-to-pascal-case table-name))
-                  :definition (or (:definition result) (get result "definition") "")
-                  :entity-type (or (:entity-type result) (get result "entity-type") "Entity")
-                  :key-properties (or (:key-properties result) (get result "key-properties") [])}]))
-            table-analysis))}))
-
-(defn parse-table-entities-fn
-  "Parse batch JSON output from LLM table entity extraction.
-
-   Expected JSON format from LLM:
-   {
-     \"table_name\": {
-       \"class_name\": \"ClassName\",
-       \"definition\": \"Entity definition...\",
-       \"entity_type\": \"Person|Organization|Event|...\"
-     },
-     ...
-   }
-
-   Returns :table-entities map with normalized keys."
-  [{:keys [inputs]}]
-  (let [table-analysis (get inputs :table-analysis [])
-        json-str (get inputs :table-entities-json "")
-
-        clean-json (cond
-                     (str/blank? json-str) "{}"
-
-                     (str/includes? json-str "```json")
-                     (-> json-str
-                         (str/replace #"(?s).*```json\s*" "")
-                         (str/replace #"```.*$" "")
-                         str/trim)
-
-                     (str/includes? json-str "```")
-                     (-> json-str
-                         (str/replace #"(?s).*```\s*" "")
-                         (str/replace #"```.*$" "")
-                         str/trim)
-
-                     :else (str/trim json-str))
-
-        parsed (try
-                 (json/read-str clean-json :key-fn keyword)
-                 (catch Exception _
-                   {}))
-
-        table-names (set (map :table-name table-analysis))
-
-        table-entities
-        (into {}
-          (for [table-name table-names
-                :let [
-                      entry (or (get parsed (keyword table-name))
-                               (get parsed table-name)
-                               (get parsed (str/lower-case table-name))
-                               (get parsed (keyword (str/lower-case table-name))))]]
-            [table-name
-             (if entry
-               {:class-name (or (:class_name entry)
-                               (:className entry)
-                               (:class-name entry)
-                               (get entry "class_name")
-                               (get entry "className")
-                               (sql-ontology-to-pascal-case table-name))
-                :definition (or (:definition entry)
-                               (get entry "definition")
-                               (str "Entity representing " table-name " records"))
-                :entity-type (or (:entity_type entry)
-                                (:entityType entry)
-                                (:entity-type entry)
-                                (get entry "entity_type")
-                                (get entry "entityType")
-                                "Entity")
-                :key-properties (or (:key_properties entry)
-                                   (:keyProperties entry)
-                                   (:key-properties entry)
-                                   [])}
-               {:class-name (sql-ontology-to-pascal-case table-name)
-                :definition (str "Entity representing " table-name " records")
-                :entity-type "Entity"
-                :key-properties []})]))]
-
-    {:table-entities table-entities}))
-
-(defn build-sql-tbox-fn
-  "Build TBox (ontology schema) from database schema."
-  [{:keys [inputs]}]
-  (let [table-analysis (get inputs :table-analysis [])
-        table-entities (get inputs :table-entities {})
-        discovered-relationships (get inputs :discovered-relationships [])
-        base-uri (get inputs :base-uri "http://example.org/db#")
-
-        classes
-        (vec
-         (for [t table-analysis
-               :let [table-name (:table-name t)
-                     entity (get table-entities table-name {})
-                     class-name (or (:class-name entity) (sql-ontology-to-pascal-case table-name))]]
-           {:uri (str base-uri class-name)
-            :label class-name
-            :comment (or (:definition entity) (str "Entity representing " table-name " table"))
-            :source-table table-name}))
-
-        datatype-properties
-        (vec
-         (for [t table-analysis
-               col (:columns t)
-               :let [table-name (:table-name t)
-                     prop-name (sql-ontology-to-camel-case (str table-name "_" (:name col)))
-                     domain-class (or (:class-name (get table-entities table-name {}))
-                                      (sql-ontology-to-pascal-case table-name))]]
-           {:uri (str base-uri prop-name)
-            :label (:name col)
-            :domain (str base-uri domain-class)
-            :range (:xsd-type col)
-            :source-column (:name col)
-            :source-table table-name}))
-
-        object-properties
-        (vec
-         (concat
-          (for [t table-analysis
-                fk (:foreign-keys t)
-                :let [from-table (:table-name t)
-                      from-class (or (:class-name (get table-entities from-table {}))
-                                     (sql-ontology-to-pascal-case from-table))
-                      to-table (:to-table fk)
-                      to-class (or (:class-name (get table-entities to-table {}))
-                                   (sql-ontology-to-pascal-case to-table))
-                      prop-name (sql-ontology-to-camel-case (str "has" (sql-ontology-to-pascal-case to-table)))]]
-            {:uri (str base-uri prop-name)
-             :label prop-name
-             :domain (str base-uri from-class)
-             :range (str base-uri to-class)
-             :source-fk fk})
-          (for [r discovered-relationships
-                :let [subj (or (get r "subject") (get r :subject))
-                      pred (or (get r "predicate") (get r :predicate))
-                      obj (or (get r "object") (get r :object))]]
-            {:uri (str base-uri (sql-ontology-to-camel-case pred))
-             :label pred
-             :domain (str base-uri (sql-ontology-to-pascal-case subj))
-             :range (str base-uri (sql-ontology-to-pascal-case obj))})))]
-
-    {:tbox {:classes classes
-            :object-properties (vec (distinct object-properties))
-            :datatype-properties datatype-properties}}))
-
-(defn extract-sample-instances-fn
-  "Extract sample instances from database for A-box."
-  [{:keys [inputs]}]
-  (let [db-path (get inputs :db-path)
-        table-analysis (get inputs :table-analysis [])
-        table-entities (get inputs :table-entities {})
-        base-uri (get inputs :base-uri "http://example.org/db#")
-        max-instances (get inputs :max-instances 10)]
-    (if-let [conn (get-connection db-path)]
-      (try
-        (let [abox
-              (vec
-               (for [t table-analysis
-                     :let [table-name (:table-name t)
-                           entity (get table-entities table-name {})
-                           class-name (or (:class-name entity) (sql-ontology-to-pascal-case table-name))
-                           columns (:columns t)
-                           label-col (or (first (filter #(= :label (:semantic-type %)) columns))
-                                         (first (filter :primary-key columns))
-                                         (first columns))
-                           label-col-name (:name label-col)
-                           rows (query-db conn
-                                  (str "SELECT * FROM \"" table-name "\" LIMIT " max-instances))]
-                     row rows
-                     :let [label-val (or (get row (keyword label-col-name)) "instance")
-                           instance-id (sql-ontology-slugify (str class-name "-" label-val "-" (rand-int 10000)))]]
-                 {:uri (str base-uri instance-id)
-                  :type (str base-uri class-name)
-                  :label (str label-val)
-                  :source-table table-name
-                  :properties (into {}
-                                (for [[k v] row
-                                      :when (and v (not= "" v))]
-                                  [(sql-ontology-to-camel-case (str table-name "_" (name k))) v]))}))]
-          (.close conn)
-          {:abox abox})
-        (catch Exception e
-          {:abox []
-           :error (.getMessage e)}))
-      {:abox []
-       :error "Could not connect to database"})))
-
-(defn serialize-sql-to-owl-fn
-  "Serialize database ontology to OWL Turtle format."
-  [{:keys [inputs]}]
-  (let [tbox (get inputs :tbox {})
-        abox (get inputs :abox [])
-        base-uri (get inputs :base-uri "http://example.org/db#")
-        db-path (get inputs :db-path "")
-
-        prefixes (str "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
-                      "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
-                      "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
-                      "@prefix : <" base-uri "> .\n\n")
-
-        ontology-decl (str "# Ontology generated from SQL database: "
-                           (or db-path "unknown") "\n"
-                           "<" base-uri "> a owl:Ontology ;\n"
-                           "  rdfs:label \"Database Ontology\"@en ;\n"
-                           "  rdfs:comment \"Generated from SQL schema by ORC SQL Ontology Builder\"@en .\n\n")
-
-        classes-str (str "# Classes (from tables)\n"
-                         (str/join "\n"
-                           (for [c (get tbox :classes [])]
-                             (str "<" (:uri c) "> a owl:Class ;\n"
-                                  "  rdfs:label \"" (:label c) "\"@en"
-                                  (when (seq (:comment c))
-                                    (str " ;\n  rdfs:comment \"" (:comment c) "\"@en"))
-                                  " .\n"))))
-
-        obj-props-str (str "\n# Object Properties (from foreign keys)\n"
-                           (str/join "\n"
-                             (for [p (get tbox :object-properties [])]
-                               (str "<" (:uri p) "> a owl:ObjectProperty ;\n"
-                                    "  rdfs:label \"" (:label p) "\"@en ;\n"
-                                    "  rdfs:domain <" (:domain p) "> ;\n"
-                                    "  rdfs:range <" (:range p) "> .\n"))))
-
-        key-props (take 100 (get tbox :datatype-properties []))
-        data-props-str (str "\n# Datatype Properties (from columns, first 100)\n"
-                            (str/join "\n"
-                              (for [p key-props]
-                                (str "<" (:uri p) "> a owl:DatatypeProperty ;\n"
-                                     "  rdfs:label \"" (:label p) "\"@en ;\n"
-                                     "  rdfs:domain <" (:domain p) "> ;\n"
-                                     "  rdfs:range <" (:range p) "> .\n"))))
-
-        individuals-str (str "\n# Sample Individuals\n"
-                             (str/join "\n"
-                               (for [i (take 50 abox)]
-                                 (str "<" (:uri i) "> a <" (:type i) "> ;\n"
-                                      "  rdfs:label \"" (:label i) "\"@en .\n"))))]
-
-    {:owl-output (str prefixes ontology-decl classes-str obj-props-str
-                      data-props-str individuals-str)}))
-
-(defn compute-sql-statistics-fn
-  "Compute statistics for the SQL-to-ontology conversion."
-  [{:keys [inputs]}]
-  (let [table-analysis (get inputs :table-analysis [])
-        tbox (get inputs :tbox {})
-        abox (get inputs :abox [])
-        schema-summary (get inputs :schema-summary {})]
-    {:statistics
-     {:table-count (count table-analysis)
-      :column-count (:total-columns schema-summary)
-      :row-count (:total-rows schema-summary)
-      :fk-count (:total-foreign-keys schema-summary)
-      :class-count (count (get tbox :classes []))
-      :object-property-count (count (get tbox :object-properties []))
-      :datatype-property-count (count (get tbox :datatype-properties []))
-      :individual-count (count abox)
-      :triple-count (+ (* (count (get tbox :classes [])) 3)
-                       (* (count (get tbox :object-properties [])) 4)
-                       (* (count (get tbox :datatype-properties [])) 4)
-                       (* (count abox) 3))}}))
-
-(def sql-ontology-sheet-id #uuid "c3d4e5f6-a7b8-9012-cdef-345678901234")
-
-;; --- Ontology exploration ---
-
-(def sample-source-text
-  "Sample text for taxonomy extraction testing.
-
-Machine learning is a subset of artificial intelligence. AI encompasses
-various approaches to building intelligent systems. Deep learning is a
-specialized form of machine learning that uses neural networks with many layers.
-
-Natural language processing (NLP) is another branch of AI focused on
-understanding human language. Computer vision deals with visual data processing.
-
-Supervised learning uses labeled data, while unsupervised learning discovers
-patterns without labels. Reinforcement learning involves agents learning through
-interaction with environments.
-
-Transfer learning allows models trained on one task to be adapted for another.
-Few-shot learning enables learning from very few examples.")
-
-(def sample-domain "artificial intelligence and machine learning")
-
-(defn ingest-sources-fn
-  "Phase 1: Load and combine multiple source files into single text.
-   Python equivalent: multi_loader.load_all() + combine()"
-  [{:keys [inputs]}]
-  (let [source-paths (get inputs :source-paths [])
-        source-text (get inputs :source-text)]
-    {:source-text (or source-text
-                      (when (seq source-paths)
-                        (str/join "\n\n" (map slurp source-paths)))
-                      "")}))
-
-(defn- get-concept-field
-  "Get a field from concept, handling both keyword and string keys."
-  [concept field default]
-  (or (get concept (keyword field))
-      (get concept (name field))
-      default))
-
-(defn- dedupe-within-block
-  "Deduplicate concepts within a single type block using label similarity.
-   Returns vector of unique concepts with normalized keys."
-  [concepts]
-  (let [seen-labels (atom #{})]
-    (reduce
-      (fn [acc concept]
-        (let [label (str/lower-case (get-concept-field concept "label" ""))]
-          (if (or (empty? label) (contains? @seen-labels label))
-            acc
-            (do
-              (swap! seen-labels conj label)
-              (conj acc {"label" (get-concept-field concept "label" "")
-                         "alt_labels" (let [al (get-concept-field concept "alt_labels" "")]
-                                        (if (vector? al) (str/join ", " al) (or al "")))
-                         "definition" (get-concept-field concept "definition" "")
-                         "entity_type" (get-concept-field concept "entity_type" "UNKNOWN")
-                         "confidence" 0.8})))))
-      []
-      concepts)))
-
-(defn ontology-exploration-deduplicate-concepts-fn
-  "Phase 3: Remove duplicate concepts using Type-Based Blocking.
-
-   Optimization: Groups concepts by entity_type before comparison.
-   This reduces complexity from O(N²) to O((N/k)²) where k = number of types.
-
-   Python equivalent: EntityResolver.resolve_within_batch() with blocking"
-  [{:keys [inputs]}]
-  (let [concepts (get inputs :raw-concepts [])
-        by-type (group-by #(get-concept-field % "entity_type" "UNKNOWN") concepts)
-        unique-concepts (vec (mapcat dedupe-within-block (vals by-type)))
-        blocking-stats {:type-count (count by-type)
-                        :types (vec (keys by-type))
-                        :concepts-per-type (into {} (map (fn [[t cs]] [t (count cs)]) by-type))}]
-    {:concepts unique-concepts
-     :blocking-stats blocking-stats}))
-
-(defn extract-labels-fn
-  "Extract just the labels from concepts for hierarchy building.
-   Python equivalent: [c['label'] for c in concepts]"
-  [{:keys [inputs]}]
-  (let [concepts (get inputs :concepts [])
-        labels (mapv (fn [c] (or (get c "label") (get c :label) "")) concepts)]
-    {:concept-labels labels}))
-
-(defn quality-is-good?
-  "Check if validation quality is 'good'.
-   Python equivalent: quality == 'good'"
-  [{:keys [inputs]}]
-  (= "good" (get inputs :quality)))
-
-(defn apply-auto-fixes-fn
-  "Phase 7: Apply auto-fixable validation issues.
-   Python equivalent: _refine() for auto_fixable issues"
-  [{:keys [inputs]}]
-  (let [issues (get inputs :issues [])
-        top-concepts (get inputs :top-concepts [])
-        orphan-issues (filter #(= "orphans" (get % "type")) issues)
-        orphan-labels (mapcat #(get % "affected_concepts" []) orphan-issues)]
-    {:top-concepts (vec (distinct (concat top-concepts orphan-labels)))}))
-
-(def causal-type-mapping
-  "Normalize relation type variations to canonical forms."
-  {"leads_to" "causes"
-   "results_in" "causes"
-   "allows" "enables"
-   "makes_possible" "enables"
-   "blocks" "prevents"
-   "inhibits" "prevents"
-   "prerequisite_for" "preparesFor"
-   "prepares_for" "preparesFor"
-   "preparesfor" "preparesFor"})
-
-(def valid-causal-types
-  #{"causes" "enables" "prevents" "preparesFor"})
-
-(defn validate-causal-relations-fn
-  "Phase 5.5: Validate and normalize causal relations.
-
-   - Normalizes relation types (leads_to → causes, etc.)
-   - Validates that cause/effect concepts exist in concept-labels
-   - Clamps confidence to [0.0, 1.0]
-
-   Python equivalent: CausalExtractorModule with validation"
-  [{:keys [inputs]}]
-  (let [relations (get inputs :causal-relations [])
-        concept-labels (set (get inputs :concept-labels []))
-
-        normalize-type (fn [t]
-                         (let [t-lower (str/lower-case (str t))]
-                           (get causal-type-mapping t-lower t-lower)))
-
-        clamp-confidence (fn [c]
-                           (max 0.0 (min 1.0 (or c 0.8))))
-
-        validated (->> relations
-                       (map (fn [r]
-                              (let [rel-type (normalize-type (get-concept-field r "relation_type" ""))]
-                                {"cause" (get-concept-field r "cause" "")
-                                 "effect" (get-concept-field r "effect" "")
-                                 "relation_type" rel-type
-                                 "confidence" (clamp-confidence (get-concept-field r "confidence" nil))
-                                 "evidence" (get-concept-field r "evidence" "")})))
-                       (filter #(valid-causal-types (get % "relation_type")))
-                       (filter #(and (seq (get % "cause"))
-                                     (seq (get % "effect"))))
-                       vec)]
-    {:validated-causal-relations validated
-     :causal-stats {:total-extracted (count relations)
-                    :total-validated (count validated)
-                    :by-type (frequencies (map #(get % "relation_type") validated))}}))
-
-(defn build-taxonomy-fn
-  "Phase 8: Build SKOS taxonomy structure from extracted data.
-   Python equivalent: _build_taxonomy() -> Taxonomy object"
-  [{:keys [inputs]}]
-  (let [concepts (get inputs :concepts [])
-        relationships (get inputs :relationships [])
-        top-concepts (get inputs :top-concepts [])
-        related-pairs (get inputs :related-pairs [])
-        causal-relations (get inputs :validated-causal-relations [])
-        domain (get inputs :domain "")]
-    {:taxonomy {:concepts concepts
-                :relationships relationships
-                :top-concepts top-concepts
-                :related related-pairs
-                :causal-relations causal-relations
-                :domain domain
-                :base-uri "http://example.org/taxonomy#"}}))
-
-(defn serialize-to-skos-fn
-  "Phase 9: Serialize taxonomy to SKOS/OWL Turtle format.
-   Python equivalent: taxonomy.serialize(format='turtle')
-
-   Includes causal OWL properties: causes/causedBy, enables/enabledBy,
-   prevents/preventedBy, preparesFor/preparedBy"
-  [{:keys [inputs]}]
-  (let [taxonomy (get inputs :taxonomy {})
-        format (get inputs :output-format "turtle")
-        concepts (get taxonomy :concepts [])
-        relationships (get taxonomy :relationships [])
-        top-concepts (get taxonomy :top-concepts [])
-        causal-relations (get taxonomy :causal-relations [])
-        base-uri (get taxonomy :base-uri "http://example.org/taxonomy#")
-
-        prefixes (str "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
-                      "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
-                      "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
-                      "@prefix ex: <http://example.org/taxonomy#> .\n\n")
-
-        causal-props (when (seq causal-relations)
-                       (str "# Causal Object Properties\n"
-                            "ex:causes a owl:ObjectProperty ; rdfs:label \"causes\"@en ; owl:inverseOf ex:causedBy .\n"
-                            "ex:causedBy a owl:ObjectProperty ; rdfs:label \"caused by\"@en .\n"
-                            "ex:enables a owl:ObjectProperty ; rdfs:label \"enables\"@en ; owl:inverseOf ex:enabledBy .\n"
-                            "ex:enabledBy a owl:ObjectProperty ; rdfs:label \"enabled by\"@en .\n"
-                            "ex:prevents a owl:ObjectProperty ; rdfs:label \"prevents\"@en ; owl:inverseOf ex:preventedBy .\n"
-                            "ex:preventedBy a owl:ObjectProperty ; rdfs:label \"prevented by\"@en .\n"
-                            "ex:preparesFor a owl:ObjectProperty ; rdfs:label \"prepares for\"@en ; owl:inverseOf ex:preparedBy .\n"
-                            "ex:preparedBy a owl:ObjectProperty ; rdfs:label \"prepared by\"@en .\n\n"))
-
-        concept-triples (str/join "\n"
-                          (for [c concepts
-                                :let [label (get c "label" "Unknown")
-                                      local-name (str/replace label #"[^a-zA-Z0-9]" "")
-                                      definition (get c "definition" "")]]
-                            (str "ex:" local-name " a skos:Concept ;\n"
-                                 "  skos:prefLabel \"" label "\"@en ;\n"
-                                 (when (seq definition)
-                                   (str "  skos:definition \"" definition "\"@en ;\n"))
-                                 "  .")))
-
-        hierarchy-triples (str/join "\n"
-                            (for [r relationships
-                                  :let [broader (str/replace (get r "broader" "") #"[^a-zA-Z0-9]" "")
-                                        narrower (str/replace (get r "narrower" "") #"[^a-zA-Z0-9]" "")]]
-                              (str "ex:" narrower " skos:broader ex:" broader " .")))
-
-        causal-triples (when (seq causal-relations)
-                         (str "\n# Causal Relationships\n"
-                              (str/join "\n"
-                                (for [cr causal-relations
-                                      :let [cause (str/replace (get cr "cause" "") #"[^a-zA-Z0-9]" "")
-                                            effect (str/replace (get cr "effect" "") #"[^a-zA-Z0-9]" "")
-                                            rel-type (get cr "relation_type" "causes")]]
-                                  (str "ex:" cause " ex:" rel-type " ex:" effect " .")))))]
-
-    {:skos-output (str prefixes
-                       (or causal-props "")
-                       "# Concepts\n" concept-triples
-                       "\n\n# Hierarchy\n" hierarchy-triples
-                       (or causal-triples ""))}))
-
-(def taxonomy-sheet-id #uuid "a1b2c3d4-e5f6-7890-abcd-ef1234567890")
-
-(defn ontology-exploration-run-demo
-  "Run the taxonomy pipeline with sample data."
-  [context sheet-id]
-  (run-taxonomy-pipeline context sheet-id
-    {:source-text sample-source-text
-     :domain sample-domain}))
-
-(defn compare-with-python
-  "Compare Clojure output with Python output for parity testing.
-
-   This function will be used to verify 1:1 match with Python DSPy:
-   1. Run Python pipeline, capture raw I/O
-   2. Run Clojure pipeline with same input
-   3. Compare prompts, field markers, and outputs"
-  [clojure-result python-result]
-  (let [clj-concepts (count (:concepts clojure-result))
-        py-concepts (count (:concepts python-result))
-        diff (Math/abs (- clj-concepts py-concepts))
-        tolerance (* 0.2 (max clj-concepts py-concepts))]
-    {:concepts-match? (< diff tolerance)
-     :clojure-count clj-concepts
-     :python-count py-concepts
-     :relationships-match? (= (count (:relationships clojure-result))
-                              (count (:relationships python-result)))
-     :top-concepts-match? (= (set (:top-concepts clojure-result))
-                             (set (:top-concepts python-result)))}))
-
-(defn ensure-context-has-provider
-  "Ensure the context has a llm-provider set for real LLM execution."
-  [context]
-  (if (:llm-provider context)
-    context
-    (do
-      (println "Warning: Context missing :llm-provider, setting to :openrouter")
-      (assoc context :llm-provider :openrouter))))
-
-;; --- Csv ontology ---
-
-(def column-type-patterns
-  "Regex patterns for column type detection from column names.
-   Matches Python's detect_column_type() in csv_ontology.py"
-  {:embedding   #"(?i)embedding"
-   :identifier  #"(?i)(^id$|_id$|index)"
-   :url         #"(?i)(url|link|website)"
-   :code        #"(?i)(cip_code|soc_code|_code$)"
-   :percentage  #"(?i)(rate|percent|ratio)"
-   :currency    #"(?i)(price|cost|earning|debt|salary|income)"
-   :label       #"(?i)(name|title|label)"
-   :description #"(?i)(description|notes|comment|summary)"
-   :date        #"(?i)(date|created|updated|timestamp)"})
-
-(def temporal-column-patterns
-  "Patterns for detecting temporal columns.
-   Python equivalent: TemporalInterval.from_text() patterns"
-  [#"(?i).*_date$"
-   #"(?i).*_year$"
-   #"(?i)^date_"
-   #"(?i)^year_"
-   #"(?i)^effective"
-   #"(?i)^start_"
-   #"(?i)^end_"
-   #"(?i)year$"
-   #"(?i)created_at"
-   #"(?i)updated_at"
-   #"(?i)timestamp"])
-
-(defn temporal-column?
-  "Check if column name matches temporal patterns."
-  [col-name]
-  (some #(re-find % (str col-name)) temporal-column-patterns))
-
-(defn extract-year-from-value
-  "Extract year from various date/year formats.
-   Returns nil if not parseable."
-  [value]
-  (when value
-    (let [s (str value)]
-      (cond
-        (re-matches #"^\d{4}$" s)
-        (Integer/parseInt s)
-
-        (re-matches #"^(\d{4})-\d{2}-\d{2}.*" s)
-        (Integer/parseInt (second (re-matches #"^(\d{4})-.*" s)))
-
-        (re-matches #"^\d{2}/\d{2}/(\d{4}).*" s)
-        (Integer/parseInt (second (re-matches #".*(\d{4})$" s)))
-
-        (re-find #"\b(19|20)\d{2}\b" s)
-        (Integer/parseInt (re-find #"(19|20)\d{2}" s))
-
-        :else nil))))
-
-(defn csv-ontology-compute-temporal-relevance
-  "Compute temporal relevance score based on year difference.
-   Python equivalent: compute_temporal_relevance() in temporal.py
-
-   Returns:
-   - 1.0 for current year
-   - 1.1 for future years (slight boost)
-   - Decaying score for past years (min 0.1)
-   - 0.5 for entities without temporal info"
-  [entity-year reference-year & {:keys [decay-per-year] :or {decay-per-year 0.15}}]
-  (cond
-    (nil? entity-year) 0.5
-    (= entity-year reference-year) 1.0
-    (> entity-year reference-year) 1.1
-    :else (max 0.1 (- 1.0 (* (- reference-year entity-year) decay-per-year)))))
-
-(defn detect-column-type
-  "Detect column type using pattern matching + value analysis.
-   Python equivalent: detect_column_type() in csv_ontology.py"
-  [column-name values]
-  (let [
-        pattern-type (some (fn [[type pattern]]
-                             (when (re-find pattern column-name) type))
-                           column-type-patterns)]
-    (if pattern-type
-      (name pattern-type)
-      (let [non-null (remove nil? (remove #(= "" %) values))
-            unique-count (count (set non-null))
-            total-count (count non-null)]
-        (cond
-          (and (pos? total-count)
-               (every? #{"true" "false" "1" "0" "yes" "no" "t" "f" "y" "n"}
-                       (map #(str/lower-case (str %)) non-null)))
-          "boolean"
-
-          (and (pos? total-count)
-               (every? #(try (Double/parseDouble (str %)) true
-                             (catch Exception _ false))
-                       non-null))
-          "numeric"
-
-          (and (pos? total-count)
-               (<= unique-count 50)
-               (< unique-count (* 0.5 total-count)))
-          "categorical"
-
-          (and (pos? total-count)
-               (> (/ (reduce + (map #(count (str %)) non-null))
-                     (max 1 total-count))
-                  100))
-          "description"
-
-          :else "label")))))
-
-(defn csv-ontology-to-camel-case
-  "Convert string to camelCase for property names.
-   Python equivalent: to_camel_case() in csv_ontology.py"
-  [s]
-  (if (str/blank? s)
-    ""
-    (let [words (str/split (str/replace s #"[_\-\s]+" " ") #"\s+")]
-      (if (empty? words)
-        ""
-        (str (str/lower-case (first words))
-             (apply str (map str/capitalize (rest words))))))))
-
-(defn csv-ontology-to-pascal-case
-  "Convert string to PascalCase for class names.
-   Python equivalent: to_pascal_case() in csv_ontology.py"
-  [s]
-  (if (str/blank? s)
-    ""
-    (let [words (str/split (str/replace s #"[_\-\s]+" " ") #"\s+")]
-      (apply str (map str/capitalize words)))))
-
-(defn csv-ontology-slugify
-  "Convert string to URL-safe slug.
-   Python equivalent: slugify() in csv_ontology.py"
-  [s]
-  (if (str/blank? s)
-    ""
-    (let [transformed (-> s
-                          str/lower-case
-                          (str/replace #"[^a-z0-9\s-]" "")
-                          (str/replace #"\s+" "-")
-                          (str/replace #"-+" "-"))]
-      (subs transformed 0 (min (count transformed) 100)))))
-
-(defn load-csv-fn
-  "Load CSV file and parse into vector of maps.
-   Python equivalent: pd.read_csv()"
-  [{:keys [inputs]}]
-  (let [csv-path (get inputs :csv-path)]
-    (if (and csv-path (.exists (io/file csv-path)))
-      (with-open [reader (io/reader csv-path)]
-        (let [[header & rows] (csv/read-csv reader)
-              header-keys (mapv keyword header)]
-          {:csv-data (mapv #(zipmap header-keys %) rows)}))
-      {:csv-data (get inputs :csv-data [])})))
-
-(defn detect-temporal-columns-fn
-  "Detect columns containing temporal data (dates, years).
-   Python equivalent: TemporalSpreading._get_effective_year() detection chain"
-  [{:keys [inputs]}]
-  (let [column-analysis (get inputs :column-analysis [])
-        date-columns (->> column-analysis
-                          (filter #(or (= "date" (:column-type %))
-                                       (temporal-column? (:name %))))
-                          (mapv :name))]
-    {:date-columns date-columns
-     :has-temporal-data (boolean (seq date-columns))}))
-
-(defn extract-temporal-metadata-fn
-  "Extract temporal metadata from entities based on detected date columns.
-   Python equivalent: TemporalInterval dataclass creation"
-  [{:keys [inputs]}]
-  (let [csv-data (get inputs :csv-data [])
-        date-columns (get inputs :date-columns [])
-        entity-column (get inputs :csv-entity-column)]
-    (if (and (seq date-columns) (seq csv-data))
-      (let [
-            year-col (some #(when (re-find #"(?i)year" %) %) date-columns)
-            start-col (some #(when (re-find #"(?i)start" %) %) date-columns)
-            end-col (some #(when (re-find #"(?i)end" %) %) date-columns)
-            primary-col (or year-col start-col (first date-columns))
-
-            temporal-entities
-            (vec
-              (for [row csv-data
-                    :let [entity-label (get row (keyword entity-column))
-                          effective-year (when primary-col
-                                           (extract-year-from-value
-                                             (get row (keyword primary-col))))
-                          start-date (when start-col
-                                       (str (get row (keyword start-col))))
-                          end-date (when end-col
-                                     (str (get row (keyword end-col))))]]
-                {:entity-label (str entity-label)
-                 :effective-year effective-year
-                 :start-date start-date
-                 :end-date end-date
-                 :temporal-type (cond
-                                  (and start-date end-date) "interval"
-                                  start-date "point"
-                                  effective-year "point"
-                                  :else "unknown")}))]
-        {:temporal-entities temporal-entities})
-      {:temporal-entities []})))
-
-(defn analyze-csv-structure-fn
-  "Rule-based CSV structure analysis.
-   Python equivalent: CSVOntologyBuilder.analyze_structure()"
-  [{:keys [inputs]}]
-  (let [csv-data (get inputs :csv-data [])
-        entity-col (get inputs :entity-column)
-        columns (if (seq csv-data)
-                  (keys (first csv-data))
-                  [])]
-    {:column-analysis
-     (vec
-       (for [col columns]
-         (let [col-name (name col)
-               values (map #(get % col) csv-data)
-               non-null (remove nil? (remove #(= "" %) values))
-               col-type (detect-column-type col-name values)]
-           {:name col-name
-            :column-type col-type
-            :unique-count (count (set non-null))
-            :null-count (- (count values) (count non-null))
-            :sample-values (vec (take 5 non-null))
-            :suggested-property (csv-ontology-to-camel-case col-name)
-            :is-fk-candidate (boolean (re-find #"(?i)_id$" col-name))})))
-
-     :detected-classes
-     (if entity-col
-       [(csv-ontology-to-pascal-case entity-col)]
-       (when-let [first-label (some #(when (= "label" (:column-type %))
-                                       (:name %))
-                                    (for [col columns]
-                                      {:name (name col)
-                                       :column-type (detect-column-type
-                                                      (name col)
-                                                      (map #(get % col) csv-data))}))]
-         [(csv-ontology-to-pascal-case first-label)]))
-
-     :detected-properties []
-     :detected-hierarchies []
-     :detected-foreign-keys []}))
-
-(defn build-csv-context-fn
-  "Build context strings for LLM schema analysis.
-   Python equivalent: CSVEnrichmentPipeline._build_context()"
-  [{:keys [inputs]}]
-  (let [column-analysis (get inputs :column-analysis [])
-        csv-data (get inputs :csv-data [])
-        detected-classes (get inputs :detected-classes [])
-        detected-hierarchies (get inputs :detected-hierarchies [])
-        detected-foreign-keys (get inputs :detected-foreign-keys [])
-
-        column-summary (str "COLUMNS (" (count column-analysis) " total):\n"
-                           (str/join "\n"
-                             (for [col column-analysis]
-                               (str "- " (:name col)
-                                    " (" (:column-type col) ")"
-                                    " - " (:unique-count col) " unique values"
-                                    (when (pos? (:null-count col))
-                                      (str ", " (:null-count col) " nulls"))
-                                    "\n  Samples: " (str/join ", " (take 3 (:sample-values col)))))))
-
-        sample-rows (str "SAMPLE ROWS (" (min 5 (count csv-data)) " of " (count csv-data) "):\n"
-                        (str/join "\n"
-                          (for [row (take 5 csv-data)]
-                            (pr-str row))))
-
-        detected-patterns (str "DETECTED PATTERNS:\n"
-                              "- Classes: " (str/join ", " detected-classes) "\n"
-                              "- Hierarchies: " (count detected-hierarchies) " detected\n"
-                              "- Foreign Keys: " (count detected-foreign-keys) " candidates")]
-
-    {:column-summary column-summary
-     :sample-rows sample-rows
-     :detected-patterns detected-patterns}))
-
-(defn prepare-entity-context-fn
-  "Prepare context for entity definition enrichment.
-   Python equivalent: CSVEnrichmentPipeline._get_class_samples()"
-  [{:keys [inputs]}]
-  (let [current-entity (get inputs :current-entity {})
-        csv-data (get inputs :csv-data [])
-        column-analysis (get inputs :column-analysis [])
-        entities (get inputs :entities [])
-        entity-name (or (get current-entity "name")
-                        (get current-entity :name)
-                        "Unknown")
-        source-columns (or (get current-entity "source_columns")
-                           (get current-entity :source_columns)
-                           [])
-        sample-instances (vec (take 5 (map #(get % (keyword (first source-columns)) "") csv-data)))
-        related-entities (vec (remove #{entity-name}
-                                      (map #(or (get % "name") (get % :name))
-                                           entities)))]
-    {:entity-name entity-name
-     :source-columns (vec source-columns)
-     :sample-instances sample-instances
-     :related-entities related-entities}))
-
-(defn collect-entity-definitions-fn
-  "Collect entity definitions from map-each results.
-   Aggregates the definition-results from map-each into a map keyed by entity name."
-  [{:keys [inputs]}]
-  (let [definition-results (get inputs :definition-results [])
-        entities (get inputs :entities [])]
-    {:entity-definitions
-     (into {}
-           (map-indexed
-            (fn [idx entity]
-              (let [entity-name (or (get entity "name") (get entity :name))
-                    result (nth definition-results idx nil)]
-                [entity-name
-                 {:definition (or (:definition result) (get result "definition") "")
-                  :scope-note (or (:scope-note result) (get result "scope-note") "")
-                  :external-alignments (or (:external-alignments result) (get result "external-alignments") [])}]))
-            entities))}))
-
-(defn identify-categorical-columns-fn
-  "Identify columns that are categorical for hierarchy enrichment.
-   Python equivalent: filter by ColumnType.CATEGORICAL"
-  [{:keys [inputs]}]
-  (let [column-analysis (get inputs :column-analysis [])]
-    {:categorical-columns
-     (vec (map :name
-               (filter #(= "categorical" (:column-type %))
-                       column-analysis)))}))
-
-(defn prepare-hierarchy-context-fn
-  "Prepare context for hierarchy suggestion.
-   Python equivalent: CSVEnrichmentPipeline.enrich_hierarchies() context building"
-  [{:keys [inputs]}]
-  (let [current-column (get inputs :current-column "")
-        csv-data (get inputs :csv-data [])
-        col-key (keyword current-column)
-        values (map #(get % col-key) csv-data)
-        non-null (remove nil? (remove #(= "" %) values))
-        unique-values (vec (distinct non-null))
-        value-freq (frequencies non-null)
-        value-counts (str/join ", "
-                       (for [[v c] (take 10 (sort-by val > value-freq))]
-                         (str v ": " c)))]
-    {:column-name current-column
-     :unique-values (vec (take 50 unique-values))
-     :value-counts value-counts}))
-
-(defn collect-hierarchies-fn
-  "Collect hierarchies from map-each results.
-   Aggregates the hierarchy-results from map-each into a map keyed by column name."
-  [{:keys [inputs]}]
-  (let [hierarchy-results (get inputs :hierarchy-results [])
-        categorical-columns (get inputs :categorical-columns [])]
-    {:hierarchies
-     (into {}
-           (map-indexed
-            (fn [idx col-name]
-              (let [result (nth hierarchy-results idx nil)]
-                [col-name
-                 {:has-hierarchy (or (:has-hierarchy result) (get result "has-hierarchy") false)
-                  :hierarchy-type (or (:hierarchy-type result) (get result "hierarchy-type") "none")
-                  :hierarchy-relationships (or (:hierarchy-relationships result) (get result "hierarchy-relationships") [])
-                  :top-level (or (:top-level result) (get result "top-level") [])}]))
-            categorical-columns))}))
-
-(defn prepare-relationship-context-fn
-  "Prepare context for relationship discovery.
-   Python equivalent: CSVEnrichmentPipeline.discover_relationships() context"
-  [{:keys [inputs]}]
-  (let [entities (get inputs :entities [])
-        csv-data (get inputs :csv-data [])
-        column-analysis (get inputs :column-analysis [])
-        relationships (get inputs :relationships [])
-
-        entities-info (mapv (fn [e]
-                              {:name (or (get e "name") (get e :name))
-                               :properties (mapv (fn [c] {:name (:name c)
-                                                          :type (:column-type c)})
-                                                 column-analysis)})
-                            entities)
-
-        sample-data (str/join "\n" (map pr-str (take 5 csv-data)))
-
-        existing-relationships (mapv (fn [r]
-                                       (str (or (get r "subject") (get r :subject))
-                                            " -> "
-                                            (or (get r "predicate") (get r :predicate))
-                                            " -> "
-                                            (or (get r "object") (get r :object))))
-                                     relationships)]
-
-    {:entities-info (pr-str entities-info)
-     :sample-data sample-data
-     :existing-relationships existing-relationships}))
-
-(defn prepare-validation-context-fn
-  "Prepare context for quality validation.
-   Python equivalent: CSVEnrichmentPipeline.validate_quality() context"
-  [{:keys [inputs]}]
-  (let [entities (get inputs :entities [])
-        entity-definitions (get inputs :entity-definitions {})
-        property-mappings (get inputs :property-mappings [])]
-    {:terms-to-validate (vec (map #(or (get % "name") (get % :name)) entities))
-     :existing-definitions entity-definitions
-     :mappings-to-validate property-mappings}))
-
-(defn prepare-mapping-validation-fn
-  "Prepare context for column mapping validation."
-  [{:keys [inputs]}]
-  (let [current-mapping (get inputs :current-mapping {})
-        csv-data (get inputs :csv-data [])
-        col-name (or (get current-mapping "column") (get current-mapping :column) "")
-        col-key (keyword col-name)
-        values (map #(get % col-key) csv-data)
-        sample-values (vec (take 5 (remove nil? values)))]
-    {:column-name col-name
-     "suggested-property" (or (get current-mapping "suggested_name")
-                              (get current-mapping :suggested_name)
-                              (csv-ontology-to-camel-case col-name))
-     "property-type" (or (get current-mapping "property_type")
-                         (get current-mapping :property_type)
-                         "data")
-     "sample-values" sample-values}))
-
-(defn collect-mapping-issues-fn
-  "Collect mapping issues from validation."
-  [{:keys [inputs]}]
-  {:mapping-issues []})
-
-(defn csv-ontology-build-tbox-fn
-  "Build TBox (ontology schema) from entities and relationships.
-   Python equivalent: CSVOntologyBuilder.build_tbox()"
-  [{:keys [inputs]}]
-  (let [raw-entities (get inputs :entities [])
-        entity-definitions (get inputs :entity-definitions {})
-        relationships (get inputs :relationships [])
-        discovered-relationships (get inputs :discovered-relationships [])
-        property-mappings (get inputs :property-mappings [])
-        base-uri (get inputs :base-uri "http://example.org/ontology#")
-
-        entities (filterv #(not (str/blank? (or (get % "name") (get % :name)))) raw-entities)
-
-        classes (mapv (fn [e]
-                        (let [name (or (get e "name") (get e :name))
-                              def-info (get entity-definitions name {})]
-                          {:uri (str base-uri (csv-ontology-to-pascal-case name))
-                           :label name
-                           :comment (or (get def-info :definition)
-                                        (get def-info :definition)
-                                        (get e "description")
-                                        (get e :description)
-                                        "")}))
-                      entities)
-
-        object-properties (vec
-                            (distinct
-                              (concat
-                                (for [r relationships]
-                                  {:uri (str base-uri (csv-ontology-to-camel-case
-                                                        (or (get r "predicate") (get r :predicate) "relatedTo")))
-                                   :domain (str base-uri (csv-ontology-to-pascal-case
-                                                           (or (get r "subject") (get r :subject) "")))
-                                   :range (str base-uri (csv-ontology-to-pascal-case
-                                                          (or (get r "object") (get r :object) "")))})
-                                (for [r discovered-relationships]
-                                  {:uri (str base-uri (csv-ontology-to-camel-case
-                                                        (or (get r "predicate") (get r :predicate) "relatedTo")))
-                                   :domain (str base-uri (csv-ontology-to-pascal-case
-                                                           (or (get r "subject") (get r :subject) "")))
-                                   :range (str base-uri (csv-ontology-to-pascal-case
-                                                          (or (get r "object") (get r :object) "")))}))))
-
-        datatype-properties (vec
-                              (for [m property-mappings
-                                    :when (= "data" (or (get m "property_type") (get m :property_type)))]
-                                {:uri (str base-uri (or (get m "suggested_name")
-                                                        (get m :suggested_name)
-                                                        (csv-ontology-to-camel-case (get m "column" ""))))
-                                 :domain (str base-uri (first (mapv :label classes)))
-                                 :range "http://www.w3.org/2001/XMLSchema#string"}))]
-
-    {:tbox {:classes classes
-             :object-properties object-properties
-             :datatype-properties datatype-properties}}))
-
-(defn csv-ontology-build-abox-fn
-  "Build ABox (instances) from CSV data.
-   Python equivalent: CSVOntologyBuilder.build_abox()"
-  [{:keys [inputs]}]
-  (let [tbox (get inputs :tbox {})
-        csv-data (get inputs :csv-data [])
-        column-analysis (get inputs :column-analysis [])
-        entity-column (get inputs :entity-column)
-        entity-type (get inputs :entity-type)
-        base-uri (get inputs :base-uri "http://example.org/ontology#")
-
-        entity-col-key (keyword entity-column)
-        type-uri (str base-uri (or entity-type "Entity"))
-
-        individuals (vec
-                      (map-indexed
-                        (fn [idx row]
-                          (let [label (or (get row entity-col-key) (str "instance_" idx))
-                                uri (str base-uri (csv-ontology-slugify (str label)) "_" idx)
-                                props (into {}
-                                        (for [[k v] row
-                                              :when (and v (not= "" v) (not= k entity-col-key))]
-                                          [(csv-ontology-to-camel-case (name k)) v]))]
-                            {:uri uri
-                             :type type-uri
-                             :label (str label)
-                             :properties props}))
-                        csv-data))]
-
-    {:abox individuals}))
-
-(defn csv-ontology-serialize-to-owl-fn
-  "Serialize ontology to OWL Turtle format.
-   Python equivalent: ontology.serialize(format='turtle')
-   Includes TemporalEntity TBox when temporal data is present."
-  [{:keys [inputs]}]
-  (let [tbox (get inputs :tbox {})
-        abox (get inputs :abox [])
-        temporal-entities (get inputs :temporal-entities [])
-        base-uri (get inputs :base-uri "http://example.org/ontology#")
-
-        has-temporal (seq temporal-entities)
-
-        prefixes (str "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
-                     "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
-                     "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
-                     "@prefix : <" base-uri "> .\n\n")
-
-        temporal-tbox (when has-temporal
-                        (str "# Temporal Reasoning TBox\n"
-                             ":TemporalEntity a owl:Class ;\n"
-                             "  rdfs:label \"Temporal Entity\"@en .\n\n"
-                             ":startDate a owl:DatatypeProperty, owl:FunctionalProperty ;\n"
-                             "  rdfs:domain :TemporalEntity ;\n"
-                             "  rdfs:range xsd:date .\n\n"
-                             ":endDate a owl:DatatypeProperty, owl:FunctionalProperty ;\n"
-                             "  rdfs:domain :TemporalEntity ;\n"
-                             "  rdfs:range xsd:date .\n\n"
-                             ":effectiveYear a owl:DatatypeProperty, owl:FunctionalProperty ;\n"
-                             "  rdfs:domain :TemporalEntity ;\n"
-                             "  rdfs:range xsd:gYear .\n\n"))
-
-        classes-str (str/join "\n"
-                      (for [c (get tbox :classes [])]
-                        (str "<" (:uri c) "> a owl:Class ;\n"
-                             "  rdfs:label \"" (:label c) "\"@en"
-                             (when (seq (:comment c))
-                               (str " ;\n  rdfs:comment \"" (:comment c) "\"@en"))
-                             " .\n")))
-
-        obj-props-str (str/join "\n"
-                        (for [p (get tbox :object-properties [])]
-                          (str "<" (:uri p) "> a owl:ObjectProperty ;\n"
-                               "  rdfs:domain <" (:domain p) "> ;\n"
-                               "  rdfs:range <" (:range p) "> .\n")))
-
-        data-props-str (str/join "\n"
-                         (for [p (get tbox :datatype-properties [])]
-                           (str "<" (:uri p) "> a owl:DatatypeProperty ;\n"
-                                "  rdfs:domain <" (:domain p) "> ;\n"
-                                "  rdfs:range <" (:range p) "> .\n")))
-
-        individuals-str (str/join "\n"
-                          (for [i abox]
-                            (str "<" (:uri i) "> a <" (:type i) "> ;\n"
-                                 "  rdfs:label \"" (:label i) "\"@en"
-                                 (when (seq (:properties i))
-                                   (str " ;\n"
-                                        (str/join " ;\n"
-                                          (for [[k v] (:properties i)]
-                                            (str "  :" k " \"" v "\"")))))
-                                 " .\n")))
-
-        temporal-str (when has-temporal
-                       (str "\n# Temporal Instances\n"
-                            (str/join "\n"
-                              (for [te temporal-entities
-                                    :let [label (or (:entity-label te) "unknown")
-                                          local-name (str/replace label #"[^a-zA-Z0-9]" "_")
-                                          eff-year (:effective-year te)]
-                                    :when eff-year]
-                                (str ":" local-name "_temporal a :TemporalEntity ;\n"
-                                     "  :effectiveYear \"" eff-year "\"^^xsd:gYear .\n")))))]
-
-    {:owl-output (str prefixes
-                      (or temporal-tbox "")
-                      "\n# Classes\n" classes-str
-                      "\n# Object Properties\n" obj-props-str
-                      "\n# Datatype Properties\n" data-props-str
-                      "\n# Individuals\n" individuals-str
-                      (or temporal-str ""))}))
-
-(defn compute-csv-statistics-fn
-  "Compute statistics for the CSV-to-ontology conversion.
-   Includes temporal statistics when temporal data is present."
-  [{:keys [inputs]}]
-  (let [csv-data (get inputs :csv-data [])
-        tbox (get inputs :tbox {})
-        abox (get inputs :abox [])
-        temporal-entities (get inputs :temporal-entities [])
-        date-columns (get inputs :date-columns [])]
-    {:statistics
-     {:row-count (count csv-data)
-      :column-count (count (keys (first csv-data)))
-      :class-count (count (get tbox :classes []))
-      :property-count (+ (count (get tbox :object-properties []))
-                         (count (get tbox :datatype-properties [])))
-      :individual-count (count abox)
-      :triple-count (* (count abox) 3)
-      :temporal-column-count (count date-columns)
-      :temporal-entity-count (count (filter :effective-year temporal-entities))}}))
-
-(def csv-ontology-sheet-id #uuid "b2c3d4e5-f6a7-8901-bcde-f23456789012")
-
-(def sample-csv-data
-  "Sample education programs data for testing."
-  [{:name "Computer Science BS"
-    :institution "MIT"
-    :degree_type "Bachelor"
-    :field "STEM"
-    :credits 120
-    :tuition 55000}
-   {:name "Data Science MS"
-    :institution "Stanford"
-    :degree_type "Master"
-    :field "STEM"
-    :credits 60
-    :tuition 65000}
-   {:name "Business Administration MBA"
-    :institution "Harvard"
-    :degree_type "Master"
-    :field "Business"
-    :credits 48
-    :tuition 73000}
-   {:name "Nursing BSN"
-    :institution "Johns Hopkins"
-    :degree_type "Bachelor"
-    :field "Healthcare"
-    :credits 128
-    :tuition 45000}
-   {:name "Machine Learning PhD"
-    :institution "CMU"
-    :degree_type "Doctorate"
-    :field "STEM"
-    :credits 72
-    :tuition 0}])
-
-(defn csv-ontology-run-demo
-  "Run the CSV-to-ontology pipeline with sample data."
-  [context sheet-id]
-  (run-csv-to-ontology context sheet-id
-    {:csv-data sample-csv-data
-     :entity-column "name"
-     :entity-type "Program"
-     :base-uri "http://example.org/education#"}))
-
-;; --- Json ontology ---
-
-(defn- infer-type
-  "Infer the type of a JSON value."
-  [v]
-  (cond
-    (nil? v) :null
-    (string? v) :string
-    (number? v) (if (integer? v) :integer :number)
-    (boolean? v) :boolean
-    (vector? v) :array
-    (map? v) :object
-    :else :unknown))
-
-(defn- analyze-field
-  "Analyze a single field across multiple objects."
-  [field-name values]
-  (let [non-nil-values (remove nil? values)
-        types (set (map infer-type non-nil-values))
-        sample-values (take 3 (distinct non-nil-values))]
-    {:name field-name
-     :type (if (= 1 (count types)) (first types) :mixed)
-     :nullable? (some nil? values)
-     :sample-values (vec sample-values)
-     :distinct-count (count (distinct non-nil-values))}))
-
-(defn analyze-json-structure
-  "Analyze the structure of arbitrary JSON data.
-   Returns a map describing root type, fields, nesting, etc."
-  [json-data]
-  (cond
-    (and (vector? json-data) (every? map? json-data))
-    (let [all-keys (distinct (mapcat keys json-data))
-          fields (for [k all-keys]
-                   (analyze-field (name k) (map #(get % k) json-data)))]
-      {:root-type :array
-       :element-type :object
-       :total-count (count json-data)
-       :fields (vec fields)
-       :has-nested-objects? (some #(some map? (vals %)) json-data)
-       :has-arrays? (some #(some vector? (vals %)) json-data)})
-
-    (vector? json-data)
-    {:root-type :array
-     :element-type :primitive
-     :total-count (count json-data)
-     :fields []
-     :sample-values (vec (take 5 json-data))}
-
-    (map? json-data)
-    (let [fields (for [[k v] json-data]
-                   {:name (name k)
-                    :type (infer-type v)
-                    :sample-values [(if (coll? v) (str (type v)) v)]})]
-      {:root-type :object
-       :element-type nil
-       :total-count 1
-       :fields (vec fields)
-       :has-nested-objects? (some map? (vals json-data))
-       :has-arrays? (some vector? (vals json-data))})
-
-    :else
-    {:root-type :primitive
-     :element-type nil
-     :total-count 1
-     :fields []}))
-
-(defn format-structure-for-llm
-  "Format structure analysis in a way that's useful for LLM reasoning."
-  [structure json-data]
-  (let [field-details (str/join "\n"
-                        (for [f (:fields structure)]
-                          (format "  - %s: %s (samples: %s)"
-                                  (:name f)
-                                  (name (:type f))
-                                  (str/join ", " (map pr-str (:sample-values f))))))]
-    (format "Root type: %s
-Element type: %s
-Total records: %d
-Has nested objects: %s
-Has arrays: %s
-
-Field Details:
-%s
-
-Sample Data (first 2 records):
-%s"
-            (name (:root-type structure))
-            (if (:element-type structure) (name (:element-type structure)) "N/A")
-            (:total-count structure)
-            (:has-nested-objects? structure)
-            (:has-arrays? structure)
-            field-details
-            (with-out-str
-              (clojure.pprint/pprint (take 2 (if (vector? json-data) json-data [json-data])))))))
-
-(defn parse-json-fn
-  "Phase 1: Parse JSON and analyze structure.
-   Handles both pre-parsed data and JSON strings."
-  [{:keys [inputs]}]
-  (let [{:keys [json-data json-path content]} inputs
-        data (cond
-               json-data json-data
-               content (json/read-str content :key-fn keyword)
-               json-path (json/read-str (slurp json-path) :key-fn keyword)
-               :else (throw (ex-info "No JSON source provided" {})))
-        structure (analyze-json-structure data)]
-    {:json-data data
-     :structure structure
-     :structure-summary (format-structure-for-llm structure data)}))
-
-(defn extract-concepts-from-analysis-fn
-  "Phase 4: Extract concepts from LLM-discovered entity types."
-  [{:keys [inputs]}]
-  (let [{:keys [entity-types base-uri json-data]} inputs
-        concepts (if (seq entity-types)
-                   (mapv (fn [et]
-                           {:uri (str base-uri (:name et))
-                            :label (:name et)
-                            :definition (:definition et)
-                            :entity-type (:type et)
-                            :source-fields (:source-fields et)
-                            :confidence (:confidence et)})
-                         entity-types)
-                   [{:uri (str base-uri "Entity")
-                     :label "Entity"
-                     :definition "A generic entity extracted from JSON"
-                     :entity-type "Entity"
-                     :source-fields []
-                     :confidence 0.5}])]
-    {:concepts concepts}))
-
-(defn json-ontology-deduplicate-concepts-fn
-  "Phase 5: Remove duplicate concepts by label (case-insensitive)."
-  [{:keys [inputs]}]
-  (let [{:keys [concepts]} inputs
-        seen (atom #{})
-        deduped (reduce (fn [acc concept]
-                          (let [key (str/lower-case (:label concept))]
-                            (if (@seen key)
-                              acc
-                              (do (swap! seen conj key)
-                                  (conj acc concept)))))
-                        []
-                        concepts)]
-    {:concepts deduped
-     :dedup-stats {:before (count concepts)
-                   :after (count deduped)
-                   :removed (- (count concepts) (count deduped))}}))
-
-(defn json-ontology-build-tbox-fn
-  "Phase 8: Build T-Box (OWL classes and properties)."
-  [{:keys [inputs]}]
-  (let [{:keys [concepts relationships base-uri]} inputs
-        classes (mapv (fn [c]
-                        {:uri (:uri c)
-                         :label (:label c)
-                         :definition (:definition c)
-                         :type "owl:Class"})
-                      concepts)
-        object-properties (mapv (fn [r]
-                                  {:uri (str base-uri (:predicate r))
-                                   :label (:predicate r)
-                                   :domain (:subject r)
-                                   :range (:object r)
-                                   :type "owl:ObjectProperty"})
-                                relationships)]
-    {:tbox {:classes classes
-            :object-properties object-properties
-            :datatype-properties []}}))
-
-(defn- extract-label
-  "Extract label from item using fallback chain (Issue 003).
-
-   Fallback order:
-   1. Use LLM-specified label-field if present
-   2. Fall back to first source-field
-   3. Fall back to synthetic label (type-index)"
-  [item label-field source-fields primary-type idx]
-  (let [
-        get-field (fn [field-name]
-                    (when field-name
-                      (or (get item (keyword field-name))
-                          (get item field-name))))
-        label-from-field (get-field label-field)
-        label-from-source (when (and (nil? label-from-field) (seq source-fields))
-                            (get-field (first source-fields)))]
-    (or (some-> label-from-field str)
-        (some-> label-from-source str)
-        (str primary-type "-" idx))))
-
-(defn json-ontology-build-abox-fn
-  "Phase 9: Build A-Box (instances from JSON data).
-
-   Issue 003: Includes :label field in each individual for Grain schema compliance.
-   Label is extracted using fallback chain: label-field → source-field → synthetic."
-  [{:keys [inputs]}]
-  (let [{:keys [json-data concepts base-uri]} inputs
-        primary-concept (first concepts)
-        primary-type (or (:entity-type primary-concept) "Entity")
-        label-field (:label-field primary-concept)
-        source-fields (:source-fields primary-concept)
-        data-items (if (vector? json-data) json-data [json-data])
-        instances (map-indexed
-                    (fn [idx item]
-                      {:uri (str base-uri (str/lower-case primary-type) "-" idx)
-                       :type primary-type
-                       :label (extract-label item label-field source-fields primary-type idx)
-                       :properties (into {} (map (fn [[k v]] [(name k) v]) item))})
-                    data-items)]
-    {:abox (vec instances)}))
-
-(defn json-ontology-serialize-to-owl-fn
-  "Phase 10: Serialize to OWL Turtle format."
-  [{:keys [inputs]}]
-  (let [{:keys [tbox abox base-uri]} inputs
-        prefixes (format "@prefix owl: <http://www.w3.org/2002/07/owl#> .
-@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-@prefix : <%s> .
-
-" base-uri)
-        classes-ttl (str/join "\n"
-                      (for [c (:classes tbox)]
-                        (format ":%s a owl:Class ;
-    rdfs:label \"%s\" ;
-    rdfs:comment \"%s\" ."
-                                (:label c)
-                                (:label c)
-                                (or (:definition c) ""))))
-        owl-output (str prefixes classes-ttl)]
-    {:owl-output owl-output}))
-
-(def ^:private structure-schema
-  [:map
-   [:root-type :keyword]
-   [:element-type {:optional true} [:maybe :keyword]]
-   [:total-count :int]
-   [:fields [:vector structure-field-schema]]
-   [:has-nested-objects? {:optional true} :boolean]
-   [:has-arrays? {:optional true} :boolean]
-   [:sample-values {:optional true} [:vector json-value-schema]]])
 
 ;; --- Unified ontology ---
 
-(defn extract-file
-  "Extract ontology from a file path, auto-detecting type."
-  [ctx file-path & {:keys [base-uri domain] :as opts}]
-  (extract ctx (assoc opts :path file-path)))
+(defn get-concepts [ctx & [opts]] (ontology-lib/get-concepts ctx (or opts {})))
 
-(defn extract-text-content
-  "Extract ontology from inline text content."
-  [ctx text & {:keys [domain] :or {domain "general"}}]
-  (extract ctx {:content text :type :text :domain domain}))
+(defn get-concept-by-uri [ctx oid uri]
+  (ontology-lib/get-concept-by-uri ctx oid uri))
 
-(defn extract-csv-file
-  "Extract ontology from a CSV file."
-  [ctx csv-path & {:keys [entity-column entity-type base-uri]}]
-  (extract ctx {:path csv-path
-                :type :csv
-                :entity-column entity-column
-                :entity-type entity-type
-                :base-uri base-uri}))
+(defn get-narrower-concepts
+  "Get all concepts that are narrower than the given `tree-class:<id>` URI.
 
-(defn extract-database
-  "Extract ontology from a SQLite database."
-  [ctx db-path & {:keys [base-uri max-tables max-instances]}]
-  (extract ctx {:path db-path
-                :type :sql
-                :base-uri base-uri
-                :max-tables max-tables
-                :max-instances max-instances}))
+   The answer comes from the learning ontology: the observed trees that are
+   `learning:instanceOf` the tree class, plus the `learning:DomainFamily` targets that are
+   `skos:broader` it, each as `tree-class:<child-id>`. A tenant with no learning ontology reads
+   as empty. The URI of any other kind of concept is refused: the classifier's walk-down is the
+   one caller and it asks only about tree classes."
+  [ctx uri]
+  (when-not (and (string? uri) (str/starts-with? uri tree-class-uri-prefix))
+    (throw (ex-info "Narrower concepts are read for a tree class only"
+                    {:uri uri :expected-prefix tree-class-uri-prefix})))
+  (let [parent-id (tree-class-uri->target-id uri)
+        instances (learning-incoming-source-ids ctx "learning:instanceOf"
+                                                [(learning-target-uri :tree-class parent-id)])
+        families (map #(learning-target-uri->target-id (:uri %))
+                      (learning-parent-family-concepts ctx parent-id))]
+    (into #{} (map #(str tree-class-uri-prefix %)) (concat instances families))))
 
-;; --- Evolutionary ---
+(defn- nearest-listed-families
+  "The listed families nearest `task-text` by meaning, at most `family-label-list-bound`, read
+   through the library's search over the family index. A failed search propagates."
+  [ctx task-text]
+  (let [bound family-label-list-bound
+        found (learning-read
+               (ontology-lib/search ctx learning/learning-ontology-id
+                                    {:query-text task-text
+                                     :classes [learning/learning-domain-family-class]
+                                     :signals #{:late-interaction}
+                                     :late-interaction-index family-index-id
+                                     :min-scores {:late-interaction 0.0}
+                                     :windows {:late-interaction (* 2 bound)}
+                                     :limit bound})
+               [])]
+    (into [] (comp (filter #(and (map? %)
+                                 (= learning/learning-domain-family-class (:entity-type %))
+                                 (family-concept-id %)))
+                   (map (fn [c]
+                          {:target-id (family-concept-id c)
+                           :domain-label (:label c)
+                           :parent-id (broader-parent-id c)})))
+          (sort-by :created-at #(compare %2 %1) found))))
 
-(defn body [event] (or (:body event) event))
+(defn existing-domain-families
+  "CV-A item 1 (`DomainChildIdentityIsStable`, `DomainChildrenAreAlwaysConsidered`):
+   every domain family, TENANT-WIDE across every parent — a target of class
+   `learning:DomainFamily` in the learning ontology with a non-blank :label that is
+   not marked undescribed (the placeholder a target holds before it is labelled), bounded by
+   `family-label-list-bound`, most-recently-minted first.
 
-(defonce build-registry (atom {}))
+   Without a `task-text`, or when the context defines no `family-index-id` in `:ontology/indexes`,
+   the list is the newest families. With both, it is the families nearest the task by meaning,
+   so an older relevant family is listed whatever the number of newer ones; the order stays
+   most-recently-minted first.
 
-(defn get-build-progress
-  "Get progress of a background build.
+   Returns [{:target-id :domain-label :parent-id} ...] — :parent-id is the
+   family's own birth shape (its first skos:broader target), nil when the
+   target carries none.
+
+   A genuine read failure, a failed search included, PROPAGATES — never caught here. The
+   classifier's `:domain-families-fn` seam (and the reranker's label-list builder) decide
+   how a failure is handled; a lookup that cannot be resolved must defer,
+   never silently read as \"no families\" (DomainCoverageIsJudgedNotInferred).
+
+   The newest read asks the library for the newest `family-label-list-bound` families. A family
+   with no label, or marked undescribed, is not listed and no read option says so, so the read
+   widens until the bound of listed families is met or the families are exhausted."
+  ([ctx] (existing-domain-families ctx nil))
+  ([ctx task-text]
+   (if (and (string? task-text)
+            (not (str/blank? task-text))
+            (contains? (:ontology/indexes ctx) family-index-id))
+     (nearest-listed-families ctx task-text)
+     (let [bound family-label-list-bound
+           listed (loop [limit bound]
+                    (let [read (learning-families ctx limit)
+                          found (into [] (keep (fn [c]
+                                                 (when-let [id (family-concept-id c)]
+                                                   {:target-id id
+                                                    :domain-label (:label c)
+                                                    :parent-id (broader-parent-id c)})))
+                                      read)]
+                      (if (or (>= (count found) bound) (< (count read) limit))
+                        found
+                        (recur (* 2 limit)))))]
+       (into [] (take bound) listed)))))
+
+(defn existing-domain-child-labels
+  "R-Inject specialisation (weed 1.1, DomainChildIdentityIsStable): the labels
+   of a tree-class candidate's existing domain children — the
+   `learning:DomainFamily` targets `skos:broader` it whose :label is a judged
+   domain label (non-blank and not marked undescribed). Shown to the reranker so a repeat of a known
+   domain REUSES the label instead of coining a variant that would mint a
+   sibling. Best-effort: a failed read yields nil (the reranker simply is not
+   shown children; RS-2's own lookup still defers on failure)."
+  [ctx target-id]
+  (try
+    (->> (learning-parent-family-concepts ctx target-id)
+         (keep (fn [concept] (when (family-concept-id concept) (:label concept))))
+         sort
+         vec
+         not-empty)
+    (catch Exception _ nil)))
+
+(defn- domain-label-for
+  "RS-5 (gap B): the domain label lives on the class's target in the learning
+   ontology — RS-3's `mint-domain-child` records the judged domain label on the
+   family's target at birth (RS-P2: the command path, never a description body
+   write — CC-6) — never in the class's description. Returns nil (no ctx/class-id, no family target, a blank label,
+   or a target marked undescribed) so an ordinary tree-class's harvest
+   stays byte-shaped."
+  [ctx class-id]
+  (when (and ctx class-id)
+    (:label (learning-family-concept ctx class-id))))
+
+(defn harvest-body
+  "The body a harvest mints its behavior with. A harvest copies the class's claims that are not
+   retired and takes its summary from the class, so the body states no knowledge of its own:
+   only the occurrence count the copy records and, for a domain family (the 4-arity,
+   `domain-label-for`), the family's domain label, which lives on the family's target and not
+   in its description. Returns nil when the class has no description yet."
+  ([desc occurrences] (harvest-body nil desc occurrences nil))
+  ([ctx desc occurrences class-id]
+   (when desc
+     (cond-> {:capabilities                  []
+              :strengths                     []
+              :weaknesses                    []
+              :representative-uses           []
+              :avoid-when                    []
+              :summary                       ""
+              :version                       1
+              :consolidated-from-event-count occurrences}
+       (domain-label-for ctx class-id)
+       (assoc :domain-label (domain-label-for ctx class-id))))))
+
+(defn classify-behaviors
+  "R05b: pure behavioral classification. Given a task signature +
+   threshold (+ optional :structural-context + :top-n), returns the
+   top-N behavioral-subtree examples from the R05a Layer-2 corpus.
+
+   The corpus is FEW-SHOT EXAMPLE MATERIAL for the recursive RLM
+   researcher, NOT a routing taxonomy. classify-behaviors returns
+   top-N candidates with reasoning + recommended-pattern snippets;
+   the model reasons over them and decides reuse/adapt/mint.
 
    Args:
-     build-id - UUID returned from build-from-sources-async!
+     ctx  — context with :event-store / :tenant-id / etc. (passed
+            through to search-descriptions)
+     opts — {:task-signature :threshold :structural-context :top-n}
+       :task-signature      — required string. Caller-built static-config
+                              text (same shape classify-task receives).
+       :threshold           — required double in [0.0, 1.0]. Candidates
+                              below this drop out of the result.
+       :structural-context  — optional UUID. The structural tree-class
+                              already assigned to this task (typically
+                              the :assigned-tree-id from a prior
+                              classify-task call). When provided, the
+                              candidate set is narrowed via the
+                              behavior:composes-into graph to behaviors
+                              that compose into this shell. RETRIEVAL
+                              HINT — when the narrowed set is empty
+                              (no Layer-2 behaviors compose into this
+                              shell yet), the result FALLS BACK to the
+                              unfiltered candidate set so the model
+                              still sees relevant examples.
+       :top-n               — optional int. Maximum number of behavioral
+                              candidates to return above threshold.
+                              Defaults to 3.
 
    Returns:
-     {:status :running/:completed/:failed
-      :started-at timestamp-ms
-      :progress 0-100 (when available)
-      :result build-result (when completed)
-      :error string (when failed)
-      :duration-ms int}"
-  [build-id]
-  (get @build-registry build-id))
+     {:behaviors        [{:behavior-id <uuid>
+                          :confidence <0.0-1.0>
+                          :was-fresh-mint? <bool>
+                          :reasoning <string>
+                          :rerank-source <:reranker | :colbert-fallback
+                                          | :timeout-fallback>}
+                         ...]
+      :rerank-fallback? <bool>}
 
-(defn await-build!
-  "Block until build completes. Returns result or throws on failure.
+   When NO candidate passes :threshold, :behaviors carries exactly one
+   fresh-mint marker with :was-fresh-mint? true + a fresh UUID +
+   reasoning string. Per R01 (+ RR-1): :rerank-fallback? is derived from
+   top-1's :rerank-source — true for any member of
+   `rerank-fallback-sources` (:colbert-fallback OR :timeout-fallback)."
+  [ctx opts]
+  (when-let [err (m/explain classify-behaviors-opts-schema opts)]
+    (throw (ex-info "Invalid classify-behaviors opts"
+                    {:explain err
+                     :opts opts})))
+  (let [{:keys [task-signature threshold top-n structural-context model]
+         :or {top-n default-classify-behaviors-top-n}} opts
+        searched (search-descriptions-or-failure ctx
+                   {:query task-signature
+                    :granularity :behavioral-subtree
+                    :rerank-with-intent behavioral-classifier-intent
+                    :k (* 2 top-n)
+                    :model model})]
+    (if-let [failure (:retrieval-failure searched)]
+      {:behaviors []
+       :outcome :uncertain
+       :rerank-fallback? false
+       :retrieval-failure failure}
+      (let [candidates (:candidates searched)
+            filtered (if structural-context
+                   (let [composer-ids (into #{} (map str) (structural-composers ctx structural-context))
+                         composer? (fn [c]
+                                     (contains? composer-ids
+                                                (str (-> c :document-metadata :target-id))))
+                         composers (filterv composer? candidates)
+                         non-composers (filterv (complement composer?) candidates)]
+                     (vec (distinct (concat composers non-composers))))
+                   candidates)
+        top-1 (first filtered)
+        rerank-fallback? (and (some? top-1)
+                              (rerank-fallback?* top-1))
+        above-threshold (filter #(let [s (or (:fitness-score %) 0.0)]
+                                   (>= s threshold))
+                                filtered)
+        kept (take top-n above-threshold)]
+    (cond
+      rerank-fallback?
+      {:behaviors
+       (mapv (fn [c]
+               {:behavior-id (coerce-to-uuid
+                               (-> c :document-metadata :target-id))
+                :confidence (or (:fitness-score c) 0.0)
+                :was-fresh-mint? false
+                :reasoning (or (:reasoning c)
+                               (some-> (:rerank-failure c) rerank-failure-reasoning)
+                               "")
+                :rerank-source (:rerank-source c)})
+             (take top-n filtered))
+       :outcome :uncertain
+       :rerank-fallback? true}
 
-   Args:
-     build-id - UUID from build-from-sources-async!
-     opts:
-       :timeout-ms - Max wait time (default: 600000 = 10 minutes)
-       :poll-interval-ms - Check interval (default: 1000)
+      (seq kept)
+      {:behaviors
+       (mapv (fn [c]
+               {:behavior-id (coerce-to-uuid
+                               (-> c :document-metadata :target-id))
+                :confidence (or (:fitness-score c) 0.0)
+                :was-fresh-mint? false
+                :reasoning (or (:reasoning c) "")
+                :rerank-source (:rerank-source c)})
+             kept)
+       :outcome :matched
+       :rerank-fallback? rerank-fallback?}
 
-   Returns:
-     Build result map (same as build-from-sources)
+      :else
+      {:behaviors
+       [{:behavior-id (random-uuid)
+         :confidence 0.0
+         :was-fresh-mint? true
+         :reasoning (if (seq candidates)
+                      "No candidate above threshold; minting fresh"
+                      "No behavioral candidates returned; minting fresh")
+         :rerank-source (:rerank-source top-1)}]
+       :outcome :novel
+       :rerank-fallback? rerank-fallback?})))))
 
-   Throws:
-     ExceptionInfo if build failed or timed out"
-  [build-id & [{:keys [timeout-ms poll-interval-ms]
-                :or {timeout-ms 600000
-                     poll-interval-ms 1000}}]]
-  (let [start (System/currentTimeMillis)]
-    (loop []
-      (let [{:keys [status result error exception]} (get-build-progress build-id)]
-        (case status
-          :completed result
-          :failed (throw (ex-info (str "Build failed: " error)
-                                  {:build-id build-id :error error}
-                                  exception))
-          :running (if (> (- (System/currentTimeMillis) start) timeout-ms)
-                     (throw (ex-info "Build timed out"
-                                     {:build-id build-id
-                                      :timeout-ms timeout-ms}))
-                     (do (Thread/sleep poll-interval-ms) (recur)))
-          (throw (ex-info "Build not found" {:build-id build-id})))))))
+;; --- Learning ontology ---
 
-(defn list-builds
-  "List all tracked builds.
+(defn learning-target-class
+  "The class of the description targets at a granularity."
+  [granularity]
+  (get learning/learning-target-classes granularity))
 
-   Args:
-     opts:
-       :status - Filter by status (:running, :completed, :failed)
-       :limit - Max results (default: 100)
+(defn claim-property
+  "The relationship that links a claim of a kind to its target."
+  [kind]
+  (get learning/claim-properties kind))
 
-   Returns:
-     Vector of [build-id build-info] pairs"
-  [& [{:keys [status limit] :or {limit 100}}]]
-  (let [all-builds @build-registry
-        filtered (if status
-                   (filter (fn [[_ info]] (= status (:status info))) all-builds)
-                   all-builds)]
-    (->> filtered
-         (sort-by (fn [[_ info]] (or (:started-at info) 0)) >)
-         (take limit)
-         vec)))
+(defn workflow-class-operation?
+  "Whether a learning operation, `[operation request]`, writes a concept of the workflow
+   class: it creates one or sets the class of one."
+  [[_ request]]
+  (or (= learning/workflow-class (:entity-type request))
+      (= learning/workflow-class (get-in request [:changes :entity-type]))))
 
-(defn clear-build-registry!
-  "Clear completed/failed builds from registry.
-   Running builds are preserved.
-
-   Returns: Number of builds cleared"
+(defn learning-ontology-operations
+  "The library operations that create the learning ontology and declare its whole
+   schema, for one atomic append."
   []
-  (let [before (count @build-registry)]
-    (swap! build-registry
-           (fn [reg]
-             (into {}
-                   (filter (fn [[_ info]] (= :running (:status info)))
-                           reg))))
-    (- before (count @build-registry))))
+  (into [[:create-ontology {:ontology-id learning/learning-ontology-id
+                            :name "ORC learning ontology"
+                            :scope :learning
+                            :base-uri "learning:"
+                            :description "Every description target, description claim and their relationships for one tenant."}]]
+        (map (fn [[op request]] [op (assoc request :ontology-id learning/learning-ontology-id)]))
+        learning/schema-operations))
+
+(def ^:private claim-internal-attributes
+  "The claim attributes the representation adds to the fold's own fields."
+  [:position :retired? :retirement :retirement-position])
+
+(defn description-value
+  "The part of a fold node that the learning ontology represents: `:current`, and for a
+   claim-backed target `:claims`, `:retired-claims` and `:updated-at`. A wholesale
+   target has `:current` alone."
+  [node]
+  (select-keys node [:current :claims :retired-claims :updated-at]))
+
+(defn learning-claim-uri
+  "The identity of a claim node: `claim:` and the claim identifier exactly as recorded."
+  [claim-id]
+  (str "claim:" claim-id))
+
+(defn- claim-entry-description
+  "A claim node's description: its content, or its identifier when the content is blank."
+  [claim]
+  (let [content (:content claim)]
+    (if (and (string? content) (not (str/blank? content)))
+      content
+      (str (:claim-id claim)))))
+
+(defn- wanted-claim-entries
+  "The claim nodes a fold value calls for, live claims first in the fold's order, then
+   retired claims in retirement order, each without a position."
+  [value]
+  (into (mapv (fn [claim]
+                {:uri (learning-claim-uri (:claim-id claim))
+                 :kind (:kind claim)
+                 :description (claim-entry-description claim)
+                 :attributes (dissoc claim :kind)})
+              (:claims value))
+        (map-indexed (fn [i {:keys [claim] :as record}]
+                       {:uri (learning-claim-uri (:claim-id claim))
+                        :kind (:kind claim)
+                        :description (claim-entry-description claim)
+                        :attributes (assoc (dissoc claim :kind)
+                                           :retired? true
+                                           :retirement (dissoc record :claim)
+                                           :retirement-position i)}))
+        (:retired-claims value)))
+
+(defn- target-entry
+  "The target concept a fold value calls for. A target that has no fold value yet, one a
+   link or a mint names before any description, is minimal: it holds no description."
+  [granularity target-id value]
+  {:uri (learning-target-uri granularity target-id)
+   :class (learning-target-class granularity)
+   :label (str target-id)
+   :description (str (name granularity) " " target-id)
+   :attributes (if (empty? value)
+                 {}
+                 (cond-> {:living-description (:current value)}
+                   (contains? value :claims) (assoc :claim-backed? true)
+                   (contains? value :updated-at) (assoc :description-updated-at (:updated-at value))))})
+
+(defn- with-positions
+  "Give each wanted claim its creation position: the one it already has, or the next
+   free one, in the order given."
+  [wanted existing]
+  (let [known (into {} (keep (fn [e] (when-let [p (get-in e [:attributes :position])] [(:uri e) p]))) existing)]
+    (first (reduce (fn [[out next-position] entry]
+                     (if-let [p (get known (:uri entry))]
+                       [(conj out (assoc-in entry [:attributes :position] p)) next-position]
+                       [(conj out (assoc-in entry [:attributes :position] next-position)) (inc next-position)]))
+                   [[] (inc (reduce max -1 (vals known)))]
+                   wanted))))
+
+(defn description->representation
+  "The learning-ontology representation of one target's fold value, as the target
+   concept and its claim nodes in the order they are created. A fold value is
+   `{:current}` for a wholesale target and `{:current :claims :retired-claims
+   :updated-at}` for a claim-backed one."
+  [granularity target-id value]
+  {:target (target-entry granularity target-id value)
+   :claims (with-positions (wanted-claim-entries value) nil)})
+
+(defn- entry->claim
+  "A claim entry's fold claim: its attributes without the representation's own, and its kind."
+  [{:keys [kind attributes]}]
+  (assoc (apply dissoc attributes claim-internal-attributes) :kind kind))
+
+(defn representation->description
+  "The fold value a representation stands for: live claims by creation position,
+   retired claims by retirement position. A minimal target, one a link or a mint created
+   before any description, stands for none: nil."
+  [{:keys [target claims]}]
+  (let [attributes (:attributes target)
+        retired? #(get-in % [:attributes :retired?])
+        live (sort-by #(get-in % [:attributes :position]) (remove retired? claims))
+        retired (sort-by #(get-in % [:attributes :retirement-position]) (filter retired? claims))]
+    (when (contains? attributes :living-description)
+      (cond-> {:current (:living-description attributes)}
+        (:claim-backed? attributes)
+        (assoc :claims (mapv entry->claim live)
+               :retired-claims (mapv #(assoc (get-in % [:attributes :retirement]) :claim (entry->claim %)) retired))
+
+        (contains? attributes :description-updated-at)
+        (assoc :updated-at (:description-updated-at attributes))))))
+
+(defn- derived-uuid
+  "A UUID that is a function of `parts` alone: the same parts name the same identifier on every
+   path and in every process."
+  [& parts]
+  (java.util.UUID/nameUUIDFromBytes
+   (.getBytes ^String (str/join "\u0001" (cons "orc-learning-ontology" (map str parts))) "UTF-8")))
+
+(defn target-concept-id
+  "The library identifier ORC chooses for the concept of the target at `uri` when it creates
+   it. `retirements` is the number of earlier concepts of the same target that ORC's own
+   lifecycle decisions retired (a merge away, a deletion): the library never reuses a retired
+   identifier, so a target decided again after one gets the next."
+  [uri retirements]
+  (derived-uuid "target" uri retirements))
+
+(defn claim-concept-id
+  "The library identifier ORC chooses for a claim's concept. A claim's identity is its own,
+   whichever target holds it, so a merge leaves it as it is."
+  [claim-uri]
+  (derived-uuid "claim" claim-uri))
+
+(defn claim-relationship-id
+  "The library identifier ORC chooses for the relationship from a target to a claim of one
+   kind. `kind-changes` is the number of times the claim's kind has changed before: a change
+   retracts the relationship and the library never reuses a retracted identifier, so each
+   kind a claim moves to is named by the count that reaches it, a claim that returns to an
+   earlier kind included."
+  [claim-uri kind-changes]
+  (derived-uuid "claim-link" claim-uri kind-changes))
+
+(defn link-relationship-id
+  "The library identifier ORC chooses for a hierarchy, composition or instance link between
+   two targets. `departures` is the number of times the link's object was left as the
+   source's instance-of parent before: the one link ORC retracts (an observed tree's
+   parent) is named anew by that count when the tree returns to a parent it left."
+  [source-uri predicate target-uri departures]
+  (derived-uuid "link" source-uri predicate target-uri departures))
+
+(defn- claim-operations
+  "The operations that bring one stored claim node to the wanted one, or that create it.
+   With `derive?`, ORC chooses the identifier of everything it creates; `stored` then
+   carries `:kind-changes`, the number of times its kind has changed."
+  [oid target-uri stored wanted derive?]
+  (let [create-link (fn [kind kind-changes]
+                      [:create-relationship (cond-> {:source-ontology-id oid :source-uri target-uri
+                                                     :target-ontology-id oid :target-uri (:uri wanted)
+                                                     :predicate (claim-property kind)}
+                                              derive? (assoc :relationship-id
+                                                             (claim-relationship-id (:uri wanted) kind-changes)))])]
+    (if (nil? stored)
+      [[:create-concept (cond-> {:ontology-id oid :uri (:uri wanted) :label (str (get-in wanted [:attributes :claim-id]))
+                                 :description (:description wanted) :entity-type learning/learning-claim-class
+                                 :attributes (:attributes wanted)}
+                          derive? (assoc :concept-id (claim-concept-id (:uri wanted))))]
+       (create-link (:kind wanted) 0)]
+      (do
+        (when (not= (get (:attributes stored) :evidence-basis ::absent)
+                    (get (:attributes wanted) :evidence-basis ::absent))
+          (throw (ex-info "A claim's evidence basis is write-once"
+                          {:claim (:uri wanted)
+                           :stored (get-in stored [:attributes :evidence-basis])
+                           :wanted (get-in wanted [:attributes :evidence-basis])})))
+        (let [changes (cond-> {}
+                        (not= (:attributes stored) (:attributes wanted)) (assoc :attributes (:attributes wanted))
+                        (not= (:description stored) (:description wanted)) (assoc :description (:description wanted)))]
+          (cond-> []
+            (seq changes)
+            (conj [:update-concept {:ontology-id oid :concept-id (:concept-id stored) :changes changes}])
+
+            (not= (:kind stored) (:kind wanted))
+            (into [[:retract-relationship {:ontology-id oid :relationship-id (:relationship-id stored)}]
+                   (create-link (:kind wanted) (inc (or (:kind-changes stored) 0)))])))))))
+
+(defn representation-operations
+  "The library operations that turn a target's stored representation (`stored`, from
+   `read-representation`, nil when absent) into the representation of the fold value
+   `value`: create or update the target, create new claims with their relationship,
+   update changed attributes, replace a relationship whose kind changed. Equal values
+   give no operations. A new claim's position follows the stored ones. A claim whose
+   evidence basis would change is an error, since the basis is write-once. A new target
+   takes `:class` when given, its granularity's class otherwise, and `:label` and `:description`
+   when given. A stored target's label and description are left as they are. An empty value leaves a
+   stored target as it is. With `:derive-ids?`, ORC chooses the identifier of every concept and
+   relationship it creates (`target-concept-id` of the new target's `:retirements`, and, for a
+   claim, `claim-concept-id` and `claim-relationship-id`), and each stored claim carries
+   `:kind-changes`."
+  ([stored granularity target-id value]
+   (representation-operations stored granularity target-id value nil))
+  ([stored granularity target-id value {:keys [class label description derive-ids? retirements]}]
+  (let [oid learning/learning-ontology-id
+        target (cond-> (target-entry granularity target-id value)
+                 label (assoc :label label)
+                 description (assoc :description description))
+        wanted (with-positions (wanted-claim-entries value) (:claims stored))
+        stored-by-uri (into {} (map (juxt :uri identity)) (:claims stored))]
+    (into (cond
+            (nil? stored)
+            [[:create-concept (cond-> {:ontology-id oid :uri (:uri target) :label (:label target)
+                                       :description (:description target) :entity-type (or class (:class target))
+                                       :attributes (:attributes target)}
+                                derive-ids? (assoc :concept-id (target-concept-id (:uri target) (or retirements 0))))]]
+
+            (empty? value) []
+
+            (not= (get-in stored [:target :attributes]) (:attributes target))
+            [[:update-concept {:ontology-id oid :concept-id (get-in stored [:target :concept-id])
+                               :changes {:attributes (:attributes target)}}]]
+
+            :else [])
+          (mapcat #(claim-operations oid (:uri target) (get stored-by-uri (:uri %)) % (boolean derive-ids?)))
+          wanted))))
+
+(defn- epoch-millis
+  "The epoch milliseconds of a timestamp: an OffsetDateTime, an Instant or a Date."
+  ^long [t]
+  (cond (instance? java.time.OffsetDateTime t) (.toEpochMilli (.toInstant ^java.time.OffsetDateTime t))
+        (instance? java.time.Instant t) (.toEpochMilli ^java.time.Instant t)
+        (instance? java.util.Date t) (.getTime ^java.util.Date t)
+        :else (throw (ex-info "Unsupported command timestamp" {:timestamp t :type (type t)}))))
+
+(defn derived-claim-id
+  "The identity of the claim a command's `idx`th delta creates, known before the decision
+   commits, as a version 7 layout UUID string that sorts in creation order: the command's
+   timestamp in epoch milliseconds (48 bits), the version, the delta's position (12 bits),
+   the RFC 4122 variant, then 62 bits of a SHA-256 hash of the target type, the target
+   identifier, the command's identifier and the position."
+  [granularity target-id command-id command-timestamp idx]
+  (when (>= idx 4096)
+    (throw (ex-info (str "Delta position " idx " does not fit the claim identity (limit 4095)")
+                    {:position idx})))
+  (let [digest (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                        (.getBytes (str "claim:" granularity ":" (pr-str target-id) ":" command-id ":" idx)
+                                   "UTF-8"))
+        hash-bits (.getLong (java.nio.ByteBuffer/wrap digest 0 8))
+        msb (bit-or (bit-shift-left (epoch-millis command-timestamp) 16) 0x7000 idx)
+        lsb (bit-or (unchecked-long 0x8000000000000000)
+                    (bit-and hash-bits 0x3FFFFFFFFFFFFFFF))]
+    (str (java.util.UUID. (unchecked-long msb) (unchecked-long lsb)))))
+
+(defn derived-claim-ids
+  "The identities a command's deltas carry, a vector aligned with `deltas`: the derived
+   identity where a delta adds a claim and nil where it adds none. The same command
+   identifier and timestamp derive the same vector."
+  [granularity target-id command-id command-timestamp deltas]
+  (into [] (map-indexed (fn [idx delta]
+                          (when (= :add (:operation delta))
+                            (derived-claim-id granularity target-id command-id command-timestamp idx))))
+        deltas))
+
+(def learning-mint-events
+  "The events that name a target's kind: the minting of a domain family and of a behavior."
+  (names/name-types :classification/domain-child-minted
+                    :classification/behavioral-subtree-minted))
+
+(def learning-fact-events
+  "The decisions that state a fact about a target's kind, name or links that its description
+   value does not hold: the minting of a domain family or a behavior, and a metadata decision."
+  (set/union learning-mint-events metadata-events))
+
+(defn learning-decision-event?
+  "Whether an event records a learning decision: a wholesale description body, a batch
+   of claim deltas, a target's metadata, or the minting of a domain family or a behavior."
+  [event]
+  (contains? (set/union description-events claim-events metadata-events learning-mint-events) (:event/type event)))
+
+(defn decision-target
+  "The `[granularity target-id]` a learning decision event is about."
+  [event]
+  (let [type (:event/type event)]
+    (cond (or (contains? claim-events type) (contains? metadata-events type))
+          [(:granularity event) (:target-identifier event)]
+          (= :classification/domain-child-minted (names/canonical-name type)) [:tree-class (:child-tree-id event)]
+          (= :classification/behavioral-subtree-minted (names/canonical-name type)) [:tree-fingerprint (:target-id event)]
+          :else [(:target-type event) (:target-id event)])))
+
+(defn lifecycle-result
+  "The result of a lifecycle decision: its event, then the prepared events, under the
+   prepared guard. An anomaly from the library is the result, and nothing is appended."
+  [event prepared]
+  (if (:cognitect.anomalies/category prepared)
+    prepared
+    {:command-result/events (into [event] (:command-result/events prepared))
+     :command-result/cas (:command-result/cas prepared)}))
+
+(defn merged-representation
+  "The survivor's stored representation as the library's merge leaves it: the survivor's
+   claims, then the merged-away target's, which now belong to the survivor. The merged-away
+   claims carry no position, so the representation operations number them after the
+   survivor's own, in order."
+  [source survivor]
+  (update survivor :claims into (map #(update % :attributes dissoc :position)) (:claims source)))
+
+(defn misnamed-anomaly [[granularity target-id]]
+  {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+   :cognitect.anomalies/message "The target is named otherwise than its learning history names it"
+   :granularity granularity :target-identifier target-id})
+
+(defn touched-targets
+  "The `[granularity target-id]` targets a description or lifecycle event is about: the
+   one target of a learning decision, and both the merged-away target and the survivor of
+   a merge."
+  [event]
+  (case (names/canonical-name (:event/type event))
+    :living-description/targets-merged
+    [[(:granularity event) (:source-identifier event)]
+     [(:granularity event) (:survivor-identifier event)]]
+
+    :living-description/target-deleted
+    [[(:granularity event) (:target-identifier event)]]
+
+    [(decision-target event)]))
+
+(defn learning-target-tags
+  "The event tags under which every learning event about a target is recorded: the
+   description tag of a whole body an earlier ORC recorded, the claim-set tag of its
+   claim deltas, and, for a target identified by a UUID, the raw description tag that a
+   minted behavioral subtree's body carries."
+  [granularity target-id]
+  (cond-> [[:description-target (description-target-uuid granularity target-id)]
+           [:claim-target (claim-target-uuid granularity target-id)]]
+    (uuid? target-id) (conj [:description-target target-id])))
+
+(defn claim-set-guard
+  "The guard of a decision that changes a target's claim set: no claim-set event for the target
+   after `head`, the tenant's latest event as the decision read it BEFORE it read the claim-set
+   version it rests on (see `record-claim-deltas`)."
+  [target-uuid head]
+  (cond-> {:types claim-set-events
+           :tags #{[:claim-target target-uuid]}
+           :predicate-fn no-events?}
+    head (assoc :after head)))
+
+(defn claim-deltas-recorded-event
+  "The `claim-deltas-recorded` decision event for `deltas` against a target's claim set at
+   `claim-set-version`. The identities of the claims its `:add` deltas create are derived from
+   `command-id` and `command-timestamp` before the decision commits."
+  [{:keys [granularity target-identifier deltas evidence-event-count claim-set-version
+           model-provenance request-id command-id command-timestamp recorded-at]}]
+  (es/->event
+    {:type :living-description/claim-deltas-recorded
+     :tags #{[:claim-target (claim-target-uuid granularity target-identifier)]}
+     :body (cond-> {:granularity granularity
+                    :target-identifier target-identifier
+                    :deltas deltas
+                    :evidence-event-count (or evidence-event-count 0)
+                    :claim-set-version claim-set-version
+                    :claim-ids (derived-claim-ids granularity target-identifier
+                                                  command-id command-timestamp deltas)
+                    :recorded-at (or recorded-at (now-str))}
+             (some? model-provenance) (assoc :model-provenance model-provenance)
+             (some? request-id) (assoc :request-id request-id))}))
+
+(defn target-metadata-set-event
+  "The `target-metadata-set` decision event: the graph keys `metadata` states, when it states
+   any, and the label `name` gives the target's concept, when it is given."
+  ([granularity target-identifier metadata name]
+   (target-metadata-set-event granularity target-identifier metadata name (now-str)))
+  ([granularity target-identifier metadata name recorded-at]
+   (es/->event
+    {:type :living-description/target-metadata-set
+     :tags (set (learning-target-tags granularity target-identifier))
+     :body (cond-> {:granularity granularity
+                    :target-identifier target-identifier
+                    :recorded-at recorded-at}
+             (seq metadata) (assoc :metadata metadata)
+             (some? name) (assoc :name name))})))
+
+(defn birth-claim-deltas
+  "The claim deltas a mint records for the knowledge its `body` states: its capabilities,
+   representative uses, guards, strengths and weaknesses, each an `:add` on the basis its
+   provenance gives: `:authored` for a human, `:agent-minted` for the researcher. A confidence
+   and an evidence count the body states are not carried: a claim's confidence is derived from
+   its support. The dates an agent's body states are not carried either, since only a
+   conversion of a whole body dates a claim; a claim an agent mints is dated by the mint."
+  [body provenance]
+  (let [basis (case provenance :agent-minted :agent-minted :authored)
+        deltas (legacy-body->claim-deltas body basis)]
+    (if (= :agent-minted basis) (mapv #(dissoc % :created-at :last-reinforced-at) deltas) deltas)))
+
+(defn decision-values
+  "The fold values the learning decision `events` leave their targets with. `prior` is
+   the learning events already recorded, in order; only those about the touched targets
+   are folded. Each decision event is then applied with today's fold, and the result
+   maps every touched `[granularity target-id]` to its value after, as
+   `description-value` shapes it."
+  [prior events]
+  (let [targets (distinct (mapcat touched-targets events))
+        wanted (set targets)
+        before (descriptions {} (filter #(some wanted (touched-targets %)) prior))
+        after (reduce descriptions* before events)]
+    (into {} (map (fn [target] [target (description-value (get-in after target))])) targets)))
+
+(defn target-values
+  "The fold values the learning events `prior` leave `targets` with, as `description-value`
+   shapes them, for every `[granularity target-id]` in `targets`."
+  [prior targets]
+  (let [wanted (set targets)
+        state (descriptions {} (filter #(some wanted (touched-targets %)) prior))]
+    (into {} (map (fn [target] [target (description-value (get-in state target))])) wanted)))
+
+(def empty-ledger
+  "What ORC has written about its targets so far, as its decision events imply it. Nothing
+   in it is read back from the learning ontology: `:positions` (target URI to claim URI to the
+   creation position the write gave it), `:kinds` (claim URI to the kind last written),
+   `:kind-changes` (claim URI to the number of times that kind changed), `:parents` (an
+   observed tree's URI to the URI of the tree class it was last written an instance of) and
+   `:departures` (`[source-uri predicate target-uri]` to the number of times an instance-of
+   parent was left) and `:retirements` (target URI to the number of its concepts ORC's own
+   lifecycle decisions retired: a merge away and a deletion each retire the one it held)."
+  {:positions {} :kinds {} :kind-changes {} :parents {} :departures {} :retirements {}})
+
+(defn- ledger-target-step
+  "The ledger after a decision left `target` with fold value `value`."
+  [ledger [granularity target-id] value]
+  (let [uri (learning-target-uri granularity target-id)
+        entries (wanted-claim-entries value)
+        known (into [] (map (fn [[claim-uri position]] {:uri claim-uri :attributes {:position position}}))
+                    (get-in ledger [:positions uri]))
+        positions (into {} (map (juxt :uri #(get-in % [:attributes :position]))) (with-positions entries known))
+        ledger (assoc-in ledger [:positions uri] positions)
+        ledger (reduce (fn [ledger {claim-uri :uri kind :kind}]
+                         (let [written (get-in ledger [:kinds claim-uri])]
+                           (cond-> (assoc-in ledger [:kinds claim-uri] kind)
+                             (and written (not= written kind)) (update-in [:kind-changes claim-uri] (fnil inc 0)))))
+                       ledger entries)
+        parent (when (and (= :tree-fingerprint granularity) (some? (:parent-tree-id (:current value))))
+                 (learning-target-uri :tree-class (:parent-tree-id (:current value))))
+        left (get-in ledger [:parents uri])]
+    (cond-> ledger
+      parent (assoc-in [:parents uri] parent)
+      (and parent left (not= parent left)) (update-in [:departures [uri learning/instance-of-property left]] (fnil inc 0)))))
+
+(defn ledger-step
+  "The ledger after `event`, with `state` the description state after it: every target the
+   event is about is brought to the value `state` holds for it, and a lifecycle decision
+   counts the concept it retires. One event is one step, whether it was committed alone or
+   with others."
+  [ledger event state]
+  (let [ledger (reduce (fn [ledger target] (ledger-target-step ledger target (description-value (get-in state target))))
+                       ledger
+                       (touched-targets event))]
+    (case (names/canonical-name (:event/type event))
+      :living-description/targets-merged
+      (update-in ledger [:retirements (learning-target-uri (:granularity event) (:source-identifier event))] (fnil inc 0))
+
+      :living-description/target-deleted
+      (update-in ledger [:retirements (learning-target-uri (:granularity event) (:target-identifier event))] (fnil inc 0))
+
+      ledger)))
+
+(defn learning-ledger-reduce
+  "The reducer of the tenant's learning ledger read model: `{:fold state :ledger ledger}`,
+   `state` being the description state without the versions each node keeps in `:history`
+   (nothing in a learning decision reads them, and the fold goes on from the state without
+   them to the same values), and `ledger` what ORC has written, as `ledger-step` keeps it."
+  [model event]
+  (let [{:keys [fold ledger]} (or (not-empty model) {:fold {} :ledger empty-ledger})
+        after (descriptions* fold event)
+        after (reduce (fn [state target] (cond-> state (get-in state target) (update-in target dissoc :history)))
+                      after
+                      (touched-targets event))]
+    {:fold after :ledger (ledger-step ledger event after)}))
+
+(defn learning-fold
+  "ORC's fold of the learning decision `events`, in order, over `model`, the learning ledger
+   read model's `{:fold state :ledger ledger}` before them. Returns one step per event:
+   `{:event event :values [[target value-after]] :before {target value} :ledger ledger}`, with
+   `value-after` the value of the event's target after it as `description-value` shapes it,
+   `before` its value before it, and `ledger` what ORC had written before the event. A mint
+   names a target's kind and states no value: its target's value is empty before and after."
+  [{:keys [fold ledger]} events]
+  (first
+   (reduce (fn [[steps state ledger] event]
+             (let [target (decision-target event)
+                   after (descriptions* state event)
+                   mint? (contains? learning-mint-events (:event/type event))]
+               [(conj steps {:event event
+                             :values [[target (if mint? {} (description-value (get-in after target)))]]
+                             :before {target (if mint? {} (description-value (get-in state target)))}
+                             :ledger ledger})
+                after
+                (ledger-step ledger event after)]))
+           [[] (or fold {}) (or ledger empty-ledger)]
+           events)))
+
+(def ^:private behavior-class (:behavioral-subtree learning/learning-target-classes))
+
+(defn- id-seq
+  "The identifiers a carried key holds, whatever collection holds them."
+  [x]
+  (cond (nil? x) [] (or (sequential? x) (set? x)) (vec x) :else [x]))
+
+(defn- target-ref [granularity id]
+  {:granularity granularity :id id :uri (learning-target-uri granularity id)})
+
+(defn- mint-facts
+  "The kinds, links and names the fact events state: a minted family is a domain family under
+   its parent, a minted behavior is a behavior, and a metadata decision that names a target
+   gives its concept that label."
+  [events]
+  (reduce (fn [facts event]
+            (case (names/canonical-name (:event/type event))
+              :classification/domain-child-minted
+              (let [family (target-ref :tree-class (:child-tree-id event))]
+                (cond-> (-> facts
+                            (assoc-in [:kinds (:uri family)] learning/learning-domain-family-class)
+                            (assoc-in [:families (:uri family)]
+                                      {:label (:domain-label event)
+                                       :description (or (:birth-description event)
+                                                        (str "Domain child of " (:parent-tree-id event)))}))
+                  (some? (:parent-tree-id event))
+                  (update :links conj [family "skos:broader" (target-ref :tree-class (:parent-tree-id event))])))
+
+              :classification/behavioral-subtree-minted
+              (assoc-in facts [:kinds (:uri (target-ref :tree-fingerprint (:target-id event)))] behavior-class)
+
+              :living-description/target-metadata-set
+              (let [target (target-ref (:granularity event) (:target-identifier event))]
+                (cond-> facts
+                  (some? (:name event)) (assoc-in [:labels (:uri target)] {:ref target :name (:name event)})))
+
+              facts))
+          {:kinds {} :links [] :families {} :labels {}}
+          events))
+
+(defn- stored-representation
+  "What the learning ontology holds of a target before a decision, as ORC's own events say it
+   was written, in the shape `read-representation` reads it: the fold value `value` the target
+   had, each claim at the position, with the identifiers and the kind changes the `ledger`
+   records. Nothing is read from the library but the target's `concept-id`."
+  [ledger granularity target-id value concept-id]
+  (let [target (target-entry granularity target-id value)
+        positions (get-in ledger [:positions (:uri target)] {})]
+    {:target {:uri (:uri target) :concept-id concept-id :attributes (:attributes target)}
+     :claims (mapv (fn [{claim-uri :uri :as entry}]
+                     (let [kind-changes (get-in ledger [:kind-changes claim-uri] 0)]
+                       (-> entry
+                           (assoc-in [:attributes :position] (get positions claim-uri))
+                           (assoc :concept-id (claim-concept-id claim-uri)
+                                  :relationship-id (claim-relationship-id claim-uri kind-changes)
+                                  :kind-changes kind-changes))))
+                   (wanted-claim-entries value))}))
+
+(defn learning-operations
+  "The library operations that bring the learning ontology to the state a batch of
+   decisions leaves: its targets with their kind, the claims of each, and the links the
+   decisions state, in one ordered vector for one prepared batch.
+   `values` is an ordered vector of `[[granularity target-id] fold-value]`, each target a
+   decision is about with its value after the decision, and `before` maps each of those targets
+   to its value before it; `mints` are the mint events among the decisions; `skip-writes` is
+   the set of target URIs whose stored representation already holds their value (a replay
+   resuming). Nothing about a target's claims is read from the learning ontology: what it
+   holds of them is what ORC's events say was written (`before` and the `ledger`, see
+   `ledger-step`), and every concept and relationship the operations create is named by ORC
+   (`target-concept-id`, `claim-concept-id`, `claim-relationship-id`, `link-relationship-id`),
+   from the ledger's counts. `target-state`
+   reads a target's concept (its class, label and description) and `target-links` the links it
+   states, only for a target whose links the decisions state, as the read models do.
+   A minted family's target carries the mint's domain label and its birth description (the
+   default one when the mint has none), set when its target is created, or by an update on a
+   stored target that is not yet a domain family. A stored domain family keeps the label and
+   birth description it was born with, whatever a later mint carries.
+   Kinds follow what is known of a target: a domain family once a mint names it, a behavior
+   once its body's scope or a mint or a link names it, otherwise its granularity's class. A
+   stored specific kind is never moved back. Links are hierarchy (`skos:broader` between
+   behaviors and from a family to its parent), composition (`composesInto`, from a behavior
+   to a tree class or an observed tree) and an observed tree's single tree class
+   (`instanceOf`, which a different parent replaces). Other links are added and never
+   removed, a restated link writes nothing, and a
+   missing endpoint is created as a minimal target of its kind. Concept operations come
+   before relationship operations, so every endpoint exists in its kind when its link is
+   made. Returns `{:operations ops :carried carried}`: `carried`, the concepts and links
+   these operations leave, passed back as `carried` to the next decision of a batch applied in
+   order, which then finds them as they stand after this one."
+  [{:keys [target-state target-links]} {:keys [values before ledger carried mints skip-writes]}]
+  (let [retirements (:retirements ledger)
+        oid learning/learning-ontology-id
+        broader "skos:broader"
+        composes learning/composes-into-property
+        instance-of learning/instance-of-property
+        specific #{learning/learning-domain-family-class behavior-class}
+        states (atom (or (:states carried) {}))
+        state-of (fn [{:keys [uri granularity id]}]
+                   (if (contains? @states uri)
+                     (get @states uri)
+                     (let [state (target-state granularity id)]
+                       (swap! states assoc uri state)
+                       state)))
+        link-cache (atom (or (:links carried) {}))
+        links-of (fn [{:keys [uri granularity id] :as ref}]
+                   (if (contains? @link-cache uri)
+                     (get @link-cache uri)
+                     (let [found (when (state-of ref) (target-links granularity id))]
+                       (swap! link-cache assoc uri found)
+                       found)))
+        stored-class (fn [ref] (:class (state-of ref)))
+        touched (mapv (fn [[[granularity id] value]] [(target-ref granularity id) value]) values)
+        {mint-kinds :kinds mint-links :links mint-families :families labels :labels} (mint-facts mints)
+        kinds (reduce (fn [kinds [{:keys [granularity uri]} value]]
+                        (let [current (:current value)]
+                          (cond-> kinds
+                            (and (= :tree-fingerprint granularity) (= :behavioral-subtree (:scope current)))
+                            (assoc uri behavior-class)
+
+                            (= :tree-fingerprint granularity)
+                            (into (map (fn [b] [(:uri (target-ref :tree-fingerprint b)) behavior-class]))
+                                  (id-seq (:behavioral-subtree-ids current))))))
+                      mint-kinds touched)
+        behavior? (fn [{:keys [uri] :as ref}] (= behavior-class (or (get kinds uri) (stored-class ref))))
+        body-links (mapcat
+                    (fn [[{:keys [granularity] :as source} value]]
+                      (let [current (:current value)]
+                        (when (= :tree-fingerprint granularity)
+                          (concat (when (some? (:parent-tree-id current))
+                                    [[source instance-of (target-ref :tree-class (:parent-tree-id current))]])
+                                  (for [b (id-seq (:behavioral-subtree-ids current))]
+                                    [(target-ref :tree-fingerprint b) composes source])
+                                  (when (behavior? source)
+                                    (concat (when (some? (:parent-behavior current))
+                                              [[source broader (target-ref :tree-fingerprint (:parent-behavior current))]])
+                                            (for [s (id-seq (:composes-into current))]
+                                              [source composes (target-ref :tree-class s)])))))))
+                    touched)
+        links (:out (reduce (fn [{:keys [seen] :as acc} [s p t :as link]]
+                              (let [k [(:uri s) p (:uri t)]]
+                                (if (contains? seen k)
+                                  acc
+                                  (-> acc (update :seen conj k) (update :out conj link)))))
+                            {:seen #{} :out []}
+                            (concat mint-links body-links)))
+        kinds (reduce (fn [kinds [s p t]]
+                        (cond-> kinds
+                          (and (= p broader) (= :tree-fingerprint (:granularity s))) (assoc (:uri t) behavior-class)
+                          (= p composes) (assoc (:uri s) behavior-class)))
+                      kinds links)
+        resolved (fn [{:keys [granularity uri] :as ref}]
+                   (let [stored (stored-class ref)
+                         wanted (or (get kinds uri) (learning-target-class granularity))]
+                     (if (contains? specific stored) stored wanted)))
+        promote (fn [ref]
+                  (let [stored (stored-class ref) wanted (resolved ref)]
+                    (when (and stored (not= stored wanted))
+                      [[:update-concept {:ontology-id oid :concept-id (:concept-id (state-of ref))
+                                         :changes {:entity-type wanted}}]])))
+        touched-ops (into []
+                          (mapcat (fn [[{:keys [granularity id uri] :as ref} value]]
+                                    (if (and (contains? skip-writes uri) (state-of ref))
+                                      (promote ref)
+                                      (into (vec (promote ref))
+                                            (representation-operations
+                                             (when-let [state (state-of ref)]
+                                               (stored-representation ledger granularity id
+                                                                      (get before [granularity id] {})
+                                                                      (:concept-id state)))
+                                             granularity id value
+                                             (assoc (merge (when-let [named (get labels uri)] {:label (:name named)})
+                                                           (get mint-families uri))
+                                                    :class (resolved ref) :derive-ids? true
+                                                    :retirements (get retirements uri 0)))))))
+                          touched)
+        family-ops (into []
+                         (mapcat (fn [[{:keys [uri] :as ref} _]]
+                                   (let [wanted (get mint-families uri)
+                                         state (when wanted (state-of ref))]
+                                     (when (and state
+                                                (not= learning/learning-domain-family-class (:class state))
+                                                (or (not= (:label wanted) (:label state))
+                                                    (not= (:description wanted) (:description state))))
+                                       [[:update-concept {:ontology-id oid :concept-id (:concept-id state)
+                                                          :changes (cond-> (select-keys wanted [:label :description])
+                                                                     (contains? (:attributes state) undescribed-attribute)
+                                                                     (assoc :attributes (dissoc (:attributes state) undescribed-attribute)))}]]))))
+                         touched)
+        label-ops (into []
+                        (mapcat (fn [[_ {:keys [ref name]}]]
+                                  (when-let [state (state-of ref)]
+                                    (when (not= name (:label state))
+                                      [[:update-concept {:ontology-id oid :concept-id (:concept-id state)
+                                                         :changes {:label name}}]]))))
+                        labels)
+        touched-uris (into #{} (map (comp :uri first)) touched)
+        endpoints (reduce (fn [seen ref] (if (or (contains? touched-uris (:uri ref)) (contains? seen (:uri ref)))
+                                           seen
+                                           (assoc seen (:uri ref) ref)))
+                          {}
+                          (mapcat (fn [[s _ t]] [s t]) links))
+        endpoint-ops (into []
+                           (mapcat (fn [{:keys [uri granularity id] :as ref}]
+                                     (if (state-of ref)
+                                       (promote ref)
+                                       [[:create-concept {:ontology-id oid :uri uri :label (str id)
+                                                          :description (str (name granularity) " " id)
+                                                          :entity-type (resolved ref)
+                                                          :attributes {undescribed-attribute false}
+                                                          :concept-id (target-concept-id uri (get retirements uri 0))}]])))
+                           (vals endpoints))
+        links (let [last-parent (into {} (keep (fn [[s p t]] (when (= p instance-of) [(:uri s) (:uri t)]))) links)]
+                (filterv (fn [[s p t]] (or (not= p instance-of) (= (:uri t) (get last-parent (:uri s))))) links))
+        link-ops (into []
+                       (mapcat (fn [[s p t]]
+                                 (let [{stored :links ids :link-ids} (links-of s)
+                                       create [:create-relationship
+                                               {:source-ontology-id oid :source-uri (:uri s)
+                                                :target-ontology-id oid :target-uri (:uri t)
+                                                :predicate p
+                                                :relationship-id (link-relationship-id
+                                                                  (:uri s) p (:uri t)
+                                                                  (get-in ledger [:departures [(:uri s) p (:uri t)]] 0))}]]
+                                   (concat
+                                    (when (= p instance-of)
+                                      (for [[stored-predicate stored-target :as key] stored
+                                            :when (and (= stored-predicate instance-of) (not= stored-target (:uri t)))]
+                                        [:retract-relationship {:ontology-id oid :relationship-id (get ids key)}]))
+                                    (when-not (contains? stored [p (:uri t)]) [create])))))
+                       links)
+        operations (-> []
+                       (into touched-ops)
+                       (into family-ops)
+                       (into label-ops)
+                       (into endpoint-ops)
+                       (into link-ops))
+        carried-states (into {}
+                             (map (fn [{:keys [uri granularity id] :as ref}]
+                                    (let [existing (state-of ref)
+                                          family (get mint-families uri)
+                                          renamed? (and family (not= learning/learning-domain-family-class (:class existing)))]
+                                      [uri {:class (resolved ref)
+                                            :concept-id (or (:concept-id existing)
+                                                            (target-concept-id uri (get retirements uri 0)))
+                                            :label (cond (get labels uri) (:name (get labels uri))
+                                                         renamed? (:label family)
+                                                         existing (:label existing)
+                                                         :else (str id))
+                                            :description (cond renamed? (:description family)
+                                                               existing (:description existing)
+                                                               :else (str (name granularity) " " id))
+                                            :attributes (cond renamed? (dissoc (:attributes existing) undescribed-attribute)
+                                                              existing (:attributes existing)
+                                                              (contains? endpoints uri) {undescribed-attribute false})}])))
+                             (concat (map first touched) (vals endpoints)))
+        carried-links (reduce (fn [acc [s p t]]
+                                (let [{stored :links ids :link-ids} (or (get acc (:uri s)) (links-of s))
+                                      kept (if (= p instance-of)
+                                             (into #{} (remove (fn [[sp st]] (and (= sp instance-of) (not= st (:uri t))))) stored)
+                                             (set stored))]
+                                  (assoc acc (:uri s)
+                                         {:links (conj kept [p (:uri t)])
+                                          :link-ids (assoc (select-keys ids kept) [p (:uri t)]
+                                                           (link-relationship-id (:uri s) p (:uri t)
+                                                                                 (get-in ledger [:departures [(:uri s) p (:uri t)]] 0)))})))
+                              {}
+                              links)]
+    {:operations operations
+     :carried {:states (merge (:states carried) carried-states)
+               :links (merge (:links carried) carried-links)}}))
+
+(defn description-steps
+  "Fold an ordered event log with today's description fold, one event at a time. Returns
+   one step per event that changed a target or that names a target's kind: `{:event-index
+   i :event event :targets {[granularity target-id] value} :touched [[[granularity
+   target-id] value]] :before {[granularity target-id] value} :ledger ledger}`. `targets`
+   holds the targets whose value the event changed, `touched` the one target the event is
+   about, with its value after the event, `before` that target's value before it, and
+   `ledger` what ORC had written before it. Events the description read model and the
+   kind-naming mints do not concern are skipped."
+  [events]
+  (let [subscribed (set/union description-events claim-events metadata-events learning-mint-events)]
+    (first
+     (reduce (fn [[steps state ledger] [i event]]
+               (let [after (descriptions* state event)
+                     changed (into {}
+                                   (for [[granularity by-id] after
+                                         [target-id node] by-id
+                                         :let [value (description-value node)]
+                                         :when (not= value (description-value (get-in state [granularity target-id])))]
+                                     [[granularity target-id] value]))
+                     target (decision-target event)]
+                 [(cond-> steps
+                    (or (seq changed) (contains? learning-fact-events (:event/type event)))
+                    (conj {:event-index i :event event :targets changed
+                           :touched [[target (description-value (get-in after target))]]
+                           :before {target (description-value (get-in state target))}
+                           :ledger ledger}))
+                  after
+                  (ledger-step ledger event after)]))
+             [[] {} empty-ledger]
+             (keep-indexed (fn [i event] (when (contains? subscribed (:event/type event)) [i event])) events)))))
+
+(defn replay-resume-points
+  "For each target in `steps`, the index of the last event whose fold value the target's
+   stored description already equals, or -1 when it equals none. `stored` maps a target
+   to its stored description. Replay applies only the steps after the resume point."
+  [steps stored]
+  (reduce (fn [points {:keys [event-index targets]}]
+            (reduce-kv (fn [points target value]
+                         (cond-> (update points target (fnil identity -1))
+                           (= value (get stored target)) (assoc target event-index)))
+                       points targets))
+          {}
+          steps))
+
+;; --- Tree reranker ---
+
+(def ^:private tr-numeric-types
+  #{:int :double :float :number :pos-int :neg-int :nat-int :pos? :neg? :zero})
+
+(defn- tr-fail [message data]
+  (throw (ex-info (str "tree-reranker: " message) (assoc data :type :tree-reranker/contract-mismatch))))
+
+(defn- tr-schema-of [declared key role]
+  (when-not (contains? declared key)
+    (tr-fail (str role " pointer " (pr-str key) " is not a key the tree declares on its blackboard")
+          {:role role :key key :declared (set (keys declared))}))
+  (try (m/deref (m/schema (get declared key)))
+       (catch Throwable t
+         (tr-fail (str role " " (pr-str key) " has a schema malli cannot read")
+               {:role role :key key :cause (ex-message t)}))))
+
+(defn- tr-map-fields
+  "The fields of a declared vector-of-maps, `{field {:schema s :optional? b}}`, or a thrown
+   mismatch naming the role and key."
+  [declared key role]
+  (let [s (tr-schema-of declared key role)
+        item (when (= :vector (m/type s)) (some-> (first (m/children s)) m/deref))]
+    (when-not (and item (= :map (m/type item)))
+      (tr-fail (str role " " (pr-str key) " is not declared as a vector of maps") {:role role :key key}))
+    (into {} (map (fn [[k props child]] [k {:schema (m/deref child) :optional? (boolean (:optional props))}]))
+          (m/children item))))
+
+(defn- tr-field-type [fields field role key]
+  (some-> (get-in fields [field :schema]) m/type))
+
+(defn- tr-require-field! [fields field expected? what role key]
+  (when-not (contains? fields field)
+    (tr-fail (str role " " (pr-str key) " declares no " (pr-str field) " field") {:role role :key key :field field}))
+  (when-not (expected? (tr-field-type fields field role key))
+    (tr-fail (str "the " (pr-str field) " field of " role " " (pr-str key) " is not " what)
+          {:role role :key key :field field :declared (m/form (get-in fields [field :schema]))})))
+
+(defn- tr-check-contract!
+  "Throws an ex-info naming the first mismatch between the pointers and the declared blackboard."
+  [declared {:keys [query candidates ranked score exclude]}]
+  (let [query-schema (tr-schema-of declared query ":query")]
+    (when-not (= :string (m/type query-schema))
+      (tr-fail (str ":query " (pr-str query) " is not declared as a string") {:key query})))
+  (let [cand-fields (tr-map-fields declared candidates ":candidates")]
+    (tr-require-field! cand-fields :uri #{:string} "a string" ":candidates" candidates)
+    (let [ranked-fields (tr-map-fields declared ranked ":ranked")]
+      (tr-require-field! ranked-fields :uri #{:string} "a string" ":ranked" ranked)
+      (tr-require-field! ranked-fields score tr-numeric-types "a number" ":ranked" ranked)
+      (when exclude
+        (tr-require-field! ranked-fields exclude #{:boolean} "a boolean" ":ranked" ranked))
+      {:candidate-fields (vec (keys cand-fields))
+       :annotation-fields (vec (remove (set [:uri score exclude]) (keys ranked-fields)))})))
+
+(defn- tr-failed [message] {:status :failed :message message})
+
+(defn- tr-read-judgments
+  "Validates the tree's judgments against the pointers. Returns `{:judgments [...]}` or a failed answer."
+  [judgments candidates {:keys [score exclude]}]
+  (let [known (set (map :uri candidates))]
+    (cond
+      (not (sequential? judgments))
+      (tr-failed (str "the tree wrote no judgments (got " (pr-str judgments) ")"))
+
+      :else
+      (loop [[j & more] judgments seen #{}]
+        (cond
+          (nil? j) {:judgments (vec judgments)}
+          (not (map? j)) (tr-failed (str "a judgment is not a map: " (pr-str j)))
+          (not (string? (:uri j))) (tr-failed (str "a judgment has no string :uri: " (pr-str j)))
+          (not (contains? known (:uri j))) (tr-failed (str "a judgment names " (:uri j) ", which is not a candidate"))
+          (contains? seen (:uri j)) (tr-failed (str "two judgments name " (:uri j)))
+          (not (and (number? (get j score)) (not (Double/isNaN (double (get j score))))))
+          (tr-failed (str "the judgment of " (:uri j) " has no numeric " (pr-str score)))
+          (and exclude (not (boolean? (get j exclude))))
+          (tr-failed (str "the judgment of " (:uri j) " has no boolean " (pr-str exclude)))
+          :else (recur more (conj seen (:uri j))))))))
+
+(defn- tr-rank [judgments {:keys [score exclude]} annotation-fields]
+  (let [{excluded true kept false} (group-by #(boolean (and exclude (get % exclude))) judgments)]
+    {:status :ok
+     :ranked (mapv (fn [j]
+                     (let [annotations (select-keys j annotation-fields)]
+                       (cond-> {:uri (:uri j) :score (double (get j score))}
+                         (seq annotations) (assoc :annotations annotations))))
+                   (sort-by #(- (double (get % score))) kept))
+     :excluded (mapv :uri excluded)}))
+
+(defn tree-reranker
+  "A library reranker from a tree and pointers into its declared blackboard. See
+   `ai.obney.orc.ontology.interface/tree-reranker`."
+  [ctx {:keys [id tree query candidates ranked] :as pointers}]
+  (when-not (and (string? id) (map? tree))
+    (tr-fail ":id must be a string and :tree a sheet definition" {:id id}))
+  (let [{:keys [candidate-fields annotation-fields]} (tr-check-contract! (:blackboard-schema tree) pointers)
+        sheet-id (orc/build-workflow! ctx tree)]
+    (reify ontology-reranker/Reranker
+      (reranker-id [_] id)
+      (rerank [_ query-text records]
+        (let [cands (mapv #(select-keys % candidate-fields) records)
+              result (orc/execute ctx sheet-id {query query-text candidates cands})]
+          (if (not= :success (:status result))
+            (tr-failed (str "the tree did not succeed (" (name (or (:status result) :unknown))
+                         (when-let [e (:error result)] (str ": " e)) ")"))
+            (let [read (tr-read-judgments (get-in result [:outputs ranked]) cands pointers)]
+              (if (:status read)
+                read
+                (tr-rank (:judgments read) pointers annotation-fields)))))))))

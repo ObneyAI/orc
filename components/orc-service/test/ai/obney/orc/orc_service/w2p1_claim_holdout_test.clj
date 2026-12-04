@@ -29,7 +29,7 @@
    different summary shapes production actually produces (one assembled by
    `assemble-summary`, one a raw instruction string with no claim sentence at
    all)."
-  (:require [clojure.test :refer [deftest testing is]]
+  (:require [clojure.test :refer [deftest testing is use-fixtures]]
             [clojure.string :as str]
             [ai.obney.orc.orc-service.core.todo-processors :as tp]
             [ai.obney.orc.orc-service.core.read-models :as rm]
@@ -37,6 +37,14 @@
             [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.orc-service.core.logic :as service-logic]))
 
+
+(defn- with-minting-offered
+  "These tests describe the corpus block a researcher sees while the tenant's learning setting
+   is on, which offers a mint. The render runs here without a store, which reads as learning off."
+  [f]
+  (with-redefs [service-logic/mint-offered? (constantly true)] (f)))
+
+(use-fixtures :each with-minting-offered)
 
 (def ^:private coding-class-weaknesses
   "The real weakness claims on the coding tree-class, verbatim from the W2
@@ -233,7 +241,7 @@
             :name "implement-with-command-line"
             :model "anthropic/claude-sonnet-4.6"
             :instruction base-instruction
-            :context {:tree-id coding-id :r05-classifier payload}}}))
+            :orc.runtime/classification {:tree-id coding-id :r05-classifier payload}}}))
 
 (defn- render
   "Run the REAL render with the fixture bodies in place, returning the block
@@ -358,7 +366,7 @@
         f {:bodies {target-id weakness-first-body}
            :node {:id (random-uuid) :type :repl-researcher :name "n"
                   :instruction base-instruction
-                  :context {:tree-id target-id :r05-classifier payload}}}
+                  :orc.runtime/classification {:tree-id target-id :r05-classifier payload}}}
         header-of (fn [block] (first (filter #(str/starts-with? % "#### ") (str/split-lines block))))
         on (render f {})
         off (render f {:claim-holdout {:enabled? true :fraction 1.0}})]

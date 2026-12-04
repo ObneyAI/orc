@@ -6,7 +6,8 @@
    is never assessed automatically and never feeds Living Descriptions\").
 
    Every evidence window and every aggregate baseline holds the plain run's
-   observations only, for every target type. A run under an origin is not a
+   observations only, for every target type of the evidence windows here
+   (node type, node instance, tree fingerprint, tree class). A run under an origin is not a
    candidate, so it is not an exclusion either.
 
    Runs are real: the three runs (plain, under an optimization origin, under an
@@ -96,7 +97,8 @@
                          (map (fn [m] (let [c (:content m)]
                                         (if (string? c) c (apply str (keep :text c)))))))))
        (map #(str/join "\n" %))
-       (filter #(str/includes? % "consolidating an evolving description"))
+       (filter #(or (str/includes? % "consolidating an evolving description")
+                    (str/includes? % "updating an accumulated set of CLAIMS")))
        (str/join "\n")))
 
 (deftest a-researcher-under-an-origin-is-not-in-its-node-type-or-node-instance-window
@@ -143,7 +145,7 @@
       (complete-researcher! ctx sheet node plain 1111)
       (complete-researcher! ctx sheet node optimization 2222)
       (complete-researcher! ctx sheet node assessment 3333)
-      (command! ctx {:command/name :ontology/request-consolidation
+      (command! ctx {:command/name :living-description/request-consolidation
                      :target-type :node-type :target-id :repl-researcher :on-demand? true})
       (is (h/settle-until! #(seq (orc/scripted-provider-requests provider)) :timeout-ms 60000)
           "the reflection ran")
@@ -184,7 +186,7 @@
   "A task classified into `tree-class`, for the campaign of `tick`, with its
    Phase-2 bookend marked by `duration-ms`."
   [ctx sheet tick tree-class duration-ms]
-  (command! ctx {:command/name :ontology/assign-task-class
+  (command! ctx {:command/name :classification/assign-task-class
                  :source-sheet-id sheet :source-tick-id tick :source-node-id (random-uuid)
                  :assigned-tree-id tree-class :confidence 0.9 :top-candidates []
                  :reasoning "ow" :was-fresh-mint? false})

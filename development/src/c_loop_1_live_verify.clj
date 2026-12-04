@@ -14,7 +14,8 @@
    LLM. The live verify proves the consolidator's prompt produces a
    well-shaped, substantively-different, principle-shaped body when fed
    real evidence — not just a different body."
-  (:require [ai.obney.orc.ontology.interface :as ontology]
+  (:require [ai.obney.orc.orc-service.interface :as orc]
+            [ai.obney.orc.ontology.interface :as ontology]
             [ai.obney.orc.orc-service.core.todo-processors :as orc-tp]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -62,7 +63,7 @@
   "Diagnostic — how many events of the given type are in the store?"
   [ctx event-type]
   (count (into [] (es/read (:event-store ctx)
-                           {:types #{event-type}
+                           {:types (orc/name-types event-type)
                             :tenant-id (:tenant-id ctx)}))))
 
 (defn synthetic-prepend!
@@ -77,7 +78,7 @@
                     :type :repl-researcher
                     :name "synthetic-prepend-probe"
                     :instruction "(synthetic — exercises the read path only)"
-                    :context {:tree-id target-id
+                    :orc.runtime/classification {:tree-id target-id
                               :r05-classifier
                               {:structural
                                {:assigned-tree-id target-id
@@ -104,28 +105,28 @@
    and after so we can see whether the consolidator actually fired."
   [ctx target-id wait-ms]
   (println "  Pre-request event counts:")
-  (println "    :ontology/task-classified         "
-           (count-events ctx :ontology/task-classified))
-  (println "    :ontology/consolidation-requested "
-           (count-events ctx :ontology/consolidation-requested))
-  (println "    :ontology/tree-description-updated"
-           (count-events ctx :ontology/tree-description-updated))
+  (println "    :classification/task-classified         "
+           (count-events ctx :classification/task-classified))
+  (println "    :living-description/consolidation-requested "
+           (count-events ctx :living-description/consolidation-requested))
+  (println "    :living-description/tree-description-updated"
+           (count-events ctx :living-description/tree-description-updated))
   (cp/process-command
     (assoc ctx :command
-           {:command/name :ontology/request-consolidation
+           {:command/name :living-description/request-consolidation
             :command/id (random-uuid)
             :command/timestamp (time/now)
             :target-type :tree-class
             :target-id target-id
             :on-demand? true}))
-  (println "  Issued :ontology/request-consolidation; waiting"
+  (println "  Issued :living-description/request-consolidation; waiting"
            (/ wait-ms 1000.0) "s...")
   (Thread/sleep wait-ms)
   (println "  Post-wait event counts:")
-  (println "    :ontology/consolidation-requested "
-           (count-events ctx :ontology/consolidation-requested))
-  (println "    :ontology/tree-description-updated"
-           (count-events ctx :ontology/tree-description-updated)))
+  (println "    :living-description/consolidation-requested "
+           (count-events ctx :living-description/consolidation-requested))
+  (println "    :living-description/tree-description-updated"
+           (count-events ctx :living-description/tree-description-updated)))
 
 
 (defn principle-key
