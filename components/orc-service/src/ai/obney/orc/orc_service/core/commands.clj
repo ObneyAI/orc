@@ -648,7 +648,8 @@
    instead of the context's :tenant-id. This enables cross-tenant execution where
    workflows live in a system tenant but executions run in user tenants.
 
-   Or returns an anomaly map if the sheet/version is not found."
+   Or returns an anomaly map if the sheet is not found, or if a requested
+   :use-version does not exist (the draft never runs in its place)."
   [context sheet-id & {:keys [use-version force-draft sheet-tenant-id]}]
   (let [read-ctx (if sheet-tenant-id
                    (assoc context :tenant-id sheet-tenant-id)
@@ -658,6 +659,11 @@
       (not sheet)
       {:cognitect.anomalies/category :cognitect.anomalies/not-found
        :cognitect.anomalies/message "Sheet not found"}
+
+      (and use-version (not (rm/get-version read-ctx sheet-id use-version)))
+      {:cognitect.anomalies/category :cognitect.anomalies/not-found
+       :cognitect.anomalies/message (str "Version " use-version " of this sheet does not exist (missing_version)")
+       :version-number use-version}
 
       :else
       (let [execution-mode (or (:execution-mode sheet) :draft)
