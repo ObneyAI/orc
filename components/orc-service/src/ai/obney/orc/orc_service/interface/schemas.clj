@@ -1607,6 +1607,7 @@
     [:seed-sources {:optional true} [:map-of :keyword
                                      [:map [:tick-id :uuid] [:event-id :uuid]]]]
     [:execution-snapshot {:optional true} :map]
+    [:request-fingerprint {:optional true} :string]
     [:version-number {:optional true} :int]
     [:instructions {:optional true} [:map-of :string :string]]
     [:options {:optional true} :map]

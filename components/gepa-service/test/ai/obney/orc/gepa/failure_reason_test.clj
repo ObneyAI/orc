@@ -110,3 +110,27 @@
           (is (not (str/includes? (str reason) "Condition")) (pr-str reason))
           (is (not (str/includes? (str reason) "skipped")) (pr-str reason))
           (is (not (str/includes? (str reason) "profile")) (pr-str reason)))))))
+
+(defn primary-breaks [_] (throw (ex-info "primary branch broke" {})))
+(defn backup-answers [_] {:answer "from backup"})
+
+(deftest a-fast-path-fallback-that-absorbed-a-leaf-failure-is-not-a-cause
+  (h/with-async-test-context [ctx]
+    (let [sheet-id (sheet/build-workflow!
+                     ctx
+                     (sheet/workflow (str "gepa-fr-fast-" (random-uuid))
+                       (sheet/blackboard {:question :string :answer :string})
+                       (sheet/fallback "settle"
+                         (sheet/code "primary" :fn "ai.obney.orc.gepa.failure-reason-test/primary-breaks"
+                           :reads [:question] :writes [:answer])
+                         (sheet/code "backup" :fn "ai.obney.orc.gepa.failure-reason-test/backup-answers"
+                           :reads [:question] :writes [:answer]))))
+          result (sheet/execute ctx sheet-id {:question "q"} :timeout-ms 60000)
+          family (sheet/get-execution-family ctx (:trace-id result))
+          nodes-by-sheet {sheet-id (into {} (map (juxt :id identity))
+                                         (sheet/get-nodes-for-sheet ctx sheet-id))}]
+      (is (= :success (:status result)) (pr-str result))
+      (is (some #(and (= "primary" (:node-name %)) (= :failure (:status %))) family)
+          "the family records the absorbed leaf failure")
+      (is (empty? (logic/unabsorbed-failures family nodes-by-sheet))
+          (pr-str (mapv #(select-keys % [:node-name :status :failure]) family))))))

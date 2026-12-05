@@ -298,6 +298,15 @@
   (when (instance? IBlockingCondition t)
     (.blockPayload ^IBlockingCondition t)))
 
+(defn thrown-failure-message
+  "The failure message for a non-blocking throwable that failed a node: the
+   thrown class, then its message when it has one."
+  [^Throwable t]
+  (let [message (.getMessage t)]
+    (if (str/blank? message)
+      (str (class t))
+      (str (class t) ": " message))))
+
 ;; --- Researcher effects ---
 
 (def frontier-event-type :rlm/researcher-frontier-claimed)
@@ -2984,20 +2993,23 @@
 
    call-tool-fn is a function of (tool-name args-map) -> result.
 
-   The returned function accepts either:
-   - A map of arguments: (tool {:query \"search term\"})
-   - Keyword arguments: (tool :query \"search term\")"
+   The returned function passes its arguments to the tool exactly as given:
+   - One map: (tool {:query \"search term\"}) reaches the tool as that map.
+   - Keyword arguments: (tool :query \"search term\" :limit 2) reach the tool
+     as the map {:query \"search term\" :limit 2}. Only an even number of
+     arguments whose every key position holds a keyword is keyword arguments.
+   - Any other positional arguments: (tool 1 2 3) reach the tool as the vector
+     [1 2 3]; they are never wrapped, paired into keys and values, or dropped,
+     so a declared map contract reports them as invalid arguments.
+   - No arguments: the tool receives an empty map."
   [call-tool-fn tool-name]
   (fn [& args]
     (let [args-map (cond
-                     (and (= 1 (count args)) (map? (first args)))
-                     (first args)
-
-                     (even? (count args))
+                     (empty? args) {}
+                     (and (= 1 (count args)) (map? (first args))) (first args)
+                     (and (even? (count args)) (every? keyword? (take-nth 2 args)))
                      (apply hash-map args)
-
-                     :else
-                     {"arg" (first args)})]
+                     :else (vec args))]
       (u/trace :ai.obney.orc.orc-service.core.sci-sandbox/sci-mcp-call {:tool tool-name :args args-map}
         (try
           (call-tool-fn tool-name args-map)
@@ -4763,11 +4775,28 @@
         bytes (.digest digest (.getBytes (pr-str workflow-def) "UTF-8"))]
     (apply str (map #(format "%02x" %) bytes))))
 
-(defn- validate-model-config-keys! [config allowed]
-  (when (and (contains? config :fallback-models)
-             (not-every? allowed (keys config)))
-    (throw (ex-info "Unknown configured model node option" {:type :invalid-model-fallback})))
-  config)
+(def ^:private retired-model-node-options
+  "Options retired from authoring that a model node still accepts and drops
+   (D5: :context)."
+  #{:context})
+
+(defn- reject-unknown-node-options!
+  "Refuse, naming each, any option the node constructor does not recognise.
+   A model node that carries :fallback-models keeps its :invalid-model-fallback
+   error type."
+  [kind node-name options allowed]
+  (when-let [unknown (seq (remove allowed (keys options)))]
+    (throw (ex-info (str "Unknown " kind " node option "
+                         (str/join ", " (map pr-str unknown))
+                         " on node " (pr-str node-name)
+                         ". Known options: " (str/join " " (map pr-str (sort allowed))))
+                    {:type (if (contains? options :fallback-models)
+                             :invalid-model-fallback
+                             :unknown-node-option)
+                     :node node-name
+                     :options (vec unknown)
+                     :allowed (vec (sort allowed))})))
+  options)
 
 (defn llm
   "Define an LLM executor leaf node.
@@ -4785,7 +4814,7 @@
      :judges - Vector of judge names (defined in sheet/judges)
      :options - Executor options passed through to ORC LLM for this node"
   [name & {:keys [model instruction reads writes retry judges options provider fallback-models fallback-policy] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :writes :retry :judges :options :provider :fallback-models :fallback-policy})
+  (reject-unknown-node-options! "llm" name config (into retired-model-node-options #{:model :instruction :reads :writes :retry :judges :options :provider :fallback-models :fallback-policy}))
   (validate-config!
    (merge (select-keys config [:provider :fallback-models :fallback-policy])
          (cond-> {:node-type :leaf
@@ -4834,7 +4863,7 @@
      :judges - Vector of judge names (defined in sheet/judges)
      :options - Executor options passed through to ORC LLM for this node"
   [name & {:keys [model instruction reads writes options-from bands-from min-confidence abstain retry judges options provider fallback-models fallback-policy] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :writes :options-from :bands-from :min-confidence :abstain :retry :judges :options :provider :fallback-models :fallback-policy})
+  (reject-unknown-node-options! "llm-decision" name config (into retired-model-node-options #{:model :instruction :reads :writes :options-from :bands-from :min-confidence :abstain :retry :judges :options :provider :fallback-models :fallback-policy}))
   (validate-config!
    (merge (select-keys config [:provider :fallback-models :fallback-policy])
          (cond-> {:node-type :leaf
@@ -4866,7 +4895,8 @@
                        tool call the leaf makes uses that gate; an unresolvable
                        gate fails the node, never falling back to the ungated
                        caller."
-  [name & {:keys [fn reads writes retry judges tool-caller-fn tool-contracts]}]
+  [name & {:keys [fn reads writes retry judges tool-caller-fn tool-contracts] :as config}]
+  (reject-unknown-node-options! "code" name config #{:fn :reads :writes :retry :judges :tool-caller-fn :tool-contracts})
   (cond-> {:node-type :leaf
            :name name
            :executor :code
@@ -4893,7 +4923,8 @@
                        exactly as for a code leaf
      :tool-contracts - Declared per-tool argument/result contracts, applied
                        exactly as for a code leaf"
-  [name & {:keys [tool reads writes retry judges tool-caller-fn tool-contracts]}]
+  [name & {:keys [tool reads writes retry judges tool-caller-fn tool-contracts] :as config}]
+  (reject-unknown-node-options! "tool" name config #{:tool :reads :writes :retry :judges :tool-caller-fn :tool-contracts})
   (when-not (and (string? tool) (not (str/blank? tool)))
     (throw (ex-info "A tool leaf requires an authored :tool name"
                     {:node name :tool tool})))
@@ -4923,7 +4954,8 @@
                 two different values are refused.
      :judges - Vector of judge names (defined in sheet/judges). A condition
                completes like any node, so a judge may monitor it."
-  [name & {:keys [check on-fail judges]}]
+  [name & {:keys [check on-fail judges] :as config}]
+  (reject-unknown-node-options! "condition" name config #{:check :on-fail :judges})
   (cond-> {:node-type :condition
            :name name
            :check check}
@@ -4944,7 +4976,7 @@
      :options - Shared generation settings, including bounded same-model retries
      :judges - Vector of judge names (defined in sheet/judges)"
   [name & {:keys [model instruction reads judges options provider fallback-models fallback-policy] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :judges :options :provider :fallback-models :fallback-policy})
+  (reject-unknown-node-options! "llm-condition" name config (into retired-model-node-options #{:model :instruction :reads :judges :options :provider :fallback-models :fallback-policy}))
   (validate-config!
    (merge (select-keys config [:provider :fallback-models :fallback-policy :options])
          (cond-> {:node-type :llm-condition
@@ -5005,7 +5037,7 @@
      - (get-input :key) - Load full input value
      - inputs - Preview map (metadata only)"
   [name & {:keys [model instruction reads writes mcp-tools tool-contracts tool-caller-fn browser-tools max-iterations rlm judges options provider fallback-models fallback-policy timeout-ms] :as config}]
-  (validate-model-config-keys! config #{:model :instruction :reads :writes :mcp-tools :tool-contracts :tool-caller-fn :browser-tools :max-iterations :rlm :judges :options :provider :fallback-models :fallback-policy :timeout-ms})
+  (reject-unknown-node-options! "repl-researcher" name config (into retired-model-node-options #{:model :instruction :reads :writes :mcp-tools :tool-contracts :tool-caller-fn :browser-tools :max-iterations :rlm :judges :options :provider :fallback-models :fallback-policy :timeout-ms}))
   (when (and (some? timeout-ms) (not (pos-int? timeout-ms)))
     (throw (ex-info "Researcher :timeout-ms must be a positive integer"
                     {:timeout-ms timeout-ms})))
@@ -5058,7 +5090,9 @@
      :timeout-ms 60000)
    ```"
   [name & {:keys [target-sheet-id reads writes timeout-ms max-ticks inherit-ontology? instructions-from judges]
-           :or {inherit-ontology? true}}]
+           :or {inherit-ontology? true}
+           :as config}]
+  (reject-unknown-node-options! "delegate" name config #{:target-sheet-id :reads :writes :timeout-ms :max-ticks :inherit-ontology? :instructions-from :judges})
   (when (and (some? timeout-ms) (not (pos-int? timeout-ms)))
     (throw (ex-info "Delegate :timeout-ms must be a positive integer"
                     {:timeout-ms timeout-ms})))
@@ -5104,6 +5138,7 @@
                composite grades the whole of what the composite did."
   [name & args]
   (let [[opts children] (split-leading-options args)]
+    (reject-unknown-node-options! "sequence" name opts #{:judges})
     (with-judges {:node-type :sequence
                   :name name
                   :children children}
@@ -5121,6 +5156,7 @@
     (when (contains? opts :model-fallback-policy)
       (throw (ex-info "Configure fallback-models on a model node instead"
                       {:type :invalid-model-fallback})))
+    (reject-unknown-node-options! "fallback" name opts #{:judges})
     (with-judges {:node-type :fallback :name name :children children}
       (:judges opts))))
 
@@ -5135,11 +5171,10 @@
      :judges - Vector of judge names (defined in sheet/judges)"
   [name & args]
   (let [[opts children] (if (and (map? (first args))
-                                 (or (contains? (first args) :success-policy)
-                                     (contains? (first args) :failure-policy)
-                                     (contains? (first args) :judges)))
+                                 (not (or (:node-type (first args)) (:type (first args)))))
                           [(first args) (rest args)]
                           [{} args])]
+    (reject-unknown-node-options! "parallel" name opts #{:success-policy :failure-policy :judges})
     (with-judges {:node-type :parallel
                   :name name
                   :success-policy (or (:success-policy opts) :all)
@@ -5163,6 +5198,7 @@
                                 opts-map (apply hash-map kw-args)]
                             [opts-map rest-args])
                           [{} args])]
+    (reject-unknown-node-options! "map-each" name opts #{:from :as :into :parallel :preserve-failures? :judges})
     (with-judges {:node-type :map-each
                   :name name
                   :source-key (:from opts)
@@ -8852,6 +8888,32 @@
       (:completion-kind completed) (assoc :completion-kind (:completion-kind completed))
       (seq receipts) (assoc :tool-receipts receipts))))
 
+(defn ephemeral-step-entries
+  "The family entries of one :sheet/ephemeral-evaluations-recorded summary: one
+   per summarized routing step, marked :ephemeral? true. A step claims no
+   inputs, outputs, started or completed time, usage or tool evidence of its own."
+  [{:keys [tick-id sheet-id parent-tick-id nodes-by-id attributed-to]} summary]
+  (into []
+        (keep-indexed
+         (fn [i {:keys [node-id error check-failure] :as step}]
+           (when-let [node (get nodes-by-id node-id)]
+             (cond-> {:event-id (:event/id summary)
+                      :step-index i
+                      :recorded-at (:event/timestamp summary)
+                      :tick-id tick-id
+                      :sheet-id sheet-id
+                      :node-id node-id
+                      :node-name (:name node)
+                      :node-type (:node-type step)
+                      :status (:status step)
+                      :trace-instance-id (:trace-instance-id step)
+                      :ephemeral? true}
+               parent-tick-id (assoc :parent-tick-id parent-tick-id)
+               attributed-to (assoc :spawned-by-node-id attributed-to)
+               error (assoc :failure {:message error})
+               check-failure (assoc :check-failure check-failure)))))
+        (:steps summary)))
+
 (defn resolver
   "resolve-ref over {:tick-id :event-id} references, following cross-tick
    references as found-value envelopes, including explicit nil. Missing,
@@ -9232,26 +9294,50 @@
   60000)
 
 (defn register-completion!
-  "Register a promise for a tick-id. Returns the promise."
+  "Register a promise for a tick-id and return it. Every caller waiting on one
+   tick-id keeps its own promise; registering never displaces another waiter."
   [tick-id]
   (let [p (promise)]
-    (swap! completion-registry assoc tick-id p)
+    (swap! completion-registry update tick-id (fnil conj []) p)
     p))
 
 (defn deliver-completion!
-  "Deliver a result to any waiting promise for a tick-id."
+  "Deliver a result to every waiting promise for a tick-id."
   [tick-id result]
-  (when-let [p (get @completion-registry tick-id)]
-    (deliver p result)
-    (swap! completion-registry dissoc tick-id)))
+  (let [[before _] (swap-vals! completion-registry dissoc tick-id)]
+    (doseq [p (get before tick-id)]
+      (deliver p result))))
 
 (defn deregister-completion!
-  "Remove a tick-id's promise without delivering. Use when the upstream
-   command dispatch was rejected (anomaly) and no events will ever
+  "Remove a waiter without delivering. With the waiter's own promise `p` only
+   that waiter goes; without it, every waiter of the tick-id goes. Use when the
+   upstream command dispatch was rejected (anomaly) and no events will ever
    resolve the promise — otherwise the caller hangs on (deref p timeout)
    for the full budget."
-  [tick-id]
-  (swap! completion-registry dissoc tick-id))
+  ([tick-id]
+   (swap! completion-registry dissoc tick-id))
+  ([tick-id p]
+   (swap! completion-registry
+          (fn [registry]
+            (let [remaining (filterv #(not (identical? p %)) (get registry tick-id))]
+              (if (seq remaining)
+                (assoc registry tick-id remaining)
+                (dissoc registry tick-id)))))))
+
+(defn execution-request-fingerprint
+  "A deterministic SHA-256 of an execution request, independent of map
+   ordering, so two starts of one execution identifier can be compared."
+  [request]
+  (let [canonical (walk/postwalk
+                    (fn [form]
+                      (cond
+                        (map? form) (into (sorted-map-by #(compare (pr-str %1) (pr-str %2))) form)
+                        (set? form) (into (sorted-set-by #(compare (pr-str %1) (pr-str %2))) form)
+                        :else form))
+                    request)
+        bytes (.digest (MessageDigest/getInstance "SHA-256")
+                       (.getBytes (pr-str canonical) "UTF-8"))]
+    (apply str (map #(format "%02x" %) bytes))))
 
 (defn terminal-root-status->result-status
   "Map a durable tree root status to the public result status shared by live
@@ -13232,7 +13318,9 @@
             {:status :blocked
              :block-payload (block-payload t)
              :duration-ms (- (System/currentTimeMillis) start-time)}
-            (throw t)))))))
+            {:status :failure
+             :error (thrown-failure-message t)
+             :duration-ms (- (System/currentTimeMillis) start-time)}))))))
 
 (defn execute-tool
   "Execute a tool leaf: call the ONE tool named when the workflow was authored

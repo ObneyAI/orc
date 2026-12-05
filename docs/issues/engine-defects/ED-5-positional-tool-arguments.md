@@ -1,0 +1,6 @@
+# ED-5. Positional tool arguments arrive as given
+
+- **Defect:** a tool called with positional arguments received a reshaped map. One value became `{"arg" v}`; two became a key and a value; a third and later were dropped. Under a map contract, `(lookup "query" "secret-value")` was silently paired into `{"query" …}` and passed validation.
+- **Fix:** one map argument passes as that map. Keyword arguments, an even number of arguments whose every key position holds a keyword, pass as their map, as before: `(get-company :slug "acoer-inc")` reaches the tool as `{:slug "acoer-inc"}`. Any other positional arguments pass as the vector of those arguments, so a map contract reports `:invalid-arguments` without echoing supplied values. A call with no arguments still passes `{}`.
+- **Tests:** `positional-tool-arguments-test`, 6 tests and 18 assertions, including a recursive researcher's generated code and keyword-argument calls. `rlm-dsl-test`'s keyword-argument call (`mcp-tools-resolve-in-rlm-sandbox`) also guards the keyword form.
+- **Implication:** an MCP server that received `{"arg" v}` for a single non-map argument now receives a vector, which it may reject. Nothing in the repository depended on the old shape.

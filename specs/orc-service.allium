@@ -57,6 +57,7 @@ value ExecutionOptions {
     version_number: Integer?
     force_draft: Boolean
     correlation_identifier: String?
+    execution_identifier: String?
 }
 
 value Usage {
@@ -106,6 +107,13 @@ contract LeafExecutor {
         -- provider reports it actually used, when one was reported. Neither
         -- stands in for the other, and a failed call does not invent a
         -- resolved model.
+
+    @invariant AnyThrownFailureFailsTheNode
+        -- Anything a leaf throws fails that node promptly, whether or not the
+        -- platform classifies it as an exception (an assertion failure or a
+        -- stack overflow included). The failure names the thrown kind; the
+        -- node never waits for its run's deadline because what it threw was
+        -- not an exception.
 
     @invariant RejectedCompletionFailsTheNode
         -- A completion the engine cannot record fails the node visibly, naming
@@ -174,6 +182,15 @@ contract LeafExecutor {
         -- supplied under two spellings of the same name is rejected as invalid
         -- rather than collapsed into one, so normalisation can never silently
         -- replace a supplied value.
+
+    @invariant PositionalToolArgumentsArriveAsGiven
+        -- A tool called with positional arguments receives them exactly as
+        -- given. They are never reshaped into a map, wrapped under an invented
+        -- key, paired into keys and values, or dropped. A declared argument
+        -- contract that expects a map reports them as invalid arguments.
+        -- Keyword arguments are named arguments, not positional ones: an
+        -- even number of arguments whose every key position holds a keyword
+        -- reaches the tool as the map of those keys and values.
 
     @invariant ToolOutcomesAreStructured
         -- Every tool call that fails its declared contract, or whose tool
@@ -926,6 +943,12 @@ contract DelegationBoundary {
         -- in order, each with its node, instruction, status, resolved inputs and
         -- outputs, failure and tool evidence, so a consumer can read what a
         -- whole behaviour did.
+        -- The family also lists each routing step that an ephemeral
+        -- evaluation summarized, in order and marked as a summary step: its
+        -- node, node kind, status, failure or check failure, and the instant
+        -- its summary was recorded, with no inputs, outputs or timing of its
+        -- own. A composite recorded durably appears once, as a durable node
+        -- execution.
         -- Resolved values preserve presence: a canonical explicit null remains
         -- present, as do false and zero. A missing or dangling value source
         -- cannot manufacture a null value. Seeded inputs and nested delegated
@@ -951,6 +974,14 @@ contract WorkflowDefinitionConstruction {
     @invariant AtomicDefinitionBuild
         -- A complete workflow definition is validated before any authoring
         -- state changes. An invalid definition leaves no partial workflow.
+    @invariant UnknownNodeOptionsAreRejected
+        -- A node option the engine does not recognise is rejected by name when
+        -- the definition is built, whatever other options the node carries. No
+        -- unknown option is silently ignored. One retired option is the
+        -- exception: `:context` on model, decision, condition and researcher
+        -- nodes, which the ontology separation retired, is still accepted and
+        -- dropped, so stored definitions keep loading. It never changes
+        -- behaviour.
 
     @invariant DeterministicDefinitionIdentity
         -- Rebuilding an unchanged named definition preserves workflow identity
@@ -1534,6 +1565,7 @@ entity WorkflowExecution {
     version_number: Integer?
     parent: WorkflowExecution?
     correlation_identifier: String
+    execution_identifier: String
     options: ExecutionOptions
     error: String?
 
@@ -1826,6 +1858,8 @@ rule StartWorkflowExecution {
     when: RunWorkflow(consumer, workflow, inputs, options)
     requires: inputs_valid_for(workflow, inputs)
     requires: options.version_number = null or exists WorkflowVersion{workflow: workflow, number: options.version_number}
+    requires: options.execution_identifier = null or
+        not exists WorkflowExecution{execution_identifier: options.execution_identifier}
 
     ensures:
         let execution = WorkflowExecution.created(
@@ -1837,6 +1871,7 @@ rule StartWorkflowExecution {
             version_number: selected_version(workflow, options),
             parent: null,
             correlation_identifier: options.correlation_identifier ?? new_correlation_identifier(),
+            execution_identifier: options.execution_identifier ?? new_execution_identifier(),
             options: options,
             error: null
         )
@@ -1850,6 +1885,44 @@ rule StartWorkflowExecution {
                 iteration_index: null
             )
         ExecuteRoot(execution: execution)
+}
+
+-- A requested version that does not exist is refused; the draft never runs in
+-- its place.
+rule RejectRunForMissingVersion {
+    when: RunWorkflow(consumer, workflow, inputs, options)
+    requires: options.version_number != null
+    requires: not exists WorkflowVersion{workflow: workflow, number: options.version_number}
+
+    ensures: WorkflowRunRejected(consumer: consumer, workflow: workflow, reason: missing_version)
+}
+
+-- Starting with the identifier of an existing execution and the same request
+-- joins that execution: every joined caller receives its terminal result, and
+-- joining never displaces a caller already waiting.
+rule JoinWorkflowExecution {
+    when: RunWorkflow(consumer, workflow, inputs, options)
+    requires: options.execution_identifier != null
+    let existing = WorkflowExecution{execution_identifier: options.execution_identifier}
+    requires: exists existing
+    requires: existing.workflow = workflow
+    requires: same_execution_request(existing, inputs, options)
+
+    ensures: WorkflowRunJoined(consumer: consumer, execution: existing)
+}
+
+-- The same identifier with a different request is refused, so one execution's
+-- result is never handed to a caller that asked for something else. The
+-- refusal reaches only that consumer: the existing execution and the callers
+-- observing it are undisturbed.
+rule RejectConflictingExecutionIdentifier {
+    when: RunWorkflow(consumer, workflow, inputs, options)
+    requires: options.execution_identifier != null
+    let existing = WorkflowExecution{execution_identifier: options.execution_identifier}
+    requires: exists existing
+    requires: existing.workflow != workflow or not same_execution_request(existing, inputs, options)
+
+    ensures: WorkflowRunRejected(consumer: consumer, workflow: workflow, reason: execution_identifier_conflict)
 }
 
 rule StartNodeExecution {
@@ -2084,6 +2157,7 @@ rule DelegateToWorkflow {
             version_number: selected_version(target_workflow, options),
             parent: node_execution.execution,
             correlation_identifier: node_execution.execution.correlation_identifier,
+            execution_identifier: new_execution_identifier(),
             options: options,
             error: null
         )
@@ -2450,6 +2524,12 @@ invariant UniqueWorkflowName {
     for a in Workflows:
         for b in Workflows:
             a != b implies a.name != b.name
+}
+
+invariant ExecutionIdentifiersAreUnique {
+    for a in WorkflowExecutions:
+        for b in WorkflowExecutions:
+            a != b implies a.execution_identifier != b.execution_identifier
 }
 
 invariant UniqueVersionNumberPerWorkflow {
