@@ -50,7 +50,7 @@
                         (let [completion (first (filter #(= (:event-id entry) (:event/id %)) events))]
                           {:node-id (:node-id entry) :tick-id (:tick-id entry)
                            :inputs (orc/value-log-resolve-reads ctx (:tenant-id ctx) (:tick-id entry) completion)
-                           :outputs (orc/value-log-resolve-writes ctx (:tenant-id ctx) (:tick-id entry) completion)})) family)
+                           :outputs (orc/value-log-resolve-writes ctx (:tenant-id ctx) (:tick-id entry) completion)})) (remove :ephemeral? family))
           original-read service-read-models/read-tick-events
           unresolved-family (with-redefs [service-read-models/read-tick-events
                              (fn [& args] (mapv (fn [event]
@@ -80,8 +80,10 @@
         (doseq [leaf leaves]
           (is (contains? (:inputs leaf) :seed) "Nullable input seed must remain visible")
           (is (= seed-value (get-in leaf [:inputs :seed]))))
-        (is (= (mapv #(select-keys % [:node-id :tick-id :inputs :outputs]) family) mirror)
-            "Public family readback must match public value-log resolution")
+        (is (= (mapv #(select-keys % [:node-id :tick-id :inputs :outputs]) (remove :ephemeral? family)) mirror)
+            "Public family readback of durable executions must match public value-log resolution")
+        (is (not-any? #(or (contains? % :inputs) (contains? % :outputs)) (filter :ephemeral? family))
+            "A summarized routing step carries no values of its own")
         (is (= :success (:status old-leaf)))
         (let [initial-child (first (filter #(and (= :sheet/tree-tick-started (:event/type %))
                                                  (= (:tick-id old-leaf) (:tick-id %))) events))]

@@ -38,13 +38,19 @@
 
 
 (defn- oracle-mismatches
-  "The slow path as oracle: for each entry, the public per-entry value-log
-   functions applied to the same completion event."
+  "The slow path as oracle: for each durable entry, the public per-entry
+   value-log functions applied to the same completion event. A summarized
+   routing step (:ephemeral? true) has no completion event and claims no values
+   or timing of its own, so it must carry none."
   [ctx family]
   (let [tenant (:tenant-id ctx)]
     (into []
           (mapcat
            (fn [{:keys [tick-id event-id node-name] :as entry}]
+             (if (:ephemeral? entry)
+               (when-let [claimed (seq (filter #(contains? entry %)
+                                              [:inputs :outputs :rejected-outputs :completed-at]))]
+                 [{:node node-name :ephemeral-step-claims (vec claimed)}])
              (let [events (service-read-models/read-tick-events ctx tenant tick-id)
                    completed (some #(when (and (= :sheet/node-execution-completed (:event/type %))
                                                (= event-id (:event/id %)))
@@ -57,7 +63,7 @@
                            :outputs (:outputs entry)
                            :rejected-outputs (:rejected-outputs entry)}]
                (when (not= expect actual)
-                 [{:node node-name :expected expect :actual actual}]))))
+                 [{:node node-name :expected expect :actual actual}])))))
           family)))
 
 (defn- family-of
