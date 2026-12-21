@@ -1068,6 +1068,10 @@ contract ExecutionDurability {
         -- same shutdown boundary. If dispatch fails before a worker starts,
         -- the original failure propagates. The abandoned start stops
         -- renewing without removing a newer start for the same visit.
+        -- Shutdown can retire a delegate's local wait for its child,
+        -- even if recovery replaced the observer. It does not cancel
+        -- either execution, invent a terminal result, or unregister
+        -- a replacement observer. Other admitted work still drains.
 
     @invariant EphemeralEvaluationIsNarrow
         -- Only built-in static conditions, deterministic routing, sequence or

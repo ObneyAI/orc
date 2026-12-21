@@ -294,6 +294,39 @@
         (is (contains? (set (keys (:input-snapshot trace))) :phrase)
             "the seeded input key is covered by the input snapshot")))))
 
+(deftest tenant-poller-readers-retire-after-cache-close
+  (let [ctx (h/create-async-test-context {:processor-namespaces #{}})
+        cache (:cache ctx)
+        readers (atom [])
+        close! kv/stop
+        live? #(every? (fn [^Thread t] (.isAlive t)) @readers)
+        k (byte-array [10 20])]
+    (try
+      (kv/put! cache {:k k :v (byte-array [42])})
+      (dotimes [_ 2]
+        (let [poller (h/start-test-tenant-poller {:event-store (:event-store ctx)
+                                                  :tenant-ids #{} :context ctx :poll-interval-ms 10})
+              ^java.util.concurrent.ExecutorService pool (:pool poller)]
+          (try
+            (let [task (.submit pool ^java.util.concurrent.Callable
+                                (fn []
+                                  (swap! readers conj (Thread/currentThread))
+                                  (vec (kv/get! cache {:k k}))))]
+              (is (= [42] (.get task 5 java.util.concurrent.TimeUnit/SECONDS))))
+            (finally (tp/stop-tenant-poller poller)))
+          (is (.isTerminated pool))))
+      (is (= 2 (count (set @readers))))
+      (finally
+        (with-redefs [kv/stop (fn [store]
+                                (if (identical? store cache)
+                                  (do
+                                    (is (live?) "reader cleanup cannot race cache closure")
+                                    (close! store)
+                                    (is (live?) "LMDB has now removed its per-thread key"))
+                                  (close! store)))]
+          (h/stop-async-context ctx))))
+    (is (every? (fn [^Thread t] (not (.isAlive t))) @readers))))
+
 (defn- verify-projection-before-close! [dispatch]
   (let [ctx (h/create-async-test-context {:processor-namespaces #{}})
         entered (promise) release (promise) observed (promise) stopping (promise)

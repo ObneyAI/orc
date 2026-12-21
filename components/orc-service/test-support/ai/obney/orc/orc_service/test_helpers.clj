@@ -457,11 +457,23 @@
             (release!))))
       (java.util.concurrent.CompletableFuture/completedFuture nil))))
 
+(defn- on-background-stop!
+  "Register a local wait under the admission lock. A wait that starts after
+   the fence retires immediately. Normal completion unregisters its callback."
+  [supervisor retire!]
+  (locking supervisor
+    (if (:accepting? @supervisor)
+      (do (swap! supervisor update :waits conj retire!)
+          #(swap! supervisor update :waits disj retire!))
+      (do (retire!) nil))))
+
 (defn- fence-background-work!
   [ctx]
   (when-let [supervisor (:orc/background-supervisor ctx)]
-    (locking supervisor
-      (swap! supervisor assoc :accepting? false))))
+    (let [waits (locking supervisor
+                  (let [[previous] (swap-vals! supervisor assoc :accepting? false :waits #{})]
+                    (:waits previous)))]
+      (doseq [retire! waits] (retire!)))))
 
 (defn- drain-background-work!
   [ctx]
@@ -523,7 +535,7 @@
      :or {ontology-indexes? (ontology-indexes-default? (System/getenv "ORC_OPENROUTER_E2E_TESTS"))}}]
   (rmp/l1-clear!)
   (let [dir (str "/tmp/sheet-async-test-" (random-uuid))
-        background-supervisor (atom {:accepting? true :work #{}})
+        background-supervisor (atom {:accepting? true :work #{} :waits #{}})
         ps (pubsub/start {:type :core-async
                            :topic-fn :event/type})
         event-store (es/start {:conn (or event-store-conn {:type :in-memory})
@@ -541,6 +553,8 @@
                          :orc/background-supervisor background-supervisor
                          :orc/acquire-background!
                          #(acquire-background-work! background-supervisor)
+                         :orc/on-background-stop!
+                         #(on-background-stop! background-supervisor %)
                          :orc/submit-background!
                          (tracked-background-submitter background-supervisor)
                          ::cache-dir dir
@@ -562,24 +576,75 @@
         (throw (ex-info "Processor did not stop before context teardown"
                         {:processor proc-name :timeout-ms background-drain-timeout-ms}))))))
 
+(defn start-test-tenant-poller
+  "Use Grain's real poller with a fixed set of fixture tenants. The executor
+   can report termination before native LMDB reader cleanup runs. Keep its
+   idle threads alive until the fixture closes the cache and removes the
+   thread-local key. A restart may create several pools for the same cache."
+  [{:keys [context tenant-ids] :as config}]
+  (let [supervisor (:orc/background-supervisor context)
+        tenants (atom #{})
+        closed (java.util.concurrent.CompletableFuture.)
+        threads (atom [])]
+    (when-not (and supervisor (set? tenant-ids))
+      (throw (ex-info "Expected an async test context and a set of tenants" {})))
+    (let [poller (tp/start-tenant-poller (assoc config :tenant-ids tenants))
+          ^java.util.concurrent.ThreadPoolExecutor pool (:pool poller)
+          factory (.getThreadFactory pool)]
+      (try
+        (.setThreadFactory
+         pool
+         (reify java.util.concurrent.ThreadFactory
+           (newThread [_ task]
+             (let [worker (.newThread factory
+                                      (fn []
+                                        (try (.run ^Runnable task)
+                                             (finally (.join closed)))))]
+               (swap! threads conj worker)
+               worker))))
+        (swap! supervisor update :poller-readers (fnil conj [])
+               {:closed closed :threads threads :pool pool})
+        (reset! tenants tenant-ids)
+        poller
+        (catch Throwable t
+          (tp/stop-tenant-poller poller)
+          (.complete closed true)
+          (throw t))))))
+
+(defn- release-poller-readers! [readers]
+  (doseq [{:keys [^java.util.concurrent.CompletableFuture closed]} readers]
+    (.complete closed true))
+  (let [deadline (+ (System/currentTimeMillis) background-drain-timeout-ms)]
+    (doseq [{:keys [threads]} readers
+            ^Thread worker @threads]
+      (.join worker (long (max 1 (- deadline (System/currentTimeMillis)))))
+      (when (.isAlive worker)
+        (throw (ex-info "Tenant poller reader did not exit" {:thread (.getName worker)}))))))
+
 (defn stop-async-context
   "Stop and clean up async test context."
   [ctx]
   (fence-background-work! ctx)
-  (stop-test-processors! ctx)
-  (await-stopped-pollers! ctx)
-  (drain-background-work! ctx)
-  (when-let [ps (:event-pubsub ctx)]
-    (pubsub/stop ps))
-  (rmp/l1-clear!)
-  (when-let [es (:event-store ctx)]
-    (es/stop es))
-  (when-let [cache (:cache ctx)]
-    (kv/stop cache))
-  (when-let [dir (::cache-dir ctx)]
-    (delete-dir-recursively dir))
-  (when-let [root (::index-root ctx)]
-    (delete-dir-recursively (str root))))
+  (let [readers (some-> ctx :orc/background-supervisor deref :poller-readers)]
+    (try
+      (doseq [{:keys [^java.util.concurrent.ExecutorService pool]} readers]
+        (when-not (.isTerminated pool)
+          (throw (ex-info "Stop the tenant poller before closing its test context" {}))))
+      (stop-test-processors! ctx)
+      (await-stopped-pollers! ctx)
+      (drain-background-work! ctx)
+      (when-let [ps (:event-pubsub ctx)]
+        (pubsub/stop ps))
+      (rmp/l1-clear!)
+      (when-let [es (:event-store ctx)]
+        (es/stop es))
+      (when-let [cache (:cache ctx)]
+        (kv/stop cache))
+      (when-let [dir (::cache-dir ctx)]
+        (delete-dir-recursively dir))
+      (when-let [root (::index-root ctx)]
+        (delete-dir-recursively (str root)))
+      (finally (release-poller-readers! readers)))))
 
 (defmacro with-async-test-context
   "Execute body with an async test context (pubsub + todo processors).

@@ -9703,20 +9703,34 @@
     (swap! completion-registry assoc tick-id p)
     p))
 
+(defn deregister-completion!
+  "Remove an abandoned completion. A worker that has its original promise
+   must never remove a replacement registered by recovery."
+  ([tick-id]
+   (swap! completion-registry dissoc tick-id))
+  ([tick-id p]
+   (swap! completion-registry
+          (fn [entries]
+            (if (identical? p (get entries tick-id))
+              (dissoc entries tick-id)
+              entries)))))
+
 (defn deliver-completion!
   "Deliver a result to any waiting promise for a tick-id."
   [tick-id result]
   (when-let [p (get @completion-registry tick-id)]
     (deliver p result)
-    (swap! completion-registry dissoc tick-id)))
+    (deregister-completion! tick-id p)))
 
-(defn deregister-completion!
-  "Remove a tick-id's promise without delivering. Use when the upstream
-   command dispatch was rejected (anomaly) and no events will ever
-   resolve the promise — otherwise the caller hangs on (deref p timeout)
-   for the full budget."
-  [tick-id]
-  (swap! completion-registry dissoc tick-id))
+(defn await-completion
+  "Only internal delegates register a local wait for retirement. A recovered
+   worker can replace the registry entry while the original wait is blocked."
+  [p timeout-ms on-stop!]
+  (let [unregister! (when on-stop! (on-stop! #(deliver p ::retired-observer)))]
+    (try
+      (deref p timeout-ms :ai.obney.orc.orc-service.core.runtime/timeout)
+      (finally
+        (when unregister! (unregister!))))))
 
 (defn terminal-root-status->result-status
   "Map a durable tree root status to the public result status shared by live

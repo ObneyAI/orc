@@ -49,7 +49,11 @@ Recovery starts from active work and reads the typed history it needs for the af
 
 A timeout can return while consumer code is still handling an interrupt. Hosts that supervise shutdown can supply `:orc/acquire-background!`. It takes no arguments and returns a release function, or `nil` once shutdown starts. Stop admitting new work, stop the subscribers, then wait for every release before closing the cache and store. Keep tracking submitted trace tasks through `:orc/submit-background!` as well. Hosts that omit the hooks continue to manage resource lifetime themselves.
 
+Recovery can replace the local promise for a delegated result. A host can provide `:orc/on-background-stop!` to wake a delegate whose old promise would otherwise wait until its deadline. The hook accepts a callback, registers it under the same lock as admission and returns an unregister function. If shutdown already started, run the callback immediately. Retiring a local wait leaves the child, the parent and the replacement observer intact. Ordinary callers still wait for their result.
+
 Queued work keeps its lease until the worker starts. A cancelled or rejected task cannot keep renewing an abandoned start. Running workers release their access after their last command, including failure handling. These checks use process memory and add no events.
+
+The tenant poller tests use Grain’s real executor and LMDB. Its pool can finish draining before native cleanup of a reader thread. The fixture keeps those idle threads alive through cache closure, then joins them. This changes only the test host. Verify the application’s shutdown and restart with its own worker pool and cache.
 
 ### History, evaluation and learning
 

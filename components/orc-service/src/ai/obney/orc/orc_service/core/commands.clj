@@ -1486,26 +1486,29 @@
                               (:tool-context context)
                               (assoc :tool-context (:tool-context context)))))]
     (if (:cognitect.anomalies/category cmd-result)
-      (do (swap! logic/completion-registry dissoc tick-id)
+      (do (logic/deregister-completion! tick-id p)
           (logic/forget-ephemeral-context! tick-id)
           {:status :failure
            :error (:cognitect.anomalies/message cmd-result)
            :duration-ms (- (System/currentTimeMillis) start-time)})
-      (let [result (or (durable-terminal-result context tick-id)
-                       (deref p timeout-ms :ai.obney.orc.orc-service.core.runtime/timeout))
-            duration-ms (- (System/currentTimeMillis) start-time)
-            classification (collect-tick-classification context tick-id)]
-        (swap! logic/completion-registry dissoc tick-id)
-        (if (= result :ai.obney.orc.orc-service.core.runtime/timeout)
-          (expire-run! context sheet-id tick-id inputs duration-ms
-                       {:grace-ms result-grace-ms
-                        :seam :orc.runtime/execute})
-          (cond-> (assoc (if return-references?
-                           result
-                           (dissoc result :output-sources))
-                         :duration-ms duration-ms)
-            classification
-            (assoc :auto-classification classification)))))))
+      (let [on-stop! (when delegate-parent-node-id (:orc/on-background-stop! context))
+            result (try
+                     (or (durable-terminal-result context tick-id)
+                         (logic/await-completion p timeout-ms on-stop!))
+                     (finally (logic/deregister-completion! tick-id p)))]
+        (when-not (= ::logic/retired-observer result)
+          (let [duration-ms (- (System/currentTimeMillis) start-time)
+                classification (collect-tick-classification context tick-id)]
+            (if (= result :ai.obney.orc.orc-service.core.runtime/timeout)
+              (expire-run! context sheet-id tick-id inputs duration-ms
+                           {:grace-ms result-grace-ms
+                            :seam :orc.runtime/execute})
+              (cond-> (assoc (if return-references?
+                               result
+                               (dissoc result :output-sources))
+                             :duration-ms duration-ms)
+                classification
+                (assoc :auto-classification classification)))))))))
 
 ;; =============================================================================
 ;; Sheet Commands
