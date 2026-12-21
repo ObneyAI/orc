@@ -118,7 +118,7 @@
   [ctx scale]
   (let [sheet-id (setup-fanout! ctx)
         cache-version (get-in (rmp/global-read-model-registry)
-                              [:sheet/tick-execution-contexts :version])
+                              [:sheet/tick-blackboards :version])
         _ (h/l2-reset-stats! ctx)
         [result tick-id] (dispatch! ctx sheet-id {:scale scale})]
     (is (= :success (:status result)) (str "run failed: " (:error result)))
@@ -128,7 +128,7 @@
      :cache-version cache-version
      :payload-bytes (* scale (count payload-unit))
      :l2-total (h/l2-write-bytes ctx)
-     :l2-tick-ctx (h/l2-write-bytes ctx :sheet/tick-execution-contexts)
+     :l2-tick-ctx (h/l2-write-bytes ctx :sheet/tick-blackboards)
      :entry-bytes (h/tick-context-l2-bytes ctx sheet-id tick-id cache-version)}))
 
 ;; =============================================================================
@@ -169,7 +169,7 @@
   (testing "the raw stored bytes contain no trace of the payload"
     (h/with-async-test-context [ctx {:count-cache? true}]
       (let [{:keys [sheet-id tick-id cache-version]} (run-fixture! ctx 2)
-            raw (h/l2-entry-raw ctx :sheet/tick-execution-contexts cache-version
+            raw (h/l2-entry-raw ctx :sheet/tick-blackboards cache-version
                                 {:tags #{[:tick tick-id]}} sheet-id)]
         (is (some? raw) "expected a stored entry")
         (is (not (h/bytes-contain? raw payload-unit))
@@ -214,3 +214,19 @@
             (str "tick-execution-contexts wrote " (format "%.1f" amp)
                  "x the payload to L2. Per-key breakdown:\n"
                  (h/format-l2-stats (h/l2-stats ctx))))))))
+
+(deftest warm-processor-reads-avoid-decoding-the-full-snapshot
+  (h/with-async-test-context [ctx {:count-cache? true}]
+    (let [{:keys [sheet-id tick-id entry-bytes]} (run-fixture! ctx 2)
+          event (first (filter #(= :sheet/node-execution-completed (:event/type %))
+                               (h/read-tick-events ctx tick-id)))
+          scoped (assoc ctx :event event)
+          snapshot (rm/get-tick-execution-context scoped tick-id)]
+      (is (= sheet-id (:sheet-id snapshot) (:sheet-id event)))
+      (is (seq (:nodes-by-id snapshot)))
+      (h/l2-reset-stats! ctx)
+      (dotimes [_ 8]
+        (is (= snapshot (rm/get-tick-execution-context scoped tick-id))))
+      (is (< (:get-bytes (h/l2-stats ctx)) (* 4 entry-bytes)))
+      (is (= snapshot (rm/get-tick-execution-context
+                        (assoc-in scoped [:event :sheet-id] (random-uuid)) tick-id))))))

@@ -21,15 +21,26 @@
             [clojure.string :as str]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.interface :as sheet]
+            [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.orc.orc-service.core.commands :as commands]
             [ai.obney.orc.orc-service.core.logic :as service-logic]
             [ai.obney.orc.orc-service.core.todo-processors :as service-processors]))
 
 
-(defonce ^{:doc "Release valve for forever-blocking-fn. Each test resets it
-  to a fresh promise and delivers it in `finally` so the leaked leaf thread
-  exits after the assertion instead of living for the JVM's lifetime."}
+(defonce ^{:doc "The active test's release signal for forever-blocking-fn."}
   release
   (atom nil))
+
+(defn- with-wedged-leaf
+  "Release the leaf after the assertions and before teardown waits for it to exit."
+  [exercise]
+  (h/with-async-test-context [ctx]
+    (let [gate (promise)]
+      (reset! release gate)
+      (try
+        (exercise ctx)
+        (finally
+          (deliver gate :done))))))
 
 (defn forever-blocking-fn
   "The wedge shape: a leaf effect that never completes and swallows the
@@ -101,9 +112,8 @@
 
 (deftest wedged-run-fails-distinctly-within-bound
   (testing "a forever-blocking leaf yields a bounded, distinct, attributable liveness failure"
-    (reset! release (promise))
-    (try
-      (h/with-async-test-context [ctx]
+    (with-wedged-leaf
+      (fn [ctx]
         (let [sheet-id (sheet/build-workflow! ctx wedge-wf)
               t0 (System/currentTimeMillis)
               result (sheet/execute ctx sheet-id {}
@@ -113,8 +123,7 @@
           (is (< elapsed 15000) "the wait is bounded")
           (assert-wedged-shape result :orc.runtime/execute)
           (is (= (:trace-id result) (get-in result [:liveness :tick-id]))
-              "attribution matches the run's trace id")))
-      (finally (some-> @release (deliver :done))))))
+              "attribution matches the run's trace id"))))))
 
 (deftest live-over-budget-run-keeps-timeout-status
   (testing "a run with recent engine activity at budget expiry is an over-budget :timeout, not a wedge"
@@ -131,9 +140,8 @@
 
 (deftest engine-not-starved-after-wedge
   (testing "after a run wedges and its bound fires, a second run in the same process executes normally"
-    (reset! release (promise))
-    (try
-      (h/with-async-test-context [ctx]
+    (with-wedged-leaf
+      (fn [ctx]
         (let [wedge-sheet (sheet/build-workflow! ctx wedge-wf)
               ok-sheet (sheet/build-workflow! ctx ok-wf)
               r1 (sheet/execute ctx wedge-sheet {}
@@ -142,8 +150,7 @@
               r2 (sheet/execute ctx ok-sheet {} :timeout-ms 10000)]
           (is (true? (:wedged? r1)) "precondition: the first run wedged")
           (is (= :success (:status r2)) "the second run is not starved")
-          (is (= "ok" (get-in r2 [:outputs :output])))))
-      (finally (some-> @release (deliver :done))))))
+          (is (= "ok" (get-in r2 [:outputs :output]))))))))
 
 
 (defonce ^{:doc "Full test context handed to the nested-execute leaf, the way
@@ -177,9 +184,8 @@
 
 (deftest nested-run-wedge-surfaces-attributably-to-outer
   (testing "a nested execute whose promise never delivers fails distinctly at the NESTED seam and the outer run receives it"
-    (reset! release (promise))
-    (try
-      (h/with-async-test-context [ctx]
+    (with-wedged-leaf
+      (fn [ctx]
         (let [wedge-sheet (sheet/build-workflow! ctx wedge-wf)
               outer-sheet (sheet/build-workflow! ctx nested-outer-wf)
               _ (reset! nested-call {:ctx ctx :sheet-id wedge-sheet})
@@ -197,30 +203,26 @@
             (is (uuid? (parse-uuid inner-tick))
                 "the nested run is attributable by tick-id")
             (is (not= (str (:trace-id outer)) inner-tick)
-                "attribution names the NESTED run, not the outer one"))))
-      (finally (some-> @release (deliver :done))))))
+                "attribution names the NESTED run, not the outer one")))))))
 
 
 (deftest streaming-run-wedge-fails-distinctly
   (testing "the execute-stream result promise resolves to the distinct liveness failure"
-    (reset! release (promise))
-    (try
-      (h/with-async-test-context [ctx]
+    (with-wedged-leaf
+      (fn [ctx]
         (let [sheet-id (sheet/build-workflow! ctx wedge-wf)
               stream (sheet/execute-stream ctx sheet-id {}
                                            :timeout-ms 1500
                                            :result-grace-ms 300)
               result (deref (:result stream) 15000 ::never-delivered)]
           (is (not= ::never-delivered result) "the stream result is bounded")
-          (assert-wedged-shape result :orc.streaming/execute-stream)))
-      (finally (some-> @release (deliver :done))))))
+          (assert-wedged-shape result :orc.streaming/execute-stream))))))
 
 
 (deftest rlm-child-tick-wedge-fails-distinctly
   (testing "a Phase-2 child tick that wedges yields the distinct liveness failure at the tree-executor seam"
-    (reset! release (promise))
-    (try
-      (h/with-async-test-context [ctx]
+    (with-wedged-leaf
+      (fn [ctx]
         (let [tree (service-logic/rlm-dsl->orc-dsl
                     [:sequence
                      [:code {:fn "ai.obney.orc.orc-service.pr4-run-liveness-test/forever-blocking-fn"
@@ -233,5 +235,34 @@
                                                   :result-grace-ms 300})]
           (assert-wedged-shape result :orc.rlm-tree-executor/execute-tree)
           (is (uuid? (:trace-id result))
-              "the child tick id is surfaced for caller-side cancellation")))
-      (finally (some-> @release (deliver :done))))))
+              "the child tick id is surfaced for caller-side cancellation"))))))
+
+(deftest timeout-uses-only-the-latest-activity-and-terminal-record
+  (h/with-async-test-context [ctx]
+    (let [sid (sheet/build-workflow! ctx slow-wf)
+          missing (random-uuid)
+          read! es/read
+          caller (Thread/currentThread)
+          reads (atom [])
+          run (with-redefs [es/read (fn [store query]
+                                      (when (= caller (Thread/currentThread))
+                                        (swap! reads conj query))
+                                      (read! store query))]
+                (sheet/execute ctx sid {} :timeout-ms 300 :result-grace-ms 5000))
+          tick (:trace-id run)
+          newest {:tenant-id (:tenant-id ctx) :tags #{[:tick tick]} :reverse? true :limit 1}]
+      (is (= :timeout (:status run)))
+      (is (= :timeout (:status (commands/durable-terminal-result ctx tick))))
+      (is (= :timeout (get-in (h/run-query ctx (h/make-get-trace-query tick))
+                              [:query/result :trace :status])))
+      (is (some #{newest} @reads))
+      (let [terminal-types #{:sheet/tree-tick-completed :sheet/tick-cancelled}
+            terminal-reads (filter #(and (= (:tags newest) (:tags %))
+                                         (:limit %)
+                                         (some terminal-types (:types %)))
+                                   @reads)]
+        (is (= [(assoc newest :types terminal-types)] terminal-reads)
+            "Use one bounded lookup across both possible terminal facts."))
+      (is (= {:wedged? false :in-flight-attempts 0 :last-activity-age-ms 49 :grace-ms 50}
+             (commands/run-liveness-verdict ctx missing 50 49)))
+      (is (:wedged? (commands/run-liveness-verdict ctx missing 50 50))))))

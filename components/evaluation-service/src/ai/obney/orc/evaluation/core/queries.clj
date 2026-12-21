@@ -2,6 +2,7 @@
   (:require [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.orc.evaluation.core.logic :as logic]
+            [ai.obney.orc.evaluation.core.read-models :as rm]
             [ai.obney.orc.orc-service.interface :as orc]))
 
 ;; --- Assessments ---
@@ -16,20 +17,23 @@
    `:reason :message` otherwise, `:model-provenance`)."
   [ctx filters]
   (let [wanted (select-keys filters [:sheet-id :node-id :tick-id :judge-name :status])]
-    (->> (vals (rmp/project ctx :evaluation/assessments))
+    (->> (vals (rmp/project ctx :evaluation/assessments (logic/lifecycle-scope wanted)))
          (filter (fn [entry] (every? (fn [[k v]] (= v (get entry k))) wanted)))
          (sort-by (juxt :requested-at :assessment-id))
          vec)))
 
 ;; --- Performance ---
 
-(defn- cells [ctx]
-  (vals (:cells (rmp/project ctx :evaluation/performance))))
+(defn- cells [ctx query]
+  (let [scope (logic/lifecycle-scope (select-keys query [:sheet-id :node-id]))]
+    (vals (:cells (rmp/project ctx :evaluation/performance scope)))))
 
 (defn cell
   "The cell of `cell-key` (see `cell-key`), or nil."
   [ctx cell-key]
-  (get-in (rmp/project ctx :evaluation/performance) [:cells cell-key]))
+  (let [[sheet-id node-id] cell-key
+        scope (logic/lifecycle-scope {:sheet-id sheet-id :node-id node-id})]
+    (get-in (rmp/project ctx :evaluation/performance scope) [:cells cell-key])))
 
 (defn get-node-performance
   "The performance of a node, version by version. `{:sheet-id :node-id}` are
@@ -40,7 +44,7 @@
    versions. Stats are described in `stats`; `:window` sets the trailing window."
   [ctx {:keys [sheet-id node-id window] :as query}]
   (let [window (or window logic/default-window)
-        cs (logic/matching query (cells ctx))
+        cs (logic/matching query (cells ctx query))
         judge-order (juxt :judge-name :judge-revision-number)
         versions (->> cs
                       (group-by :node-version)
@@ -68,7 +72,7 @@
   [ctx {:keys [below min-coverage window] :as query}]
   (let [window (or window logic/default-window)
         min-coverage (or min-coverage 0.0)]
-    (->> (logic/matching (select-keys query [:sheet-id]) (cells ctx))
+    (->> (logic/matching (select-keys query [:sheet-id]) (cells ctx (select-keys query [:sheet-id])))
          (map #(logic/stats % window))
          (filter (fn [s] (and (some? (:trailing-mean s))
                               (< (:trailing-mean s) below)
@@ -83,7 +87,7 @@
    required; `:node-version` narrows to one version."
   [ctx {:keys [window] :as query}]
   (let [window (or window logic/default-window)]
-    (->> (logic/matching query (cells ctx))
+    (->> (logic/matching query (cells ctx query))
          (mapcat (fn [c] (map #(assoc % :node-version (:node-version c)
                                       :judge-revision-number (:judge-revision-number c))
                               (:series c))))
@@ -100,9 +104,11 @@
   [ctx {:keys [assessment-ids subject-ids]}]
   (let [wanted-a (set assessment-ids)
         wanted-s (set subject-ids)
+        tags (concat (keep #(when % [:assessment %]) wanted-a)
+                     (keep #(when % [:subject %]) wanted-s))
         entries (filter (fn [e] (or (contains? wanted-a (:assessment-id e))
                                     (contains? wanted-s (:subject-completion-id e))))
-                        (vals (rmp/project ctx :evaluation/assessments)))]
+                        (vals (rm/selected-assessments ctx tags)))]
     (->> entries
          (group-by (juxt :judge-name :judge-revision-number))
          (sort-by key)
@@ -129,7 +135,7 @@
    :sheet/execution-traced records only the shape of each node's I/O
    (:read-keys, :write-keys, size profiles); the values live in the tick's
    :sheet/execution-value-written events. A trace-id IS the tick-id (see
-   assemble-execution-trace), so one tagged read gets everything.
+   assemble-execution-trace). Match completions before resolving their values.
 
    Returns {[node-id exec-context] {:inputs {..} :outputs {..}}} — keyed by
    EXECUTION, not by node-id. Two rules drive that:
@@ -142,59 +148,18 @@
      name, which yields the last write even if it landed after the node
      finished."
   [{:keys [event-store tenant-id] :as ctx} trace-id node-traces]
-  (try
-    (let [events (into [] (es/read
-                           event-store
-                           (cond-> {:tags #{[:tick trace-id]}}
-                             tenant-id (assoc :tenant-id tenant-id))))
-          completions (filter #(= :sheet/node-execution-completed (:event/type %)) events)
-          by-execution (reduce (fn [acc c] (assoc acc (orc/value-log-execution-key c) c))
-                               {}
-                               completions)]
-      (into {}
-            (for [nt node-traces
-                  :let [k [(:node-id nt) (or (:exec-context nt) {})]
-                        c (get by-execution k)]
-                  :when c]
-              [k {:inputs (orc/value-log-resolve-reads ctx tenant-id trace-id c)
-                  :outputs (orc/value-log-resolve-writes ctx tenant-id trace-id c)}])))
-    (catch Exception _ {})))
-
-(defn get-traces-raw
-  "Get raw sheet execution traces.
-
-   Args:
-     event-store: The grain event store
-     options: Map with optional keys:
-       :sheet-id - Filter to specific sheet
-       :since - Only traces after this timestamp (ISO string)
-       :limit - Maximum number of traces to return
-
-   Returns:
-     Vector of raw trace maps from :sheet/execution-traced events"
-  [{:keys [event-store tenant-id] :as ctx} {:keys [sheet-id since limit]}]
-  (let [query (cond-> {:types logic/trace-events :tenant-id tenant-id}
-                sheet-id (assoc :tags #{[:sheet sheet-id]})
-                since (assoc :after since))
-        events (es/read event-store query)
-        traces (mapv (fn [event]
-                       {:trace-id (:trace-id event)
-                        :sheet-id (:sheet-id event)
-                        :version-number (:version-number event)
-                        :started-at (:started-at event)
-                        :completed-at (:completed-at event)
-                        :duration-ms (:duration-ms event)
-                        :status (:status event)
-                        :input-snapshot (:input-snapshot event)
-                        :output-snapshot (:output-snapshot event)
-                        :node-traces (:node-traces event)
-                        :researcher-iterations (:researcher-iterations event)
-                        :researcher-events (:researcher-events event)
-                        :error (:error event)})
-                     events)]
-    (if limit
-      (vec (take limit (sort-by :started-at #(compare %2 %1) traces)))
-      traces)))
+  (let [completions (es/read event-store {:tenant-id tenant-id
+                                          :types #{:sheet/node-execution-completed}
+                                          :tags #{[:tick trace-id]}})
+        _ (when (:cognitect.anomalies/category completions)
+            (throw (ex-info "Cannot read trace completions" completions)))
+        by-execution (reduce (fn [acc c]
+                               (if (= trace-id (:tick-id c))
+                                 (assoc acc (orc/value-log-execution-key c) c)
+                                 acc))
+                             {} completions)
+        selected (keep #(get by-execution [(:node-id %) (or (:exec-context %) {})]) node-traces)]
+    (orc/value-log-resolve-executions ctx tenant-id trace-id selected)))
 
 (defn get-llm-traces
   "Extract LLM node traces for evaluation.
@@ -202,7 +167,7 @@
    This is the main entry point for getting evaluation data.
 
    Args:
-     event-store: The grain event store
+     ctx: Grain context with event store, tenant and optional projection cache
      options: Map with keys:
        :sheet-id - (required) The sheet to query traces from
        :node-id - (optional) Filter to specific node
@@ -225,50 +190,34 @@
        :executed-at - Timestamp of execution
 
    Example:
-     (get-llm-traces event-store
+     (get-llm-traces ctx
        {:sheet-id my-sheet-id
         :node-name \"analyze-lead\"
         :limit 50})"
-  [{:keys [event-store tenant-id] :as ctx} {:keys [sheet-id node-id node-name since limit] :as options}]
-  (let [
-        raw-traces (get-traces-raw ctx {:sheet-id sheet-id
-                                        :since since})
-        node-events-data (when sheet-id
-                           (es/read event-store
-                                             {:types logic/node-events
-                                              :tags #{[:sheet sheet-id]}
-                                              :tenant-id tenant-id}))
-        nodes-map (logic/build-nodes-map node-events-data)
-
-        io-by-trace (into {}
-                          (for [st raw-traces]
-                            [(:trace-id st)
-                             (tick-node-io ctx (:trace-id st) (:node-traces st))]))
-
-        results (for [sheet-trace raw-traces
-                      node-trace (:node-traces sheet-trace)
-                      :let [filtered (logic/filter-node-traces [node-trace]
-                                                         {:node-id node-id
-                                                          :node-name node-name
-                                                          :llm-only? true
-                                                          :nodes-map nodes-map})]
-                      :when (seq filtered)]
-                  (logic/extract-node-trace-data
-                   sheet-trace
-                   (first filtered)
-                   (get nodes-map (:node-id node-trace))
-                   (get-in io-by-trace [(:trace-id sheet-trace)
-                                        [(:node-id node-trace)
-                                         (or (:exec-context node-trace) {})]])))]
-    (if limit
-      (vec (take limit results))
-      (vec results))))
+  [ctx {:keys [sheet-id node-id node-name since limit]}]
+  (let [nodes (when (or (nil? limit) (pos? limit)) (rm/trace-node-map ctx sheet-id))
+        filters {:node-id node-id :node-name node-name :llm-only? true :nodes-map nodes}
+        matches (mapcat (fn [trace]
+                          (for [node (logic/filter-node-traces (:node-traces trace) filters)]
+                            [trace node])))
+        selected (orc/canonical-traces ctx {:sheet-id sheet-id :since since :order :creation
+                                            :node-ids (when node-id #{node-id})
+                                            :xform matches :limit limit})]
+    (into []
+          (mapcat (fn [group]
+                    (let [trace (ffirst group)
+                          io (tick-node-io ctx (:trace-id trace) (map second group))]
+                      (for [[_ node] group
+                            :let [id (:node-id node)
+                                  key [id (or (:exec-context node) {})]]]
+                        (logic/extract-node-trace-data trace node (get nodes id) (get io key))))))
+          (partition-by (comp :trace-id first) selected))))
 
 (defn get-node-stats
   "Get basic statistics for LLM node executions.
 
    Args:
-     event-store: The grain event store
+     ctx: Grain context with event store, tenant and optional projection cache
      options: Map with keys:
        :sheet-id - (required) The sheet to analyze
        :node-ids - (optional) Vector of specific node IDs to analyze
@@ -283,7 +232,17 @@
        :success-rate - Ratio of successes
        :avg-duration-ms - Average execution time"
   [ctx {:keys [sheet-id node-ids]}]
-  (let [traces (get-llm-traces ctx {:sheet-id sheet-id})
+  (let [wanted (when node-ids (set node-ids))
+        nodes (when (or (nil? wanted) (seq wanted)) (rm/trace-node-map ctx sheet-id))
+        filters {:llm-only? true :nodes-map nodes}
+        rows (mapcat (fn [trace]
+                       (for [node (logic/filter-node-traces (:node-traces trace) filters)
+                             :let [id (:node-id node)]
+                             :when (or (nil? wanted) (contains? wanted id))]
+                         (select-keys (logic/extract-node-trace-data trace node (get nodes id) nil)
+                                      [:node-id :node-name :status :duration-ms]))))
+        traces (orc/canonical-traces ctx {:sheet-id sheet-id :order :creation
+                                          :node-ids wanted :xform rows})
         by-node (group-by :node-id traces)
         by-node (if node-ids
                   (select-keys by-node node-ids)
@@ -311,6 +270,25 @@
    ONLY the default judges, never an explicitly attached judge."
   [ctx]
   (boolean (:enabled? (rmp/project ctx :evaluation/learning-judges-enabled))))
+
+(defn effective-judges
+  "Resolve a candidate from the caller's snapshot of current attachments."
+  [ctx sheet-id node completion-kind]
+  (let [all-effective
+        (cond
+          (nil? node) []
+          (contains? node :judges)
+          (let [sheet-judges (orc/get-judges ctx sheet-id)]
+            (into [] (keep (fn [name]
+                             (when-let [config (get sheet-judges name)]
+                               {:judge-name name :judge-config config})))
+                  (:judges node)))
+          (and (= :repl-researcher (:type node)) (learning-judges-enabled? ctx))
+          logic/default-judges
+          :else [])]
+    (if (= :ai.obney.orc.evaluation.core.judge-runtime/all-kinds completion-kind)
+      all-effective
+      (filterv #(logic/applies-to? (:judge-config %) completion-kind) all-effective))))
 
 (defn get-effective-judges-for-node
   "Return the effective judge list for a node — `[{:judge-name :judge-config}...]`.
@@ -344,30 +322,7 @@
   ([ctx sheet-id node-id]
    (get-effective-judges-for-node ctx sheet-id node-id :ai.obney.orc.evaluation.core.judge-runtime/all-kinds))
   ([ctx sheet-id node-id completion-kind]
-   (let [node (when (and sheet-id node-id) (orc/get-node ctx sheet-id node-id))
-         all-effective
-         (cond
-           (nil? node)
-           []
-
-           (contains? node :judges)
-           (let [sheet-judges (orc/get-judges ctx sheet-id)]
-             (vec
-               (keep (fn [judge-name]
-                       (when-let [jc (get sheet-judges judge-name)]
-                         {:judge-name judge-name
-                          :judge-config jc}))
-                     (:judges node))))
-
-           (and (= :repl-researcher (:type node))
-                (learning-judges-enabled? ctx))
-           logic/default-judges
-
-           :else [])]
-     (if (= :ai.obney.orc.evaluation.core.judge-runtime/all-kinds completion-kind)
-       all-effective
-       (filterv #(logic/applies-to? (:judge-config %) completion-kind)
-                all-effective)))))
+   (effective-judges ctx sheet-id (get (orc/judge-candidates ctx sheet-id) node-id) completion-kind)))
 
 (defn get-judge-scores
   "Return the vector of judge score entries (the learning loops' record) for the
@@ -377,6 +332,7 @@
    call). The band, revision and assessment of a score are on its
    `:judge/score-emitted` event and in `:evaluation/assessments`."
   [ctx sheet-id node-id tick-id]
-  (or (get (rmp/project ctx :evaluation/judge-scores)
+  (or (get (rmp/project ctx :evaluation/judge-scores
+                        (logic/lifecycle-scope {:sheet-id sheet-id :node-id node-id :tick-id tick-id}))
            [sheet-id tick-id node-id])
       []))

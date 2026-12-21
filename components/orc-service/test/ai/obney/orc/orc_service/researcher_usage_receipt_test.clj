@@ -4,6 +4,7 @@
             [cheshire.core :as json]
             [litellm.router :as router]
             [ai.obney.grain.event-store-sqlite-v3.interface]
+            [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.interface :as orc]
             [ai.obney.orc.orc-service.core.todo-processors :as processors]
@@ -191,6 +192,26 @@
             (is (= [numeric-usage numeric-usage] (mapv #(get-in % [:outcome :usage]) requests)))
             (is (= [rich-usage rich-usage] (mapv #(get-in % [:outcome :result :provider-observations :usage]) requests)))))))))
 
+(defn- delivery-settled?
+  "The result can arrive before the trace and the optional evaluator's
+   checkpoint. Both belong to the original execution, before receipt replay."
+  [{:keys [event-store tenant-id processors]} tick-id]
+  (let [events (into [] (es/read event-store
+                          {:tenant-id tenant-id
+                           :types #{:sheet/node-execution-completed :sheet/execution-traced
+                                    :grain/todo-processor-checkpoint}}))
+        evaluator :evaluation/on-node-execution-completed
+        completion-id (some #(when (and (= :sheet/node-execution-completed (:event/type %))
+                                        (= tick-id (:tick-id %)))
+                               (:event/id %)) events)]
+    (and completion-id
+         (some #(and (= :sheet/execution-traced (:event/type %))
+                     (= tick-id (:trace-id %))) events)
+         (or (not (contains? processors evaluator))
+             (some #(and (= :grain/todo-processor-checkpoint (:event/type %))
+                         (= evaluator (:processor/name %))
+                         (= completion-id (:triggered-by %))) events)))))
+
 (deftest retained-completed-receipt-incorporates-without-another-dispatch
   (with-provider
     (fn [ctx dir server]
@@ -202,6 +223,7 @@
             request (:request request-event)
             retained (last (filter #(= :sheet/model-plan-retained (:event/type %)) history))
             candidates (get-in retained [:plan :candidates])
+            _ (is (h/settle-until! #(delivery-settled? ctx (:trace-id result))))
             before-events (h/read-all-events ctx)
             before-http (count @(:requests server))
             replay-context {:prepared-prime-model-call {:replay-only? true :candidates candidates

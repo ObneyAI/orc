@@ -1621,9 +1621,9 @@
       (let [sheet-id (random-uuid)
             tick-id (random-uuid)
             node-id (random-uuid)
-            original-read es/read
-            stale-reader (atom nil)
+            original-append es/append
             stale-read-completed (promise)
+            proposed (promise)
             release-stale (promise)
             command!
             (fn [command-name body]
@@ -1678,24 +1678,22 @@
                    :claimed-at "1970-01-01T00:00:01Z"})
         (checkpoint! (state 1 1 50 50) (record 0 50))
         (with-redefs
-          [es/read
+          [es/append
            (fn [store options]
-             (let [events (original-read store options)]
-               (when (and (identical? (Thread/currentThread) @stale-reader)
-                          (= #{:rlm/researcher-iteration-recorded
-                               :rlm/researcher-resume-state-saved}
-                             (:types options)))
-                 (deliver stale-read-completed true)
-                 @release-stale)
-               events))]
-          (let [stale-result
-                (future
-                  (reset! stale-reader (Thread/currentThread))
-                  (checkpoint! (state 3 3 10 10) (record 2 10)))]
+             (doseq [event (:events options)
+                     :when (and (= tick-id (:tick-id event))
+                                (= :rlm/researcher-resume-state-saved (:event/type event))
+                                (= 3 (get-in event [:resume-state :revision])))]
+               (deliver proposed (get-in event [:resume-state :max-observed-quantum-duration-ms]))
+               (deliver stale-read-completed true)
+               @release-stale)
+             (original-append store options))]
+          (let [stale-result (future (checkpoint! (state 3 3 10 10) (record 2 10)))]
             (try
               (is (= true
                      (deref stale-read-completed 1000
                             ::stale-read-not-reached)))
+              (is (= 50 (deref proposed 0 nil)) "The stale writer saw the first maximum")
               (let [winner-result
                     (checkpoint! (state 2 2 100 100) (record 1 100))]
                 (is (nil? (:cognitect.anomalies/category winner-result))
@@ -2645,3 +2643,71 @@
           (when-let [started @replacement-processor]
             (tp/stop started))
           (h/stop-async-context ctx))))))
+
+(deftest classification-commit-uses-one-tick-scoped-guard
+  (h/with-test-context [ctx]
+    (let [sheet-id (random-uuid)
+          tick-id (random-uuid)
+          node-id (random-uuid)
+          ids {:sheet-id sheet-id :tick-id tick-id :node-id node-id}
+          issue! (fn [op body]
+                   (cp/process-command
+                    (assoc ctx :command
+                           (merge ids {:command/id (random-uuid) :command/timestamp (time/now)
+                                       :command/name op} body))))
+          effect {:command/name :classification/assign-task-class
+                  :source-sheet-id sheet-id :source-tick-id tick-id :source-node-id node-id
+                  :assigned-tree-id (random-uuid) :confidence 0.95 :top-candidates []
+                  :reasoning "one current campaign" :was-fresh-mint? false}
+          commit! #(issue! :sheet/commit-researcher-classification
+                           {:ownership-epoch %
+                            :effects [(assoc effect :researcher-ownership-epoch %)]})
+          head! es/head
+          read! es/read
+          heads (atom 0)
+          reads (atom [])]
+      (doseq [epoch [1 2]]
+        (is (seq (:command-result/events
+                  (issue! :sheet/claim-researcher-frontier
+                          {:ownership-epoch epoch :claimed-at (str "1970-01-01T00:00:0" epoch "Z")})))))
+      (with-redefs [es/head (fn [store tenant]
+                              (swap! heads inc)
+                              (head! store tenant))
+                    es/read (fn [store q]
+                              (swap! reads conj q)
+                              (read! store q))]
+        (is (= :cognitect.anomalies/conflict (:cognitect.anomalies/category (commit! 1))))
+        (is (= [:classification/task-classified] (mapv :event/type (:command-result/events (commit! 2)))))
+        (is (= :cognitect.anomalies/conflict (:cognitect.anomalies/category (commit! 2)))))
+      (is (zero? @heads))
+      (is (empty? @reads) (pr-str (mapv :tags @reads)))
+      (is (= 1 (count (filter #(= :classification/task-classified (:event/type %))
+                              (h/read-tick-events ctx tick-id))))))))
+
+(deftest committed-assignment-cannot-leave-a-second-injection
+  (h/with-test-context [ctx]
+    (let [sid (random-uuid)
+          tid (random-uuid)
+          nid (random-uuid)
+          subject {:sheet-id sid :tick-id tid :node-id nid}
+          assignment {:command/name :classification/assign-task-class
+                      :source-sheet-id sid :source-tick-id tid :source-node-id nid
+                      :assigned-tree-id (random-uuid) :confidence 0.9 :top-candidates []
+                      :reasoning "already classified" :was-fresh-mint? false}
+          injection (merge subject {:command/name :sheet/record-injection
+                                    :intervention/type :pattern-injection :candidates []
+                                    :rendered-chars 0 :arm :treatment
+                                    :baseline-policy-id "once" :selection-propensity 1.0})
+          issue! #(cp/process-command (assoc ctx :command (assoc % :command/id (random-uuid)
+                                                                  :command/timestamp (time/now))))
+          commit (merge subject {:command/name :sheet/commit-researcher-classification
+                                 :ownership-epoch 1
+                                 :effects [injection (assoc assignment :researcher-ownership-epoch 1)]})]
+      (is (= [:classification/task-classified] (mapv :event/type (:command-result/events (issue! assignment)))))
+      (is (= [] (:command-result/events (issue! assignment))))
+      (is (seq (:command-result/events
+                (issue! (merge subject {:command/name :sheet/claim-researcher-frontier
+                                        :ownership-epoch 1 :claimed-at "1970-01-01T00:00:01Z"})))))
+      (is (= :cognitect.anomalies/conflict (:cognitect.anomalies/category (issue! commit))))
+      (is (= [:classification/task-classified :rlm/researcher-frontier-claimed]
+             (mapv :event/type (h/read-tick-events ctx tid)))))))

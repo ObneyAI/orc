@@ -13,6 +13,9 @@
             [ai.obney.orc.orc-service.core.read-models :as rm]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.kv-store.interface :as kv]
+            [ai.obney.grain.read-model-processor-v2.interface :as rmp]
+            [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.orc-service.core.logic :as service-logic]))
 
@@ -290,3 +293,132 @@
             "the final written key is covered by the output snapshot")
         (is (contains? (set (keys (:input-snapshot trace))) :phrase)
             "the seeded input key is covered by the input snapshot")))))
+
+(deftest tenant-poller-readers-retire-after-cache-close
+  (let [ctx (h/create-async-test-context {:processor-namespaces #{}})
+        cache (:cache ctx)
+        readers (atom [])
+        close! kv/stop
+        live? #(every? (fn [^Thread t] (.isAlive t)) @readers)
+        k (byte-array [10 20])]
+    (try
+      (kv/put! cache {:k k :v (byte-array [42])})
+      (dotimes [_ 2]
+        (let [poller (h/start-test-tenant-poller {:event-store (:event-store ctx)
+                                                  :tenant-ids #{} :context ctx :poll-interval-ms 10})
+              ^java.util.concurrent.ExecutorService pool (:pool poller)]
+          (try
+            (let [task (.submit pool ^java.util.concurrent.Callable
+                                (fn []
+                                  (swap! readers conj (Thread/currentThread))
+                                  (vec (kv/get! cache {:k k}))))]
+              (is (= [42] (.get task 5 java.util.concurrent.TimeUnit/SECONDS))))
+            (finally (tp/stop-tenant-poller poller)))
+          (is (.isTerminated pool))))
+      (is (= 2 (count (set @readers))))
+      (finally
+        (with-redefs [kv/stop (fn [store]
+                                (if (identical? store cache)
+                                  (do
+                                    (is (live?) "reader cleanup cannot race cache closure")
+                                    (close! store)
+                                    (is (live?) "LMDB has now removed its per-thread key"))
+                                  (close! store)))]
+          (h/stop-async-context ctx))))
+    (is (every? (fn [^Thread t] (not (.isAlive t))) @readers))))
+
+(defn- verify-projection-before-close! [dispatch]
+  (let [ctx (h/create-async-test-context {:processor-namespaces #{}})
+        entered (promise) release (promise) observed (promise) stopping (promise)
+        subscriber (h/start-test-subscriber
+                     ctx {:topics [:sheet/sheet-created]
+                          :handler-fn
+                          (fn [{:keys [event] :as runtime}]
+                            (dispatch
+                              (fn []
+                                (deliver entered true)
+                                @release
+                                (try
+                                  (deliver observed
+                                    (get-in (h/run-query runtime
+                                              {:query/name :sheet/sheet-view-screen
+                                               :sheet-id (:sheet-id event)})
+                                            [:query/result :sheet :name]))
+                                  (catch Throwable t (deliver observed (ex-message t)))))))})
+        runtime (assoc-in ctx [:processors :test/projection] subscriber)]
+    (h/run-and-apply! ctx (h/make-create-sheet-command :name "Close after projection"))
+    (is (= true (deref entered 3000 :timeout)))
+    (let [stopper (future (deliver stopping true) (h/stop-async-context runtime) :stopped)]
+      (try
+        (is (= true (deref stopping 3000 :timeout)))
+        (is (h/settle-until! #(false? (:accepting? @(:orc/background-supervisor ctx)))))
+        (is (= :waiting (deref stopper 200 :waiting)))
+        (finally (deliver release true)))
+      (is (= "Close after projection" (deref observed 5000 :timeout)))
+      (is (= :stopped (deref stopper 5000 :timeout))))))
+
+(deftest teardown-waits-for-an-already-dispatched-projection
+  (verify-projection-before-close! (fn [work] (work) {})))
+
+(deftest teardown-waits-for-a-running-grain-effect
+  (verify-projection-before-close! (fn [work] {:result/effect work :result/checkpoint :after})))
+
+(deftest a-delayed-tenant-list-cannot-start-a-poller-after-shutdown
+  (let [ctx (h/create-async-test-context {:processor-namespaces #{}})
+        owner (Thread/currentThread) entered (promise) release (promise)
+        registry {:evaluation/probe {:topics #{:sheet/sheet-created} :handler-fn (fn [_] {})}}]
+    (with-redefs [tp/processor-registry* (atom registry)
+                  es/tenants (fn [_]
+                               (if (identical? owner (Thread/currentThread))
+                                 {}
+                                 (do (deliver entered true) @release {(:tenant-id ctx) {}})))]
+      (let [processors (h/start-test-processors (dissoc ctx ::h/processor-namespaces))
+            runtime (assoc ctx :processors processors)
+            {:keys [thread pollers running]} (:evaluation/probe processors)]
+        (try
+          (is (= true (deref entered 3000 :timeout)))
+          (h/stop-test-processors! runtime)
+          (is (false? @running))
+          (deliver release true)
+          (.join ^Thread thread 3000)
+          (is (not (.isAlive ^Thread thread)))
+          (is (empty? (keys @pollers)))
+          (is (not-any? #(deref (:running %)) (vals @pollers)))
+          (finally
+            (deliver release true)
+            (h/stop-async-context runtime)))))))
+
+(deftest retention-inspection-detects-live-projections
+  (h/with-test-context [ctx]
+    (let [created (h/run-command ctx (h/make-create-sheet-command :name "Cache control"))
+          sid (get-in created [:command-result/events 0 :sheet-id])
+          scope {:tags #{[:sheet sid]}}
+          partition (assoc scope :partition-key sid)]
+      (is (uuid? sid))
+      (is (false? (h/l1-retained? ctx :sheet/sheets scope)))
+      (is (= "Cache control" (:name (rm/get-sheet ctx sid))))
+      (is (false? (h/l1-retained? ctx :sheet/sheets scope))
+          "A keyed detail read must leave the ordinary sheet list untouched")
+      (is (= "Cache control" (get-in (rmp/project ctx :sheet/sheets scope) [sid :name])))
+      (is (h/l1-retained? ctx :sheet/sheets scope))
+      (is (false? (h/l1-retained? (assoc ctx :tenant-id (random-uuid)) :sheet/sheets scope)))
+      (h/run-command ctx (h/make-declare-key-command sid :answer :string))
+      (is (= [:answer] (mapv :key (rm/get-blackboard-for-sheet ctx sid))))
+      (is (h/l1-retained? ctx :sheet/blackboard partition))
+      (is (false? (h/l1-retained? ctx :sheet/blackboard (assoc partition :partition-key (random-uuid)))))
+      (is (h/l1-retained? ctx :sheet/blackboard partition))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unknown read model"
+            (h/l1-retained? ctx :sheet/unknown-model scope))))))
+
+(deftest background-supervisor-retains-only-outstanding-tasks
+  (h/with-async-test-context [ctx {:processor-namespaces #{}}]
+    (let [acquire (:orc/acquire-background! ctx)
+          submit (:orc/submit-background! ctx)
+          outstanding #(count (:work @(:orc/background-supervisor ctx)))
+          held (acquire)]
+      (try
+        (dotimes [_ 1000] ((acquire)))
+        (is (= :done @(submit (constantly :done))))
+        (is (= 1 (outstanding)))
+        (finally (held)))
+      (is (zero? (outstanding))))))

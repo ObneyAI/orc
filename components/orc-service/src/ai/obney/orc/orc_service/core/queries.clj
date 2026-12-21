@@ -106,7 +106,7 @@
     (if-not sheet
       {:cognitect.anomalies/category :cognitect.anomalies/not-found
        :cognitect.anomalies/message "Sheet not found"}
-      (let [nodes (rm/get-nodes-by-id ctx sheet-id)
+      (let [nodes (rm/execution-nodes ctx sheet-id)
             blackboard (rm/get-blackboard-for-sheet ctx sheet-id)]
         {:query/result
          {:version 1
@@ -185,10 +185,7 @@
   [{{:keys [trace-id]} :query :as ctx}]
   (if-let [trace (rm/get-trace ctx trace-id)]
     (let [root-trace-id (:root-trace-id trace)
-          traces (->> (rm/get-all-traces ctx)
-                      (filter #(= root-trace-id (:root-trace-id %)))
-                      (sort logic/compare-traces-ascending)
-                      (mapv logic/trace-family-summary))]
+          traces (rm/family-summaries ctx root-trace-id)]
       {:query/result {:root-trace-id root-trace-id
                       :traces traces}})
     {:cognitect.anomalies/category :cognitect.anomalies/not-found
@@ -227,32 +224,11 @@
      :node-id - Optional. Filter to traces that executed this node.
      :since - Optional. Filter to traces after this time.
      :limit - Optional. Max traces to return (default 100)."
-  [{{:keys [sheet-id version-number status node-id since limit]} :query
-    :keys [event-store] :as ctx}]
-  (let [sheet (rm/get-sheet ctx sheet-id)]
-    (if-not sheet
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message "Sheet not found"}
-      (let [all-traces (rm/get-traces-for-sheet ctx sheet-id)
-            filtered (cond->> all-traces
-                       (some? version-number)
-                       (filter #(= version-number (:version-number %)))
-
-                       status
-                       (filter #(= status (:status %)))
-
-                       node-id
-                       (filter #(some (fn [nt] (= node-id (:node-id nt)))
-                                      (:node-traces %)))
-
-                       since
-                       (filter #(pos? (logic/compare-timestamps
-                                      (:started-at %) since))))
-            sorted (sort logic/compare-traces-descending filtered)
-            limited (take (or limit 100) sorted)]
-        {:query/result
-         {:traces (vec limited)
-          :total (count filtered)}}))))
+  [{{:keys [sheet-id] :as query} :query :as ctx}]
+  (if (rm/get-sheet ctx sheet-id)
+    {:query/result (rm/sheet-page ctx query)}
+    {:cognitect.anomalies/category :cognitect.anomalies/not-found
+     :cognitect.anomalies/message "Sheet not found"}))
 
 (defquery :sheet runs-screen
   {:authorized? logic/queries-authenticated?}
@@ -265,14 +241,7 @@
      :limit - Optional. Max traces in list (default 100)."
   [{{:keys [trace-id status limit]} :query
     :keys [event-store] :as ctx}]
-  (let [
-        all-traces (rm/get-all-traces ctx)
-        sheets-map (rm/get-sheets-name-map ctx)
-
-        filtered (cond->> all-traces
-                   status (filter #(= status (:status %))))
-        sorted (sort logic/compare-traces-descending filtered)
-        limited (take (or limit 100) sorted)
+  (let [{:keys [traces total sheets-map]} (rm/trace-page ctx status (or limit 100))
         summaries (mapv (fn [t]
                           (cond-> {:trace-id (:trace-id t)
                                    :sheet-id (:sheet-id t)
@@ -282,16 +251,16 @@
                                    :status (:status t)
                                    :started-at (logic/instant->str (:started-at t))
                                    :duration-ms (:duration-ms t)
-                                   :node-count (count (:node-traces t))}
+                                   :node-count (:node-count t)}
                             (:parent-trace-id t) (assoc :parent-trace-id (:parent-trace-id t))
                             (:version-number t) (assoc :version-number (:version-number t))))
-                        limited)
+                        traces)
 
         selected-trace (when trace-id
                          (logic/serialize-trace (rm/get-trace ctx trace-id)))]
     {:query/result
      {:traces summaries
-      :total (count filtered)
+      :total total
       :selected-trace selected-trace}}))
 
 (defquery :sheet node-trace-detail
@@ -319,11 +288,20 @@
         node-trace (some #(when (= (:trace-instance-id %) trace-instance-id) %)
                          (:node-traces trace))]
     (if node-trace
-      (let [tick-events (logic/hydrate-events
-                         ctx
-                         (into [] (es/read event-store
-                                           {:tags #{[:tick trace-id]}
-                                            :tenant-id (:tenant-id ctx)})))
+      (let [result (es/read event-store
+                            (logic/with-mapped-starts
+                              {:tags #{[:tick trace-id]}
+                               :types #{:sheet/node-execution-completed
+                                        :sheet/ephemeral-evaluations-recorded
+                                        :sheet/execution-value-written
+                                        :sheet/execution-value-referenced
+                                        :sheet/execution-value-rejected}
+                               :tenant-id (:tenant-id ctx)}
+                              (when (logic/map-each-context (:exec-context node-trace))
+                                [(:node-id node-trace)])))
+            _ (when (:cognitect.anomalies/category result)
+                (throw (ex-info "Cannot read node trace detail" result)))
+            tick-events (into [] (filter #(= trace-id (:tick-id %))) result)
             node-id (:node-id node-trace)
             execution-key [node-id (logic/exec-context (:exec-context node-trace))]
             completed (some #(when (and (= :sheet/node-execution-completed (:event/type %))
@@ -336,6 +314,13 @@
                                      (some #(when (= trace-instance-id (:trace-instance-id %)) %)
                                            (:steps summary))))
                                  tick-events)
+            io (when completed
+                 (rm/resolve-completion-in ctx (:tenant-id ctx) trace-id completed tick-events))
+            rejected (when completed
+                       (into [] (comp (filter #(and (= :sheet/execution-value-rejected (:event/type %))
+                                                    (= execution-key (logic/execution-key %))))
+                                      (map #(logic/hydrate-event ctx %)))
+                             tick-events))
             failure-record (or completed ephemeral-step)
             tick-ctx (rm/get-tick-execution-context ctx trace-id)
             node (get (:nodes-by-id tick-ctx) node-id)
@@ -351,18 +336,9 @@
          {:node-id node-id
           :trace-instance-id trace-instance-id
           :exec-context (:exec-context node-trace)
-          :inputs (when completed
-                    (not-empty (rm/resolve-reads ctx
-                                                        (:tenant-id ctx)
-                                                        trace-id completed)))
-          :outputs (or (:writes completed)
-                       (when completed
-                         (not-empty (rm/resolve-writes ctx
-                                                              (:tenant-id ctx)
-                                                              trace-id completed))))
-          :rejected-outputs (when completed
-                              (not-empty
-                               (logic/rejected-writes-for tick-events completed)))
+          :inputs (not-empty (:inputs io))
+          :outputs (or (:writes completed) (not-empty (:outputs io)))
+          :rejected-outputs (not-empty (logic/rejected-writes-for rejected completed))
           :failure-kind (:failure-kind completed)
           :error (:error failure-record)
           :check-failure (:check-failure failure-record)
@@ -383,12 +359,11 @@
      :trace-id - The execution trace ID."
   [{{:keys [trace-id]} :query
     :keys [event-store] :as ctx}]
-  (let [trace (rm/get-trace ctx trace-id)
-        sheets-map (rm/get-sheets-name-map ctx)]
+  (let [trace (rm/get-trace ctx trace-id)]
     (if trace
       {:query/result
        {:trace (-> (logic/serialize-trace trace)
-                   (assoc :sheet-name (get sheets-map (:sheet-id trace) "Unknown")))}}
+                   (assoc :sheet-name (or (:name (rm/get-sheet ctx (:sheet-id trace))) "Unknown")))}}
       {:cognitect.anomalies/category :cognitect.anomalies/not-found
        :cognitect.anomalies/message (str "Trace not found: " trace-id)})))
 
@@ -436,32 +411,16 @@
      :version-number - Optional. Filter to specific version.
      :since - Optional. Filter to traces after this time.
      :node-ids - Optional. Vector of specific node IDs to include (nil = all)."
-  [{{:keys [sheet-id version-number since node-ids]} :query
-    :keys [event-store] :as ctx}]
-  (let [sheet (rm/get-sheet ctx sheet-id)]
-    (if-not sheet
-      {:cognitect.anomalies/category :cognitect.anomalies/not-found
-       :cognitect.anomalies/message "Sheet not found"}
-      (let [
-            all-traces (rm/get-traces-for-sheet ctx sheet-id)
-            filtered-traces (cond->> all-traces
-                              version-number
-                              (filter #(= version-number (:version-number %)))
-
-                              since
-                              (filter #(pos? (logic/compare-timestamps
-                                             (:started-at %) since))))
-            all-node-traces (mapcat :node-traces filtered-traces)
-            by-node (group-by :node-id all-node-traces)
-            by-node (if (seq node-ids)
-                      (select-keys by-node (set node-ids))
-                      by-node)
-            stats (keep (fn [[node-id traces]]
-                          (logic/compute-node-stats node-id traces))
-                        by-node)]
-        {:query/result
-         {:stats (vec (sort-by :success-rate stats))
-          :trace-count (count filtered-traces)}}))))
+  [{{:keys [sheet-id node-ids] :as query} :query :as ctx}]
+  (if-not (rm/get-sheet ctx sheet-id)
+    {:cognitect.anomalies/category :cognitect.anomalies/not-found
+     :cognitect.anomalies/message "Sheet not found"}
+    (let [{:keys [by-node trace-count]} (rm/node-stat-rows ctx query)
+          by-node (if (seq node-ids) (select-keys by-node (set node-ids)) by-node)
+          stats (keep (fn [[node-id traces]] (logic/compute-node-stats node-id traces))
+                      by-node)]
+      {:query/result {:stats (vec (sort-by :success-rate stats))
+                      :trace-count trace-count}})))
 
 ;; =============================================================================
 ;; Active Executions Dashboard
@@ -477,13 +436,15 @@
      :total - Total count of active executions"
   [{:keys [event-store] :as ctx}]
   (let [active-execs (rm/get-all-active-executions ctx)
-        sheets-map (rm/get-sheets-name-map ctx)
+        sheets-map (rm/active-names ctx active-execs)
+        active-nodes (into {}
+                           (for [[sid runs] (group-by :sheet-id active-execs)
+                                 :let [ids (keep :current-node-id runs)]
+                                 :when (seq ids)]
+                             [sid (select-keys (rm/execution-nodes ctx sid) ids)]))
         enriched (mapv (fn [exec]
                          (let [sheet-id (:sheet-id exec)
-                               nodes-by-id (when (:current-node-id exec)
-                                            (rm/get-nodes-by-id ctx sheet-id))
-                               current-node (when nodes-by-id
-                                             (get nodes-by-id (:current-node-id exec)))]
+                               current-node (get-in active-nodes [sheet-id (:current-node-id exec)])]
                            {:tick-id (:tick-id exec)
                             :sheet-id sheet-id
                             :sheet-name (get sheets-map sheet-id "Unknown")

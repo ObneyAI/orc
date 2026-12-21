@@ -83,8 +83,7 @@
    or for an optimization, read from the runs' recorded starts."
   [context event]
   (boolean
-    (some #(or (orc/assessment-origin context %)
-               (orc/optimization-origin context %))
+    (some #(orc/assessment-or-optimization? context %)
           (logic/learning-source-tick-ids event))))
 
 (defn- record-relevant-learning-event!
@@ -741,88 +740,59 @@
 (defn- under-origin-tick?
   "True when the run is work done for an assessment or an optimization."
   [ctx tick-id]
-  (boolean (or (orc/assessment-origin ctx tick-id) (orc/optimization-origin ctx tick-id))))
-
-(defn- origin-lookup
-  "A function from a tick id to whether that run is work done for an assessment
-   or an optimization, reading each tick's origin from the store once. One
-   lookup serves one gather, so a large window repeats no read."
-  [ctx]
-  (let [cache (atom {})]
-    (fn [tick-id]
-      (if-let [[_ under?] (find @cache tick-id)]
-        under?
-        (let [under? (under-origin-tick? ctx tick-id)]
-          (swap! cache assoc tick-id under?)
-          under?)))))
+  (orc/assessment-or-optimization? ctx tick-id))
 
 (defn- origin-free
-  "The events none of whose runs (the run it completed in, the researcher run it
-   was done for) is work done for an assessment or an optimization. Such a run is
-   not a candidate; it is not an exclusion."
+  "Only the actual run and any initiating researcher run decide eligibility.
+   Check each first start once, including observations outside the window."
   [ctx events]
-  (let [under? (origin-lookup ctx)]
-    (into [] (remove #(some under? (logic/learning-source-tick-ids %))) events)))
+  (let [excluded (orc/assessment-or-optimization-ticks ctx (mapcat logic/learning-source-tick-ids events))]
+    (into [] (remove #(some excluded (logic/learning-source-tick-ids %))) events)))
+
+(defn- scoped-groups [ctx type scopes identity-of]
+  (queries/reduce-scoped-evidence
+    ctx type scopes
+    (fn [groups event] (update groups (identity-of event) (fnil conj []) event)) {}))
+
+(defn- scores-by-tick [ctx ticks]
+  (scoped-groups ctx :judge/score-emitted (map #(hash-set [:tick %]) ticks)
+                 (juxt :sheet-id :tick-id)))
+
+(defn- classified-occurrences [ctx classifications]
+  (let [ticks (into #{} (keep #(when (:source-sheet-id %) (:source-tick-id %))) classifications)]
+    {:executions (scoped-groups ctx :sheet/rlm-tree-execution-completed
+                                (map #(hash-set [:source-tick %]) ticks)
+                                (juxt :source-sheet-id :source-tick-id))
+     :scores (scores-by-tick ctx ticks)}))
+
+(defn- class-assignments [ctx target-id]
+  (let [result (es/read (:event-store ctx)
+                        {:types (names/name-types :classification/task-classified)
+                         :tenant-id (:tenant-id ctx)
+                         :tags #{[:description-target target-id]}})]
+    (when (:cognitect.anomalies/category result)
+      (throw (ex-info "Unable to read tree class assignments" result)))
+    (origin-free ctx (into [] (filter #(= target-id (:assigned-tree-id %))) result))))
 
 (defn- gather-classified-window-facts
-  "The classifications `task-classifieds` as FACTS, each joined to its execution outcome,
-   the judge scores of its run and its researcher iteration records (see
-   `gather-tree-class-window-facts`, which a tree class's window is, and
-   `gather-behavior-window-facts`, which a behaviour's is)."
-  [ctx task-classifieds]
-  (let [occurrence-keys (->> task-classifieds
-                             (map (juxt :source-sheet-id :source-tick-id :source-node-id))
-                             distinct)
-        executions-by-occurrence
-        (into {}
-              (keep (fn [[sheet tick _node]]
-                      (when (and sheet tick)
-                        (when-let [exec (->> (es/read (:event-store ctx)
-                                                      {:types #{:sheet/rlm-tree-execution-completed}
-                                                       :tenant-id (:tenant-id ctx)
-                                                       :tags #{[:source-tick tick]}})
-                                             (into [])
-                                             (filter #(and (= sheet (:source-sheet-id %))
-                                                           (= tick (:source-tick-id %))))
-                                             last)]
-                          [[sheet tick] exec]))))
-              occurrence-keys)
-        judge-scores-by-sheet-tick
-        (into {}
-              (keep (fn [[sheet tick _node]]
-                      (when (and sheet tick)
-                        (when-let [scores (seq (->> (es/read (:event-store ctx)
-                                                             {:types #{:judge/score-emitted}
-                                                              :tenant-id (:tenant-id ctx)
-                                                              :tags #{[:tick tick]}})
-                                                    (into [])
-                                                    (filter #(= sheet (:sheet-id %)))))]
-                          [[sheet tick] scores]))))
-              occurrence-keys)
-        iteration-records-by-campaign
-        (into {}
-              (keep (fn [[sheet tick node :as campaign-key]]
-                      (when (and sheet tick node)
-                        (let [records (->> (es/read (:event-store ctx)
-                                                    {:types #{:rlm/researcher-iteration-recorded}
-                                                     :tenant-id (:tenant-id ctx)
-                                                     :tags #{[:tick tick] [:node node]}})
-                                           (into [])
-                                           (filter #(= sheet (:sheet-id %)))
-                                           (sort-by (juxt :iteration-index :attempt-ordinal))
-                                           (mapv :iteration-record))]
-                          (when (seq records)
-                            [campaign-key records])))))
-              occurrence-keys)
+  "Join each classification with its execution, judge scores and ordered
+   researcher iterations. Share the same evidence with the class baseline."
+  [ctx task-classifieds class?]
+  (let [{:keys [executions scores]} (classified-occurrences ctx task-classifieds)
+        campaigns (for [{:keys [source-sheet-id source-tick-id source-node-id]} task-classifieds
+                        :when (and source-sheet-id source-tick-id source-node-id)]
+                    #{[:tick source-tick-id] [:node source-node-id]})
+        iterations (scoped-groups ctx :rlm/researcher-iteration-recorded campaigns
+                                  (juxt :sheet-id :tick-id :node-id))
         joined (mapv (fn [tc]
                        (let [sheet-id (:source-sheet-id tc)
                              tick-id (:source-tick-id tc)
                              node-id (:source-node-id tc)
-                             exec (get executions-by-occurrence [sheet-id tick-id])
-                             judge-events (get judge-scores-by-sheet-tick [sheet-id tick-id])
-                             iteration-records
-                             (get iteration-records-by-campaign
-                                  [sheet-id tick-id node-id])
+                             exec (peek (get executions [sheet-id tick-id]))
+                             judge-events (get scores [sheet-id tick-id])
+                             iteration-records (->> (get iterations [sheet-id tick-id node-id])
+                                                    (sort-by (juxt :iteration-index :attempt-ordinal))
+                                                    (mapv :iteration-record))
                              cleaned-tc (logic/clean-event-for-llm tc)]
                          (with-meta
                           (cond-> cleaned-tc
@@ -848,7 +818,9 @@
                           {::raw tc
                            ::judge-node-ids (into #{} (keep :node-id) judge-events)})))
                      task-classifieds)]
-    joined))
+    (with-meta joined
+      (cond-> {::judged-pairs (set (keys scores))}
+        class? (assoc ::aggregate (logic/classified-baseline task-classifieds executions scores))))))
 
 (defn- gather-tree-class-window-facts
   "C-Loop-1 + Gap-3: for :tree-class targets, gather task-classified
@@ -872,31 +844,12 @@
    metadata (LD-2); aggregate metrics give the LLM the historical baseline to
    compare against.
 
-   RR-23: `task-classifieds` is scoped by the `[:description-target
-   target-id]` tag it already carries. Executions, judge scores and
-   iteration records are then read ONCE PER OCCURRENCE (this class's
-   distinct `[source-sheet-id source-tick-id source-node-id]` triples),
-   scoped by `[:source-tick tick-id]` (bookends, per RR-23's new emit-site
-   tag), `[:tick tick-id]` (judge scores), and `[:tick tick-id] [:node
-   node-id]` (iteration records) — replacing four type-wide tenant scans.
-   Cost is now proportional to this class's occurrence count, not the
-   store's total event count. `:source-sheet-id`/`:sheet-id` stay
-   defensive filters (tag narrows, filter decides); legacy bookends
-   written before this slice (no `:source-tick` tag) are invisible to the
-   scoped read, same as the prior `and (:source-sheet-id e) (:source-tick-
-   id e)` guard already excluded bookends missing either field — no
-   caller here needs legacy replay (a live reflection over the current
-   store), so no opt-in fallback is wired."
+   The description-target tag selects assignments. Use source-tick for
+   executions, tick for scores and tick plus node for iteration records.
+   The original sheet and tick still decide the join. This retains the
+   RR-23 requirement that execution records carry the source-tick tag."
   [ctx target-id]
-  (gather-classified-window-facts
-    ctx
-    (->> (es/read (:event-store ctx)
-                  {:types (names/name-types :classification/task-classified)
-                   :tenant-id (:tenant-id ctx)
-                   :tags #{[:description-target target-id]}})
-         (into [])
-         (filter #(= target-id (:assigned-tree-id %)))
-         (origin-free ctx))))
+  (gather-classified-window-facts ctx (class-assignments ctx target-id) true))
 
 (defn- gather-behavior-window-facts
   "The window of a behaviour: the classifications that assigned it, joined to their
@@ -914,7 +867,8 @@
                    :tags #{[:description-target behavior-id]}})
          (into [])
          (filter #(some #{behavior-id} (logic/assigned-behavior-ids %)))
-         (origin-free ctx))))
+         (origin-free ctx))
+    false))
 
 (defn- tick-node-completions
   "The node completions of one tick, in event-store order."
@@ -1061,12 +1015,86 @@
            :excluded (cond-> (mapv (fn [run] (with-meta {:timestamp (:at run)} {::logic/unread-tick-id (:tick-id run)})) (take unread runs))
                        overflow (conj overflow)))))
 
-(defn- behavior-target?
-  "Whether the target is a behaviour: a tree-fingerprint target whose description states the
-   scope `:behavioral-subtree`."
+(defn- window-type
+  "Behaviours share the tree-fingerprint target type but learn from classifications."
   [ctx target-type target-id]
-  (and (= :tree-fingerprint target-type)
-       (logic/behavior-description? (read-models/learning-current-description ctx target-type target-id))))
+  (if (and (= :tree-fingerprint target-type)
+           (logic/behavior-description? (read-models/learning-current-description ctx target-type target-id)))
+    :behavior
+    target-type))
+
+(defn- window-scores [ctx events]
+  (scores-by-tick ctx (keep :tick-id events)))
+
+(defn- read-observations [ctx query]
+  (let [recorded (es/read (:event-store ctx) (assoc query :tenant-id (:tenant-id ctx)))]
+    (when (:cognitect.anomalies/category recorded)
+      (throw (ex-info "Unable to read learning observations" recorded)))
+    recorded))
+
+(defn- target-observations
+  "The complete eligible baseline in event order. With Grain, cross-workflow
+   observations are references. A node instance has its own tag already."
+  [ctx target-type target-id]
+  (let [observations
+        (if (and (:cache ctx) (#{:node-type :tree-fingerprint} target-type))
+          (read-models/observation-references ctx target-type target-id)
+          (let [type (logic/source-event-type-for-target target-type)
+                query (cond-> {:types (names/name-types type)}
+                        (= :node-instance target-type) (assoc :tags #{[:node (second target-id)]}))]
+            (into [] (filter #(logic/event-matches-target? target-type target-id %))
+                  (read-observations ctx query))))]
+    (origin-free ctx observations)))
+
+(defn- original-observation
+  "A historical observation may lack its tick or node tag. Its immutable
+   position still identifies exactly one event, never its predecessor."
+  [ctx type id]
+  (let [event (first (into [] (read-observations ctx {:types (names/name-types type)
+                                                      :as-of id :reverse? true :limit 1})))]
+    (when-not (= id (:event/id event))
+      (throw (ex-info "Missing recorded learning observation" {:event/id id :type type})))
+    event))
+
+(defn- indexed-facts
+  "Load each scope once during the gather. A single mapped tick can span
+   several batches. Retain its pending observations by immutable event ID
+   and read fresh scores again on the next gather."
+  [ctx target-type target-id batches]
+  (let [type (logic/source-event-type-for-target target-type)
+        matching (fn [m event]
+                   (if (logic/event-matches-target? target-type target-id event)
+                     (assoc m (:event/id event) event) m))]
+    (letfn [(walk [batches read-scopes read-ticks pending scores]
+              (lazy-seq
+                (when-let [batch (first batches)]
+                  (let [scopes (into [] (comp (keep logic/observation-scope) (remove read-scopes)) batch)
+                        ticks (into [] (comp (keep :tick-id) (remove read-ticks)) batch)
+                        by-id (queries/reduce-scoped-evidence ctx type scopes matching pending)
+                        joined (merge scores (scores-by-tick ctx ticks))
+                        ids (mapv :event/id batch)
+                        events (mapv #(or (get by-id %) (original-observation ctx type %)) ids)]
+                    (concat (logic/observation-facts events joined)
+                            (walk (rest batches) (into read-scopes scopes) (into read-ticks ticks)
+                                  (reduce dissoc by-id ids) joined))))))]
+      (walk batches #{} #{} {} {}))))
+
+(defn- indexed-observation-window
+  "Walk the newest references in small batches. Keep the selected fact
+   instances through every tighter split, including repeated mapped nodes.
+   Older observations only contribute their timestamp and baseline."
+  [ctx target-type target-id constants budget]
+  (let [refs (target-observations ctx target-type target-id)
+        newest (indexed-facts ctx target-type target-id (partition-all 16 (rseq refs)))
+        {:keys [selected] :as window} (logic/walk-evidence-window newest constants budget)
+        excluded (mapv (fn [ref] {:timestamp (str (:event/timestamp ref))})
+                       (take (- (count refs) (count selected)) refs))]
+    {:aggregate (logic/rolling-metrics-of target-type target-id refs)
+     :select (fn [tokens]
+               (if (= budget tokens)
+                 (assoc window :excluded excluded)
+                 (update (logic/select-evidence-window selected constants tokens)
+                         :excluded #(into excluded %))))}))
 
 (defn- gather-window-facts
   "Every observation of this target as a FACT (the cleaned, shape-projected
@@ -1084,33 +1112,11 @@
   (case target-type
     :tree-class (gather-tree-class-window-facts ctx target-id)
     :workflow (gather-workflow-window-facts ctx target-id)
-    (if (behavior-target? ctx target-type target-id)
-    (gather-behavior-window-facts ctx target-id)
-    (let [event-type (logic/source-event-type-for-target target-type)
-          source-events (->> (es/read (:event-store ctx)
-                                      {:types (names/name-types event-type)
-                                       :tenant-id (:tenant-id ctx)})
-                             (into [])
-                             (filter #(logic/event-matches-target? target-type target-id %))
-                             (origin-free ctx))
-          judge-scores (->> (es/read (:event-store ctx)
-                                     {:types #{:judge/score-emitted}
-                                      :tenant-id (:tenant-id ctx)})
-                            (into [])
-                            (group-by (juxt :sheet-id :tick-id)))]
-      (mapv (fn [event]
-              (let [scores (get judge-scores [(:sheet-id event) (:tick-id event)])]
-                (with-meta
-                  (cond-> (logic/clean-event-for-llm event)
-                    (seq scores)
-                    (assoc :judge-scores
-                           (mapv #(select-keys % [:judge-name :judge-config
-                                                  :score :feedback :dimensions
-                                                  :emitted-at])
-                                 scores)))
-                  {::raw event
-                   ::judge-node-ids (into #{} (keep :node-id) scores)})))
-            source-events)))))
+    :behavior (gather-behavior-window-facts ctx target-id)
+    (let [observations (target-observations ctx target-type target-id)]
+      (if (and (:cache ctx) (#{:node-type :tree-fingerprint} target-type))
+        (vec (indexed-facts ctx target-type target-id (partition-all 128 observations)))
+        (logic/observation-facts observations (window-scores ctx observations))))))
 
 (defn- gather-recent-tree-class-events
   "The :tree-class window as budgeted FACTS — see `gather-tree-class-window-facts`."
@@ -1125,7 +1131,7 @@
    `gather-learning-evidence`."
   [ctx target-type target-id]
   (budgeted-window ctx target-type target-id
-                   (gather-window-facts ctx target-type target-id)))
+                   (gather-window-facts ctx (window-type ctx target-type target-id) target-id)))
 
 (defn- run-completions
   "The node completions that make up one run, in event-store order: the
@@ -1143,43 +1149,24 @@
          (filter #(and (= sheet-id (:sheet-id %))
                        (or (nil? node-id) (= node-id (:node-id %))))))))
 
-(defn- node-record
-  "One node's recorded execution, values resolved VERBATIM through the value
-   log: its inputs, its outputs, its failure, whole."
-  [ctx completion]
-  (let [tenant-id (:tenant-id ctx)
-        tick-id (:tick-id completion)
-        legacy-inputs (into {} (remove (fn [[k _]] (and (keyword? k) (namespace k))))
-                            (when (map? (:inputs completion)) (:inputs completion)))
-        exec-context (into {} (filter (fn [[k _]] (and (keyword? k) (namespace k))))
-                           (when (map? (:inputs completion)) (:inputs completion)))
-        inputs (merge legacy-inputs
-                      (orc/value-log-resolve-reads ctx tenant-id tick-id completion))
-        outputs (orc/value-log-resolve-writes ctx tenant-id tick-id completion)]
-    (cond-> (select-keys completion [:node-id :node-type :status :duration-ms :error
-                                     :failure-kind :model-fallback :decision
-                                     :condition-answer :raw-response :read-keys])
-      (seq (:write-keys completion)) (assoc :write-keys (:write-keys completion))
-      (seq exec-context) (assoc :exec-context exec-context)
-      (seq inputs) (assoc :inputs inputs)
-      (seq outputs) (assoc :outputs outputs))))
-
 (defn- learning-run-candidate
   "Build one chosen run's candidate for fitting: its identity, class, full
    record (every node's recorded inputs and outputs in order, read verbatim
    from the store, with the judge's score and feedback), and — for a run that
    spans several nodes — the narrowed form."
-  [ctx target-type {:keys [index class]} fact]
+  [ctx target-type {:keys [index class]} fact shared-reader]
   (let [raw (::raw (meta fact))
         ref (logic/learning-run-ref target-type raw)
+        completions (run-completions ctx target-type raw ref)
+        read-values (or shared-reader (orc/value-log-completion-reader ctx completions))
         node-names (:node-names raw)
         nodes (mapv (fn [completion]
-                      (cond-> (node-record ctx completion)
+                      (cond-> (logic/learning-node-record completion (read-values completion))
                         (contains? node-names (:node-id completion))
                         (assoc :node-name (get node-names (:node-id completion)))
                         (and (= :workflow target-type) (not= (:sheet-id ref) (:sheet-id completion)))
                         (assoc :sheet-id (:sheet-id completion))))
-                    (run-completions ctx target-type raw ref))
+                    completions)
         status (or (:status fact) (get-in fact [:execution :status]))
         duration-ms (or (:duration-ms fact) (get-in fact [:execution :duration-ms]))
         record (cond-> {:class class
@@ -1233,8 +1220,8 @@
    values cannot be read or the model call cannot represent them; either way
    LOUD. `run-type` is the shape of the window's source events (a behaviour's window is of
    classifications, as a tree class's is)."
-  [ctx target-type run-type target-id c fact]
-  (let [built (try (learning-run-candidate ctx run-type c fact)
+  [ctx target-type run-type target-id c fact shared-reader]
+  (let [built (try (learning-run-candidate ctx run-type c fact shared-reader)
                    (catch Exception e
                      (u/log :ai.obney.orc.ontology.core.consolidator/learning-run-values-unavailable
                             :target-type target-type :target-id target-id
@@ -1269,6 +1256,10 @@
                       recorded values the model call cannot carry is left out
                       whole and recorded, with its reason.
 
+   Only raw node or tree execution facts supply a rolling baseline. Behaviour
+   assignments are classifications, and a behaviour UUID cannot match a string
+   tree fingerprint. Legacy string identities retain their bookend lookup.
+
    Also returns :budget-tokens, :predicted-prompt-tokens, :excluded-runs and
    :narrowed-runs. ONE durable :living-description/reflection-evidence-excluded
    record when anything was excluded or narrowed; nothing otherwise."
@@ -1278,29 +1269,33 @@
         summaries (when (= :workflow target-type) (workflow-summaries ctx target-id))
         constants (cond-> (logic/evidence-density-constants target-type)
                     summaries (update :overhead-chars + (count (pr-str summaries))))
-        run-type (if (behavior-target? ctx target-type target-id) :tree-class target-type)
+        source-type (window-type ctx target-type target-id)
+        run-type (if (= :behavior source-type) :tree-class target-type)
         read-cache (atom {})
-        select-window (if (= :workflow target-type)
+        indexed (when (and (:cache ctx) (#{:node-type :tree-fingerprint} source-type))
+                  (indexed-observation-window ctx source-type target-id constants budget))
+        facts (when-not (or indexed (= :workflow target-type))
+                (gather-window-facts ctx source-type target-id))
+        select-window (cond
+                        indexed (:select indexed)
+                        (= :workflow target-type)
                         (fn [tokens] (bounded-workflow-window ctx target-id constants tokens read-cache))
-                        (let [facts (gather-window-facts ctx target-type target-id)]
-                          (fn [tokens] (logic/select-evidence-window facts constants tokens))))
+                        :else (fn [tokens] (logic/select-evidence-window facts constants tokens)))
         counts (or (read-config ctx :learning-run-selection target-type target-id)
                    (if (logic/on-demand-request? ctx)
                      logic/default-on-demand-learning-run-counts
                      logic/default-learning-run-counts))
-        built-runs (atom {})
-        build-run (fn [selected {:keys [index class]}]
-                    (let [fact (nth selected index)
-                          ref (logic/learning-run-ref run-type (::raw (meta fact)))
-                          built (or (get @built-runs ref)
-                                    (let [built (build-learning-run ctx target-type run-type target-id {:index index :class class} fact)]
-                                      (swap! built-runs assoc ref built)
-                                      built))]
-                      (logic/learning-run-under-class built class index)))
+        build-runs (fn [selected chosen]
+                     (let [chosen-facts (mapv #(nth selected (:index %)) chosen)
+                           reader (when (#{:node-type :node-instance} run-type)
+                                    (orc/value-log-completion-reader ctx (mapv #(-> % meta ::raw) chosen-facts)))]
+                       (mapv (fn [choice fact]
+                               (build-learning-run ctx target-type run-type target-id choice fact reader))
+                             chosen chosen-facts)))
         {:keys [selected excluded chosen built fit facts-cap-tokens]}
         (logic/split-evidence-window
           {:select-window select-window
-           :build-runs (fn [selected chosen] (mapv #(build-run selected %) chosen))
+           :build-runs build-runs
            :counts counts
            :constants constants
            :budget budget
@@ -1342,92 +1337,28 @@
          :chosen-runs-narrowed (count narrowed-runs)
          :excluded-runs excluded-runs
          :narrowed-runs narrowed-runs}))
-    (cond-> {:recent-events selected
-             :learning-runs (:learning-runs fit)
-             :budget-tokens budget
-             :predicted-prompt-tokens (:predicted-prompt-tokens fit)
-             :predicted-prompt-chars (:predicted-prompt-chars fit)
-             :excluded-runs excluded-runs
-             :narrowed-runs narrowed-runs}
-      summaries (merge summaries))))
+    (with-meta
+      (cond-> {:recent-events selected
+               :learning-runs (:learning-runs fit)
+               :budget-tokens budget
+               :predicted-prompt-tokens (:predicted-prompt-tokens fit)
+               :predicted-prompt-chars (:predicted-prompt-chars fit)
+               :excluded-runs excluded-runs
+               :narrowed-runs narrowed-runs}
+        summaries (merge summaries))
+      (cond
+        indexed {::aggregate (:aggregate indexed)}
+        (= :tree-class source-type) (meta facts)
+        (and (= :behavior source-type) (uuid? target-id)) (assoc (meta facts) ::aggregate nil)
+        (#{:node-type :tree-fingerprint} source-type)
+        {::aggregate (logic/rolling-metrics-of target-type target-id (mapv #(-> % meta ::raw) facts))}))))
 
 (defn- tree-class-aggregate-metrics
-  "C-Loop-1: build the cross-observation baseline for a :tree-class
-   target. Scans the event store for all task-classified events
-   assigned to this class plus their joined execution outcomes.
-
-   Returns:
-     :total-assignments    — count of task-classified events
-     :success-count        — executions completed with :success status
-     :failure-count        — executions completed with :failure status
-     :distinct-tree-shapes — count of distinct tree-fingerprints across
-                              executions assigned to this class
-
-   The LLM compares the recent-window's success rate against this
-   baseline to grade whether a trend is consistent + substantial enough
-   to update the description, per LIVING-DESCRIPTIONS.md's aggregate-
-   plus-delta safeguard.
-
-   RR-23: `task-classifieds` is scoped by the `[:description-target
-   target-id]` tag it already carries. Executions and judge scores are
-   then read ONCE PER OCCURRENCE PAIR, scoped by `[:source-tick tick]`
-   (bookends) and `[:tick tick]` (judge scores), instead of two type-wide
-   tenant scans filtered in memory — cost is now proportional to this
-   class's occurrence count. `:source-sheet-id`/`:sheet-id` stay
-   defensive filters (tag narrows, filter decides); a bookend predating
-   RR-23's `:source-tick` tag is invisible to the scoped read, same as it
-   was already excluded by the pre-existing `occurrence-pairs` filter
-   whenever it lacked `:source-sheet-id`/`:source-tick-id` entirely — no
-   caller here needs legacy replay, so no opt-in fallback is wired."
+  "Standalone baseline readers need no iteration records or payloads."
   [ctx target-id]
-  (let [task-classifieds (->> (es/read (:event-store ctx)
-                                       {:types (names/name-types :classification/task-classified)
-                                        :tenant-id (:tenant-id ctx)
-                                        :tags #{[:description-target target-id]}})
-                              (into [])
-                              (filter #(= target-id (:assigned-tree-id %)))
-                              (origin-free ctx))
-        occurrence-pairs (into #{}
-                               (map (juxt :source-sheet-id :source-tick-id))
-                               task-classifieds)
-        relevant-execs (into []
-                             (mapcat (fn [[sheet tick]]
-                                       (when (and sheet tick)
-                                         (->> (es/read (:event-store ctx)
-                                                       {:types #{:sheet/rlm-tree-execution-completed}
-                                                        :tenant-id (:tenant-id ctx)
-                                                        :tags #{[:source-tick tick]}})
-                                              (into [])
-                                              (filter #(= sheet (:source-sheet-id %)))))))
-                             occurrence-pairs)
-        success-count (count (filter #(= :success (:status %)) relevant-execs))
-        failure-count (count (filter #(= :failure (:status %)) relevant-execs))
-        distinct-shapes (->> relevant-execs
-                             (keep :tree-fingerprint)
-                             distinct
-                             count)
-        relevant-judge-scores (into []
-                                    (mapcat (fn [[sheet tick]]
-                                              (when (and sheet tick)
-                                                (->> (es/read (:event-store ctx)
-                                                              {:types #{:judge/score-emitted}
-                                                               :tenant-id (:tenant-id ctx)
-                                                               :tags #{[:tick tick]}})
-                                                     (into [])
-                                                     (filter #(= sheet (:sheet-id %)))))))
-                                    occurrence-pairs)
-        judge-averages (when (seq relevant-judge-scores)
-                         (into {}
-                               (map (fn [[judge-name entries]]
-                                      [judge-name
-                                       (/ (reduce + 0.0 (map :score entries))
-                                          (double (count entries)))]))
-                               (group-by :judge-name relevant-judge-scores)))]
-    (cond-> {:total-assignments (count task-classifieds)
-             :success-count success-count
-             :failure-count failure-count
-             :distinct-tree-shapes distinct-shapes}
-      judge-averages (assoc :judge-averages judge-averages))))
+  (let [assignments (class-assignments ctx target-id)
+        {:keys [executions scores]} (classified-occurrences ctx assignments)]
+    (logic/classified-baseline assignments executions scores)))
 
 (defn- origin-free-rolling-metrics
   "The cross-sheet baseline of a :node-type or :tree-fingerprint target, over the
@@ -1435,12 +1366,7 @@
    optimization are not in it. Same shape as the rolling-metrics read model's
    entry for the target, or nil when no observation remains."
   [ctx target-type target-id]
-  (let [event-type (logic/source-event-type-for-target target-type)
-        events (->> (es/read (:event-store ctx) {:types (names/name-types event-type) :tenant-id (:tenant-id ctx)})
-                    (into [])
-                    (filter #(logic/event-matches-target? target-type target-id %))
-                    (origin-free ctx))]
-    (logic/rolling-metrics-of target-type target-id events)))
+  (logic/rolling-metrics-of target-type target-id (target-observations ctx target-type target-id)))
 
 (defn- gather-aggregate-metrics
   "Pull accumulated metrics for this target from C-2a-2's cross-sheet
@@ -1676,7 +1602,9 @@
         claims (read-models/learning-claims context target-type target-id)
         evidence (gather-learning-evidence context target-type target-id)
         {recent-events :recent-events learning-runs :learning-runs} evidence
-        aggregate-metrics (gather-aggregate-metrics context target-type target-id)
+        aggregate-metrics (if (contains? (meta evidence) ::aggregate)
+                            (::aggregate (meta evidence))
+                            (gather-aggregate-metrics context target-type target-id))
         recent-vs-historical-delta (logic/compute-delta aggregate-metrics recent-events)
         structural-context (logic/gather-structural-context context target-type target-id)
         episodes (logic/evidence-window-episodes recent-events)
@@ -1685,7 +1613,9 @@
         output-mode (logic/consolidator-output-mode context)
         kind (logic/claim-target-kind target-type
                                       (read-models/learning-current-description context target-type target-id))
-        judged-window? (boolean (some #(seq (queries/judge-evidence-for-occurrence context %)) episodes))
+        judged-window? (if-let [judged (::judged-pairs (meta evidence))]
+                         (boolean (some judged episodes))
+                         (boolean (some #(seq (queries/judge-evidence-for-occurrence context %)) episodes)))
         sheet-id (orc/build-workflow! context (logic/claim-reflection-workflow model output-mode kind
                                                                                (not judged-window?)))
         exec-result (logic/execute-reflection context sheet-id

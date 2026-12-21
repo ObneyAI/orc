@@ -702,6 +702,9 @@ contract ProviderAttemptObservation {
         -- start event, tenant, sheet, tick, node and execution context. Internal
         -- retries have distinct invocation identities and attempt ordinals;
         -- identical parallel content is never used to infer ownership.
+        -- An exact ordered start ID needs only its matching fact. A preceding
+        -- event, a start belonging to a different run and a non-start event
+        -- cannot establish ownership. Older unordered IDs remain readable.
     @invariant DurableAttemptLifecycle
         -- Start is recorded before provider dispatch; the returned outcome is
         -- recorded before any retry. A matching duplicate transition is idempotent;
@@ -914,6 +917,13 @@ contract DelegationBoundary {
         -- keys that would supply the same child input are rejected when the
         -- workflow is built, never silently collapsed into one.
 
+    @invariant DelegateDeliveryIsIdempotent
+        -- A completed child is applied at most once to the same parent tick
+        -- and execution context. A different iteration or mapped visit remains
+        -- eligible. A repeated delivery checks only new completion evidence
+        -- after rebuilding its view, including any competing completion between
+        -- the read and the guarded append. Historic completions need no new tag.
+
     @invariant DelegateOutputsSatisfyParentContract
         -- A value a delegated child hands back is written to the parent only
         -- when it satisfies the parent's declared contract for that key. A value
@@ -930,6 +940,14 @@ contract DelegationBoundary {
         -- present, as do false and zero. A missing or dangling value source
         -- cannot manufacture a null value. Seeded inputs and nested delegated
         -- or generated executions follow the same rule.
+        -- When a mapped child has no explicit read source, the inputs on
+        -- its own durable start identify values forwarded by earlier steps.
+        -- Only declared reads from that tick, node and iteration may be
+        -- returned. A sibling's latest write is never a substitute.
+        -- Discover and read siblings in bounded groups. A group contains at
+        -- most 128 requested tag values and never unrelated tenants or ticks.
+        -- Result delivery uses the already loaded root evidence and preserves
+        -- child identity and per-node details even when reads are grouped.
 
     @invariant AssessmentWorkIsMarked
         -- An execution started to perform an assessment, and every execution it
@@ -943,6 +961,9 @@ contract DelegationBoundary {
         -- from the execution's own usage, with every provider call counted
         -- exactly once even where a node's own reported usage already folds in
         -- the usage of executions it started.
+        -- Group completion reads over the requested family only. Retain
+        -- usage fields for totals, without collecting each completion's
+        -- full payload. No other family's charges can enter the sum.
 }
 
 contract WorkflowDefinitionConstruction {
@@ -951,6 +972,13 @@ contract WorkflowDefinitionConstruction {
     @invariant AtomicDefinitionBuild
         -- A complete workflow definition is validated before any authoring
         -- state changes. An invalid definition leaves no partial workflow.
+
+    @invariant AuthoredWorkflowMetadata
+        -- A metadata request describes the named workflow's authored nodes
+        -- and capabilities in the requesting tenant. Supplied problem types
+        -- take precedence. Otherwise the workflow's nodes and blackboard
+        -- declarations inform the suggested types. Earlier runs do not change
+        -- the description. A missing workflow yields no saved metadata.
 
     @invariant DeterministicDefinitionIdentity
         -- Rebuilding an unchanged named definition preserves workflow identity
@@ -1027,12 +1055,41 @@ contract ExecutionDurability {
         -- outcomes and terminal workflow outcomes each leave independently
         -- durable evidence before execution advances beyond that boundary.
 
+    @invariant SupervisedWorkerLifetime
+        -- When the host supervises node work, a terminal result or request
+        -- to interrupt a worker does not release its access to storage.
+        -- The host can deliver the result immediately. Shutdown keeps the
+        -- store and cache available until each admitted worker finishes
+        -- handling its result or failure. Work refused during shutdown
+        -- cannot access either resource. A late return cannot replace the
+        -- outcome of a cancelled or timed-out execution. Cancellation
+        -- before worker entry leaves no running owner to renew the lease.
+        -- Queued lease checks and independent renewal tasks obey the
+        -- same shutdown boundary. If dispatch fails before a worker starts,
+        -- the original failure propagates. The abandoned start stops
+        -- renewing without removing a newer start for the same visit.
+        -- Shutdown can retire a delegate's local wait for its child,
+        -- even if recovery replaced the observer. It does not cancel
+        -- either execution, invent a terminal result, or unregister
+        -- a replacement observer. Other admitted work still drains.
+
     @invariant EphemeralEvaluationIsNarrow
         -- Only built-in static conditions, deterministic routing, sequence or
         -- fallback advancement, and status propagation derived from completed
         -- children may be evaluated ephemerally. Parallel and map-each
         -- coordination, model-backed conditions, delegates, researcher nodes,
         -- and consumer-supplied code are not implicitly pure and remain durable.
+
+    @invariant CrossSheetRollingMetrics
+        -- A node type or tree fingerprint accumulates its completions
+        -- across the tenant's workflows, with independent durations,
+        -- outcomes and recent history. Inspecting one key cannot hide
+        -- another key's intervening completions, including after restart.
+
+    @invariant RoutingBelongsToOneExecution
+        -- A shared budget can index a descendant start under an ancestor.
+        -- Only evidence owned by the executing tick and iteration may advance
+        -- or suppress a routing step, even for the same workflow and node.
 
     @invariant EphemeralInputsAreReplayable
         -- Ephemeral evaluation reads only the immutable workflow version and
@@ -1057,6 +1114,78 @@ contract ExecutionDurability {
         -- since the preceding boundary. Inspection distinguishes such summaries
         -- from independently durable node executions without presenting either
         -- as the other.
+
+    @invariant ExecutionDefinitionIsolation
+        -- A new run starts from the authored definition. A previous attempt's
+        -- status and error remain visible in the live node view and its own
+        -- history. They are not instructions or starting state for a new run.
+        -- Replaying a saved run uses the snapshot it actually recorded.
+        -- A live blackboard joins to its own recorded start. That exact
+        -- start may serve immutable workflow structure. Cancellation, current
+        -- routing and mutable values still require current evidence.
+        -- A shared budget can put child starts in the parent's history.
+        -- Reading a settled workflow definition requires only its own
+        -- recorded structure. Another run's definition is never its input.
+        -- When the workflow's projection cache is available, each check
+        -- of authored nodes advances through the history already examined,
+        -- even when no edits occurred. A later edit changes the next draft
+        -- execution without changing any previously captured definition.
+        -- A request for one published version continues from the previous
+        -- version check, including a check that saw no publication. The
+        -- requested snapshot remains distinct from newer publications.
+        -- Draft execution uses the latest values and declarations in its
+        -- own sheet. A warm lookup skips previously checked edits. Explicit
+        -- inputs still take precedence and never change the saved draft.
+
+    @invariant TerminalWorkingState
+        -- A finished execution can release its in-memory working projections
+        -- without changing durable values, trace detail, late revisions or
+        -- recovery. A running iteration keeps its progress. Release never
+        -- invalidates another tenant, owner or active execution.
+
+    @invariant TerminalTracePublication
+        -- A running root continues its execution without publishing a terminal
+        -- trace. A terminal trace may contain unfinished nodes. Unchanged
+        -- redelivery needs no second write. A saved trace that demonstrably
+        -- covers the current evidence needs no second assembly. Earlier
+        -- traces without this proof can still replay and refresh. Storage
+        -- faults remain observable.
+
+    @invariant FinalRoutingCommit
+        -- When the final routing steps are known at completion, the guarded
+        -- append records completion followed by those steps in one transaction.
+        -- Every reader can see both facts before first publication. A rejected
+        -- completion cannot append its own second routing summary. Older
+        -- separate appends and independently late evidence can still refresh
+        -- the original trace. A running iteration still schedules its successor.
+
+    @invariant CompletionBelongsToOneIteration
+        -- Only the root's completion route can finish a durable root leaf.
+        -- Replaying a closed iteration cannot advance a later iteration or
+        -- spend its remaining budget. An open iteration can still finish.
+
+    @invariant TraceParentsBelongToTheSameVisit
+        -- Children retain their recorded parent instance for their own
+        -- mapped item and iteration. A missing parent stays unresolved until
+        -- its own evidence arrives. A summary from another iteration cannot
+        -- replace it. Historical traces remain readable as stored. Fresh
+        -- evidence can repair a mistaken link only with durable proof.
+
+    @invariant CompletionUsesRecordedKeys
+        -- Completion names exactly the keys written or referenced by the run
+        -- in blackboard order. A declaration alone contributes no output.
+        -- The set of names is available without refetching value payloads.
+
+    @invariant BorrowedProfilesUseRecordedSources
+        -- A child trace reports the input profiles supplied by its recorded
+        -- parent, including forwarded inputs and historical value aliases.
+        -- A single exact pointer can be resolved directly. Shared histories
+        -- are read once per source run. Inspection need not open value files.
+
+    @invariant TraceUsesOneEvidenceBoundary
+        -- A trace's output profile, recorded nodes and source position
+        -- describe the same prefix of the execution. A concurrent write
+        -- beyond that prefix must still be eligible for a later refresh.
 
     @invariant TraceRefreshNeverRegresses
         -- Each execution publishes exactly one durable trace-creation fact.
@@ -1152,6 +1281,15 @@ contract CheckpointedResearcherExecution {
         -- same workflow execution. Completed ancestors and siblings are not
         -- re-executed merely because the researcher requires another quantum.
 
+    @invariant OneFrontierPerResearcherStart
+        -- A delivery can claim only the frontier that its durable start
+        -- authorizes. Redelivery after a checkpoint, yield or completion
+        -- cannot take the next epoch or dispatch another effect. A new
+        -- successor start or an explicit recovery can still acquire its
+        -- own epoch. This also holds for starts without an explicit epoch.
+        -- A failed claim can fail the campaign only for a start that still
+        -- has authority to claim it. A stale worker cannot fail its successor.
+
     @invariant ExternalBoundariesAdvanceTheFrontier
         -- Provider responses, inline provider primitives, inline tool outcomes,
         -- behavior mints and generated child-tree outcomes each become durable
@@ -1165,6 +1303,19 @@ contract CheckpointedResearcherExecution {
         -- an iteration completes and is never rewritten. Neither is reconstructed
         -- from the other, and the durable cost of a campaign grows in proportion
         -- to its iterations rather than to their square.
+
+    @invariant IncrementalResearcherResume
+        -- Continuing a campaign reuses the committed attempt identities and
+        -- the facts needed to verify its current sandbox. Repeated inspection
+        -- advances from the last observed event. A verified full snapshot
+        -- supersedes its predecessors. A missing or corrupt required delta
+        -- remains an error. Cancellation and concurrent claims still govern
+        -- the atomic commit of the next iteration. When a projection covers
+        -- multiple campaigns it keeps each tick and node independent.
+        -- A reader without a cache can still inspect the requested campaign.
+        -- Cache round trips cannot change sandbox values or invalidate their
+        -- recorded hashes. A self-contained older state supersedes earlier
+        -- states of the same format without dropping required verification.
 
     @invariant GeneratedCodeIsDurableEvidence
         -- Code a campaign writes, including code inside a tree it emits, is

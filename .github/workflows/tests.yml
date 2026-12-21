@@ -66,6 +66,16 @@ jobs:
             (when-not (clojure.test/successful? result)
               (throw (ex-info "Development-only brick tests failed" result))))'
 
+      - name: Check Grain read and write budgets on SQLite
+        env:
+          ORC_CHECK_READ_BUDGETS: '1'
+          ORC_PROFILE_READ_BYTES: '1'
+        run: |
+          clojure -J-Xmx2g -M:dev:test development/bench/grain_reads.clj 16 32 64 128
+          clojure -J-Xmx1500m -M:dev:test development/bench/seed_history.clj "$RUNNER_TEMP/orc-history" 1000
+          clojure -J-Xmx1500m -M:dev:test development/bench/workload_matrix.clj "$RUNNER_TEMP/orc-history"
+          clojure -J-Xmx1800m -M:dev:test development/bench/learning_reads.clj
+
   deterministic-tests:
     name: ORC test suites
     runs-on: ubuntu-latest

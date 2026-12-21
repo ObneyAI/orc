@@ -304,7 +304,7 @@
               execute (fn [ctx sheet tick item]
                         (orc/execute ctx sheet {:request {:item-id item :question "Assess only this tenant's item"}}
                           :tick-id tick :timeout-ms 60000 :max-ticks 1 :llm-call-budget 2))]
-          (reset! poller (tp/start-tenant-poller
+          (reset! poller (h/start-test-tenant-poller
                           {:event-store (:event-store base) :tenant-ids #{tenant-a tenant-b}
                            :context base :poll-interval-ms 10}))
           (is (= sheet-a sheet-b) "Deterministic sheet names collide intentionally across tenants")

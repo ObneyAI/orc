@@ -52,7 +52,7 @@
 (def ^:private shapes
   [[:sequence [:llm {:reads [:doc] :writes [:summary]}] [:final {:keys [:summary]}]]
    [:sequence [:llm {:reads [:doc] :writes [:notes]}] [:llm {:reads [:notes] :writes [:summary]}] [:final {:keys [:summary]}]]
-   [:sequence [:code {:reads [:doc] :writes [:summary] :fn (fn [x] x)}] [:final {:keys [:summary]}]]])
+   [:sequence [:code {:reads [:doc] :writes [:summary] :fn '(fn [x] x)}] [:final {:keys [:summary]}]]])
 
 (defn- campaign!
   "A classified campaign for `class` with `n-bookends` Phase-2 executions (last one
@@ -63,12 +63,13 @@
           {:source-sheet-id sheet :source-tick-id tick :source-node-id node :assigned-tree-id class
            :confidence 0.95 :top-candidates [] :reasoning "rr23" :was-fresh-mint? false})
     (dotimes [i n-bookends]
-      (let [tree (nth shapes (mod i 3))]
-        (cmd! ctx :sheet/record-rlm-tree-execution-completion
-              {:sheet-id (random-uuid) :tick-id (random-uuid) :trajectory [] :total-usage {:total-tokens 0}
-               :status (if (= i (dec n-bookends)) :success :failure) :duration-ms 1
-               :tree-fingerprint (logic/fingerprint tree) :generated-tree tree :generated-tree-source (pr-str tree)
-               :source-sheet-id sheet :source-tick-id tick})))
+      (let [tree (nth shapes (mod i 3))
+            result (cmd! ctx :sheet/record-rlm-tree-execution-completion
+                         {:sheet-id (random-uuid) :tick-id (random-uuid) :trajectory [] :total-usage {:total-tokens 0}
+                          :status (if (= i (dec n-bookends)) :success :failure) :duration-ms 1
+                          :tree-fingerprint (logic/fingerprint tree) :generated-tree tree :generated-tree-source (pr-str tree)
+                          :source-sheet-id sheet :source-tick-id tick})]
+        (is (seq (:command-result/events result)) (pr-str result))))
     (cmd! ctx :evaluation/record-judge-score
           {:sheet-id sheet :tick-id tick :node-id node :judge-name "quality" :judge-config {}
            :score score :feedback "rr23" :dimensions []})
@@ -186,3 +187,63 @@
       (is (= (:promotion small) (:promotion large)) "promotion path reads do not grow with unrelated events")
       (is (= (:reflection small) (:reflection large)) "reflection gather reads do not grow with unrelated events")
       (is (= (:coherence small) (:coherence large)) "coherence measure reads do not grow with unrelated events"))))
+
+(deftest harvest-batches-mixed-history-and-replays-untagged-bookends-once
+  (with-ctx [ctx]
+    (let [class (random-uuid)
+          append! es/append
+          old-bookend (fn [e]
+                        (if (= :sheet/rlm-tree-execution-completed (:event/type e))
+                          (update e :event/tags disj [:source-tick (:source-tick-id e)])
+                          e))
+          requests (atom [])
+          read! es/read
+          observe (fn [store args]
+                    (let [queries (if (vector? args) args [args])]
+                      (when (some #(contains? (:types %) :sheet/rlm-tree-execution-completed) queries)
+                        (swap! requests conj queries)))
+                    (read! store args))
+          coherence (fn [legacy?]
+                      (with-redefs [es/read observe]
+                        (queries/winning-shape-coherence ctx class {:max-shapes-ratio 1.0
+                                                                    :legacy-replay? legacy?})))]
+      (with-redefs [es/append (fn [store args] (append! store (update args :events #(mapv old-bookend %))))]
+        (campaign! ctx class 1 :success 0.2)
+        (campaign! ctx class 2 :success 0.5))
+      (campaign! ctx class 3 :success 0.9)
+      (campaign! ctx class 2 :failure 0.1)
+      (campaign! ctx (random-uuid) 2 :success 0.7)
+      (let [scoped (coherence false)]
+        (is (= [3 1 1] (mapv scoped [:successful-campaigns :successful-shape-observations :distinct-successful-shapes])))
+        (is (= [3] (mapv count @requests)))
+        (is (every? #(and (= (:tenant-id ctx) (:tenant-id %)) (seq (:tags %))) (mapcat identity @requests))))
+      (reset! requests [])
+      (let [legacy (coherence true)
+            reference (ref-winning-shape-coherence ctx class)]
+        (is (= reference (select-keys legacy (keys reference))))
+        (is (= [3 3 3] (mapv legacy [:successful-campaigns :successful-shape-observations :distinct-successful-shapes])))
+        (is (= [3 1] (mapv count @requests)))
+        (is (= 1 (count (remove :tags (mapcat identity @requests)))))))))
+
+(deftest occurrence-means-are-batched-in-verdict-order
+  (with-ctx [ctx]
+    (let [class (random-uuid)
+          [sheet tick node] (campaign! ctx class 1 :success 0.75)
+          requests (atom [])
+          read! es/read]
+      (campaign! ctx (random-uuid) 1 :success 0.9)
+      (campaign! ctx class 2 :failure 0.2)
+      (campaign! ctx class 1 :success 0.95)
+      (is (seq (:command-result/events
+                 (cmd! ctx :evaluation/record-judge-score
+                       {:sheet-id sheet :tick-id tick :node-id node
+                        :judge-name "rationale" :judge-config {} :score 0.25
+                        :feedback "late score" :dimensions []}))))
+      (with-redefs [es/read (fn [store q]
+                              (let [qs (if (vector? q) q [q])]
+                                (when (some #(contains? (:types %) :judge/score-emitted) qs)
+                                  (swap! requests conj qs)))
+                              (read! store q))]
+        (is (= [0.5 0.2 0.95] (queries/occurrence-scores ctx class))))
+      (is (= [3] (mapv count @requests)))
+      (is (every? #(and (= (:tenant-id ctx) (:tenant-id %)) (seq (:tags %))) (mapcat identity @requests))))))

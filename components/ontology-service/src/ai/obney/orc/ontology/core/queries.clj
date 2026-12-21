@@ -790,59 +790,38 @@
        (map (juxt :source-sheet-id :source-tick-id))
        (into #{})))
 
-(defn- winning-shape-bookends
-  "RR-23: this `pair`'s (`[source-sheet-id source-tick-id]`) Phase-2 bookends,
-   scoped by the `[:source-tick source-tick-id]` tag `record-rlm-tree-
-   execution-completion` now writes at its emit site — a targeted read
-   instead of a type-wide tenant scan. `:source-sheet-id` stays a defensive
-   filter (tag narrows, filter decides).
+(defn reduce-scoped-evidence
+  "Reduce a bounded set of Grain queries at a time. Each distinct tick or
+   campaign belongs to one batch, preserving durable order within it."
+  [{:keys [event-store tenant-id]} type scopes step initial]
+  (reduce (fn [state batch]
+            (let [queries (mapv #(hash-map :tenant-id tenant-id :types #{type} :tags %) batch)
+                  result (es/read event-store queries)]
+              (when (:cognitect.anomalies/category result)
+                (throw (ex-info "Unable to read learning evidence" (assoc result :type type))))
+              (reduce step state result)))
+          initial (partition-all 128 (distinct scopes))))
 
-   Legacy replay: a bookend written BEFORE this slice landed carries no
-   `:source-tick` tag and is invisible to the scoped read above. Correctness
-   for such pre-existing stores is opt-in only (`legacy-replay?`), never the
-   default — falling back to a full type scan on every call would restore
-   exactly the O(store) cost this slice removes. When opted in and the
-   scoped read finds nothing, fall back once to the old unscoped scan
-   filtered by `pair`."
-  [ctx pair legacy-replay?]
-  (let [[sheet tick] pair
-        scoped (->> (es/read (:event-store ctx)
-                             {:types #{:sheet/rlm-tree-execution-completed}
-                              :tenant-id (:tenant-id ctx)
-                              :tags #{[:source-tick tick]}})
-                    (into [])
-                    (filter #(= sheet (:source-sheet-id %))))]
-    (if (and legacy-replay? (empty? scoped))
-      (->> (es/read (:event-store ctx)
-                    {:types #{:sheet/rlm-tree-execution-completed}
-                     :tenant-id (:tenant-id ctx)})
-           (into [])
-           (filter #(and (= sheet (:source-sheet-id %)) (= tick (:source-tick-id %)))))
+(defn- winning-shapes
+  "Only explicit legacy replay may read pre-tag bookends. Stream that event
+   type once across all missing campaigns, keeping just the winning shapes."
+  [ctx pairs legacy-replay?]
+  (let [type :sheet/rlm-tree-execution-completed
+        scopes (map (fn [[_ tick]] #{[:source-tick tick]}) pairs)
+        scoped (reduce-scoped-evidence ctx type scopes (logic/winning-shape-reducer pairs) {})
+        missing (when legacy-replay? (set/difference pairs (set (keys scoped))))]
+    (if (seq missing)
+      (let [result (es/read (:event-store ctx) {:types #{type} :tenant-id (:tenant-id ctx)})]
+        (when (:cognitect.anomalies/category result)
+          (throw (ex-info "Unable to replay historical bookends" result)))
+        (reduce (logic/winning-shape-reducer missing) scoped result))
       scoped)))
-
-(defn- winning-shape
-  "RR-21 + RR-23: the fingerprint of the LAST `:status :success` Phase-2
-   bookend, in durable event order, among `pair`'s bookends (see
-   `winning-shape-bookends`) — the winning shape that carried that
-   successful campaign to success. Shapes the campaign abandoned earlier
-   (failed bookends, or earlier success bookends superseded by a later one)
-   are process evidence, never winning shapes. nil when the campaign has no
-   success bookend at all — it solved by direct tool call, or the (non-nil)
-   fingerprint field is simply absent — which is exactly the 'successful
-   campaign with no recorded shape' case: it contributes to
-   `:successful-campaigns` but not to `:successful-shape-observations`."
-  [ctx pair legacy-replay?]
-  (->> (winning-shape-bookends ctx pair legacy-replay?)
-       (filter #(and (= pair [(:source-sheet-id %) (:source-tick-id %)])
-                     (= :success (:status %))))
-       last
-       :tree-fingerprint))
 
 (defn winning-shape-coherence
   "RR-21 (rule ReportSuccessfulShapeCoherence, dossier G11): the ratified
    coherence measure — distinct successful terminal shapes divided by
    successful campaigns, ONE winning shape per successful campaign (the
-   terminal `:success` bookend in durable order; see `winning-shape`).
+   terminal `:success` bookend in durable order, see `winning-shapes`).
    Replaces the never-witnessed all-trees `distinct-tree-shapes` measure
    (retired from harvest; the consolidator keeps its own independent
    descriptive aggregate for reflection).
@@ -862,22 +841,17 @@
    by `maybe-harvest!`'s live (non-durable) gate check, which has no single
    occurrence identity to be 'as of'.
 
-   RR-23: bookends are read PER PAIR, scoped by `[:source-tick source-tick-
-   id]` (see `winning-shape-bookends`), instead of one type-wide tenant
-   scan — cost no longer grows with other classes' bookends. `config`'s
-   optional `:legacy-replay?` (default false/absent — never on by default)
-   opts every pair's read into a one-time unscoped fallback when its
-   scoped read is empty, for stores holding bookends written before this
-   slice; `default-harvest-config` does not set it, so the live gate stays
-   tag-scoped-only unless a caller explicitly asks for legacy replay."
+   RR-23 groups the source tick tags into bounded batches. The optional
+   `:legacy-replay?` setting enables a single fallback over pre-tag history
+   for all campaigns missing a scoped bookend. The default stays tag-scoped."
   ([ctx class-id] (winning-shape-coherence ctx class-id logic/default-harvest-config nil))
   ([ctx class-id config] (winning-shape-coherence ctx class-id config nil))
   ([ctx class-id {:keys [max-shapes-ratio legacy-replay?]} upper-bound-event-id]
    (let [pairs (successful-verdict-pairs ctx class-id upper-bound-event-id)
          successful-campaigns (count pairs)
-         winning-shapes (into [] (keep #(winning-shape ctx % legacy-replay?)) pairs)
-         successful-shape-observations (count winning-shapes)
-         distinct-successful-shapes (count (distinct winning-shapes))
+         shapes (keep identity (vals (winning-shapes ctx pairs legacy-replay?)))
+         successful-shape-observations (count shapes)
+         distinct-successful-shapes (count (distinct shapes))
          measurable? (and (pos? successful-campaigns) (pos? successful-shape-observations))
          ratio (when measurable? (/ distinct-successful-shapes successful-campaigns))]
      {:successful-campaigns successful-campaigns
@@ -912,34 +886,18 @@
 
    RR-23: the occurrence scan is scoped by `[:description-target class-id]`
    (the tag `:harvest/tree-class-occurrence-recorded` already carries).
-   Judge scores are then read ONCE PER OCCURRENCE, scoped by
-   `[:tick tick-id]` (the tag `:judge/score-emitted` already carries), in
-   place of one type-wide scan over the tenant's fastest-growing event type
-   grouped in memory — cost is now proportional to this class's occurrence
-   count, not the store's total score count. `:sheet-id` stays a defensive
-   filter (tick alone already names one occurrence; tag narrows, filter
-   decides)."
+   Read the judge scores in bounded batches of distinct tick tags. Fold
+   scores per sheet and tick, then emit means in the original verdict order."
   [ctx class-id]
-  (let [ordered-occurrences (->> (es/read (:event-store ctx)
-                                          {:types (names/name-types :harvest/tree-class-occurrence-recorded)
-                                           :tenant-id (:tenant-id ctx)
-                                           :tags #{[:description-target class-id]}})
-                                 (into [])
-                                 (filter #(= class-id (:assigned-tree-id %)))
-                                 (map (juxt :source-sheet-id :source-tick-id))
-                                 (distinct))]
-    (into []
-          (keep (fn [[sheet tick]]
-                  (let [scores (->> (es/read (:event-store ctx)
-                                             {:types #{:judge/score-emitted}
-                                              :tenant-id (:tenant-id ctx)
-                                              :tags #{[:tick tick]}})
-                                    (into [])
-                                    (filter #(and (number? (:score %)) (= sheet (:sheet-id %)))))]
-                    (when (seq scores)
-                      (/ (reduce + 0.0 (map :score scores))
-                         (double (count scores)))))))
-          ordered-occurrences)))
+  (let [ordered (distinct (map (juxt :source-sheet-id :source-tick-id)
+                               (class-occurrences-through ctx class-id nil)))
+        scores (reduce-scoped-evidence ctx :judge/score-emitted
+                                       (map (fn [[_ tick]] #{[:tick tick]}) ordered)
+                                       logic/occurrence-score-totals {})]
+    (into [] (keep (fn [pair]
+                     (when-let [[sum n] (get scores pair)]
+                       (/ sum (double n)))))
+          ordered)))
 
 (defn- latest-classified-behavior-id
   "The top behavior-id from the most-recent task-classified event for this

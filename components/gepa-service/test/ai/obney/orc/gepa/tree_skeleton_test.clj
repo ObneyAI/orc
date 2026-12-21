@@ -5,6 +5,8 @@
    reply is computed from the request, and the metric is a deterministic custom
    function. Facts are asserted by reading GEPA's events and read model back."
   (:require [ai.obney.grain.time.interface :as time]
+            [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.orc.gepa.core.commands :as commands]
             [ai.obney.orc.gepa.core.logic :as logic]
             [ai.obney.orc.gepa.core.read-models :as rm]
             [ai.obney.orc.gepa.core.todo-processors :as processors]
@@ -682,7 +684,13 @@
 
 (deftest a-proposal-records-the-run-that-holds-its-prompt-and-reply
   (with-world [ctx sheet-id provider] {:proposal improving}
-    (let [result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
+    (let [reads (atom [])
+          caller (Thread/currentThread)
+          read! es/read
+          observe! (fn [store q]
+                     (when (= caller (Thread/currentThread)) (swap! reads conj q))
+                     (read! store q))
+          result (optimize! ctx sheet-id {:trainset (mapv row [1 2 3]) :valset (mapv row [4 5 6 7])
                                           :config {:max-metric-calls 5 :reflection-minibatch-size 3}})
           [call] (gepa-events ctx (:optimization-id result) :gepa/proposer-call-completed)
           model-calls (filterv #(and (= :sheet/node-execution-completed (:event/type %))
@@ -695,6 +703,29 @@
       (is (uuid? (:proposal-node-id call)))
       (is (seq model-calls) "the reference names a recorded model call of the proposal step")
       (is (every? #(= (:model call) (:model %)) model-calls))
+      (with-redefs [es/read observe!]
+        (is (:gepa-proposed?
+             (processors/tree-mark-proposed
+              (assoc ctx :tick-id (:proposal-tick-id call)
+                     :inputs {:gepa-optimization-id (:optimization-id result)
+                              :gepa-round-index 0 :new-instruction (:response call)})))))
+      (let [provenance-reads (filter #(= #{:sheet/node-execution-completed} (:types %)) @reads)]
+        (is (some #(= #{[:tick (:proposal-tick-id call)]} (:tags %)) provenance-reads))
+        (is (every? #(seq (:tags %)) provenance-reads)))
+      (let [retry (assoc (select-keys call [:optimization-id :parent-candidate-id :component :call-id
+                                            :provider :model :usage :response :response-sha256])
+                         :command/name :gepa/record-proposer-call)]
+        (is (get-in (command! ctx retry) [:command/result :reused?]))
+        (reset! reads [])
+        (with-redefs [es/read observe!]
+          (is (get-in (command! ctx retry) [:command/result :reused?])))
+        (is (not-any? #(and (= #{:gepa/proposer-call-completed} (:types %))
+                            (not (:after %)) (not (:tags %))) @reads)))
+      (reset! reads [])
+      (with-redefs [es/read observe!]
+        (is (= [] (commands/recover-in-progress! ctx))))
+      (is (not-any? #(contains? (:tags %) [:optimization (:optimization-id result)]) @reads)
+          "Recovery needs no detail of a finished optimization")
       (is (not (contains? call :prompt)) "no stand-in prompt is recorded")
       (is (not (contains? call :prompt-sha256))))))
 
@@ -727,3 +758,50 @@
     (is (m/validate :gepa/proposer-call-completed
                     (-> event (dissoc :prompt :prompt-sha256)
                         (assoc :proposal-tick-id (random-uuid) :proposal-node-id (random-uuid)))))))
+
+(deftest retrying-a-recorded-proposal-keeps-the-same-tenant-position
+  (h/with-test-context [ctx]
+    (let [run (random-uuid)
+          id (random-uuid)
+          call {:command/name :gepa/record-proposer-call
+                :optimization-id run :parent-candidate-id (random-uuid) :component "answer"
+                :provider :scripted :model "fixture" :call-id id
+                :usage {:prompt-tokens 4 :completion-tokens 3 :total-tokens 7}
+                :response "recorded" :response-sha256 (logic/sha256-string "recorded")
+                :proposal-tick-id (random-uuid) :proposal-node-id (random-uuid)}
+          position #(es/head (:event-store ctx) (:tenant-id ctx))]
+      (is (= run (get-in (command! ctx {:command/name :gepa/start-optimization
+                                        :optimization-id run :sheet-id (random-uuid)
+                                        :trainset [(row 1)] :valset [(row 1)]
+                                        :config {:max-metric-calls 10}})
+                         [:command/result :optimization-id])))
+      (is (= {:call-id id} (:command/result (command! ctx call))))
+      (let [before (position)]
+        (is (some? before))
+        (is (= {:call-id id :reused? true} (:command/result (command! ctx call))))
+        (is (= before (position)))
+        (is (= 7 (rm/get-reflection-tokens-used ctx run)))))))
+
+(deftest historical-proposal-without-tick-reference-is-reused
+  (h/with-test-context [ctx]
+    (let [run (random-uuid)
+          parent (random-uuid)
+          call {:optimization-id run :parent-candidate-id parent :component "legacy"
+                :provider :scripted :model "fixture" :call-id (random-uuid)
+                :usage {:prompt-tokens 4 :completion-tokens 3 :total-tokens 7}
+                :prompt "old" :response "recorded" :prompt-sha256 "prompt" :response-sha256 "response"}
+          legacy (es/->event {:type :gepa/proposer-call-completed
+                              :tags #{[:optimization run] [:parent parent]}
+                              :body (assoc call :completed-at (time/now))})
+          store (:event-store ctx)
+          tenant (:tenant-id ctx)]
+      (is (nil? (:cognitect.anomalies/category (es/append store {:tenant-id tenant :events [legacy]}))))
+      (let [before (es/head store tenant)
+            retry (command! ctx (assoc call :command/name :gepa/record-proposer-call))]
+        (is (some? before))
+        (is (= (:call-id call) (get-in retry [:command/result :call-id])))
+        (is (true? (get-in retry [:command/result :reused?])))
+        (is (= before (es/head store tenant)))
+        (is (= [] (mapv :event/type (es/read store {:tenant-id tenant :after before})))
+            "A retry adds neither another proposal nor an empty transaction")
+        (is (= 7 (rm/get-reflection-tokens-used ctx run)))))))

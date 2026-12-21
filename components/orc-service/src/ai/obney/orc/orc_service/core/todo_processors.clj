@@ -59,16 +59,15 @@
                             {:failure-kind :model-plan-incompatible :reason reason}))))))))
 
 (defn begin!
-  "Mark one execution live in this process and start renewing its lease.
-   Returns a handle for `end!`. Call on the dispatching thread, before the
-   work is handed to its future, so liveness is visible from the moment the
-   worker accepts the start."
-  [context {:keys [tick-id node-id exec-context start-event-id] :as ids}]
+  "Transfer the queued lease to a running worker. Until the worker starts,
+   the original queue owns renewal. Always pass the handle to end! on exit."
+  [context {:keys [tick-id node-id exec-context start-event-id queued-entry] :as start}]
   (let [k (logic/work-key tick-id node-id exec-context)
+        ids (dissoc start :queued-entry)
         stop (promise)
         interval-ms (max 1 (quot (logic/lease-ms context) 3))]
     (logic/mark-live! k)
-    (logic/untrack-queued! k)
+    (logic/untrack-queued! k queued-entry)
     (let [renewer
           (try
             (doto (Thread.
@@ -76,8 +75,9 @@
                    (fn []
                      (loop []
                        (when (= :ai.obney.orc.orc-service.core.execution-lease/wait (deref stop interval-ms :ai.obney.orc.orc-service.core.execution-lease/wait))
-                         (commands/renew! context ids)
-                         (recur))))
+                         (when (logic/with-background-access
+                                context (fn [] (commands/renew! context ids) true))
+                           (recur)))))
                    "orc-lease-renewer")
               (.setDaemon true)
               (.start))
@@ -87,24 +87,30 @@
       {:key k :stop stop :renewer renewer :ended? (atom false)
        :start-event-id start-event-id})))
 
+(defn- run-node-worker!
+  "Acquire on the running thread. A scheduled future may never start and
+   cancellation may mark it done before it finishes using the store."
+  [context start finish! work]
+  (try
+    (logic/with-background-access
+     context
+     (fn []
+       (if start
+         (let [lease (begin! context start)]
+           (try (work) (finally (logic/end! lease))))
+         (work))))
+    (finally
+      (when finish! (finish!)))))
+
 ;; --- Rlm tree executor ---
 
-(defn- persisted-tick-events [context tick-id]
+(defn- persisted-tick-events [context tick-id query]
   (when (and tick-id (:event-store context))
-    (into [] (es/read (:event-store context)
-                      {:tenant-id (:tenant-id context)
-                       :tags #{[:tick tick-id]}}))))
-
-(defn- compute-by-node-from-tick-events
-  "Read the event store for a tick's :sheet/node-execution-completed events
-   and aggregate per-node usage."
-  [event-store tenant-id tick-id]
-  (let [tick-events (into [] (es/read event-store
-                              (cond-> {:tags #{[:tick tick-id]}}
-                                tenant-id (assoc :tenant-id tenant-id))))
-        completions (filter #(= :sheet/node-execution-completed (:event/type %))
-                            tick-events)]
-    (logic/aggregate-by-node completions)))
+    (let [result (es/read (:event-store context)
+                          (assoc query :tenant-id (:tenant-id context) :tags #{[:tick tick-id]}))]
+      (when (:cognitect.anomalies/category result)
+        (throw (ex-info "Cannot read child tick for replay" result)))
+      (into [] result))))
 
 (defn- clear-terminal-functions!
   "Release only this terminal tick's exact callable bindings. Another live
@@ -113,19 +119,9 @@
   [context sheet-id tick-id]
   (let [observation
         (try
-          (let [events (es/read (:event-store context)
-                                {:tenant-id (:tenant-id context) :tags #{[:sheet sheet-id]}
-                                 :types #{:sheet/tree-tick-started :sheet/tree-tick-completed :sheet/tick-cancelled}})]
-            (when (and events (not (:cognitect.anomalies/category events)))
-              (let [live (reduce (fn [active event]
-                                   (case (:event/type event)
-                                     :sheet/tree-tick-started (conj active (:tick-id event))
-                                     :sheet/tree-tick-completed
-                                     (if (logic/terminal-root-status->result-status (:root-status event))
-                                       (disj active (:tick-id event)) active)
-                                     :sheet/tick-cancelled (disj active (:tick-id event))
-                                     active)) #{} events)
-                    snapshot (rm/get-tick-execution-context context tick-id)
+          (let [live (rm/callable-owners context sheet-id)]
+            (when (and (map? live) (not (:cognitect.anomalies/category live)))
+              (let [snapshot (rm/get-tick-execution-context context tick-id)
                     nodes (:nodes-by-id snapshot)]
                 (when (and (map? snapshot) (not (:cognitect.anomalies/category snapshot))
                            (map? nodes))
@@ -149,51 +145,46 @@
   "Return a durable child result when the stable Phase-2 tick already reached a
    terminal event. This closes the crash window between child completion and
    recording the result in the parent researcher action log."
-  [context tick-id]
-  (let [events (persisted-tick-events context tick-id)]
-  (when-let [completion (last (filter #(and (= :sheet/tree-tick-completed
-                                                (:event/type %))
-                                             (some? (logic/terminal-root-status->result-status
-                                                     (:root-status %))))
-                                      events))]
-    (let [root-status (:root-status completion)
-          started (first (filter #(= :sheet/tree-tick-started (:event/type %))
-                                 events))
-          duration-ms (logic/elapsed-ms (:event/timestamp started)
-                                             (:event/timestamp completion))
-          usage (reduce (fn [acc event]
-                          (if (and (= :sheet/node-execution-completed (:event/type event))
-                                   (:usage event))
-                            (merge-with + acc
-                                        (select-keys (:usage event)
-                                                     [:prompt-tokens
-                                                      :completion-tokens
-                                                      :total-tokens]))
-                            acc))
-                        {:prompt-tokens 0 :completion-tokens 0 :total-tokens 0}
-                        events)
-          by-node (compute-by-node-from-tick-events
-                   (:event-store context) (:tenant-id context) tick-id)
-          _ (clear-terminal-functions! context (:sheet-id completion) tick-id)]
-      (cond-> {:status (logic/terminal-root-status->result-status root-status)
-               :outputs (rm/final-values context (:tenant-id context) tick-id)
-               :sheet-id (:sheet-id completion)
-               :trace-id tick-id
-               :replayed? true}
-        (some? duration-ms) (assoc :duration-ms duration-ms)
-        (pos? (:total-tokens usage 0))
-        (assoc :usage (cond-> usage (seq by-node) (assoc :by-node by-node)))
-        (:error completion) (assoc :error (:error completion))
-        (= :blocked root-status)
-        (assoc :block-payload (:block-payload completion)))))))
+  [context tick-id started]
+  (let [events (persisted-tick-events context tick-id
+                                      {:types #{:sheet/tree-tick-completed :sheet/node-execution-completed
+                                                :sheet/execution-value-written :sheet/execution-value-referenced}})
+        completion (last (filter #(and (= :sheet/tree-tick-completed (:event/type %))
+                                       (logic/terminal-root-status->result-status (:root-status %))) events))]
+    (when completion
+      (let [root-status (:root-status completion)
+            duration-ms (logic/elapsed-ms (:event/timestamp started) (:event/timestamp completion))
+            completions (filter #(= :sheet/node-execution-completed (:event/type %)) events)
+            usage (reduce (fn [acc event]
+                            (merge-with + acc (select-keys (:usage event)
+                                                           [:prompt-tokens :completion-tokens :total-tokens])))
+                          {:prompt-tokens 0 :completion-tokens 0 :total-tokens 0}
+                          completions)
+            by-node (when (pos? (:total-tokens usage 0)) (logic/aggregate-by-node completions))
+            writes (logic/value-log-hydrate context (filter logic/value-event? events))
+            _ (clear-terminal-functions! context (:sheet-id completion) tick-id)
+            final (if (:execution-snapshot started)
+                    (rm/final-result-in context (:tenant-id context) tick-id writes started)
+                    (rm/final-result-in context (:tenant-id context) tick-id writes))]
+        (cond-> {:status (logic/terminal-root-status->result-status root-status)
+                 :outputs (:outputs final)
+                 :sheet-id (:sheet-id completion)
+                 :trace-id tick-id
+                 :replayed? true}
+          (some? duration-ms) (assoc :duration-ms duration-ms)
+          (pos? (:total-tokens usage 0))
+          (assoc :usage (cond-> usage (seq by-node) (assoc :by-node by-node)))
+          (:error completion) (assoc :error (:error completion))
+          (= :blocked root-status)
+          (assoc :block-payload (:block-payload completion)))))))
 
 (defn- await-existing-tick
   [context tick-id timeout-ms]
-  (when-let [started (first (filter #(= :sheet/tree-tick-started (:event/type %))
-                                    (persisted-tick-events context tick-id)))]
-    (or (reconstruct-completed-tick context tick-id)
+  (when-let [started (first (persisted-tick-events context tick-id
+                                                   {:types #{:sheet/tree-tick-started} :limit 1}))]
+    (or (reconstruct-completed-tick context tick-id started)
         (let [p (logic/register-completion! tick-id)]
-          (or (reconstruct-completed-tick context tick-id)
+          (or (reconstruct-completed-tick context tick-id started)
               (let [result (deref p timeout-ms :ai.obney.orc.orc-service.core.rlm-tree-executor/deref-expired)]
                 (if (= :ai.obney.orc.orc-service.core.rlm-tree-executor/deref-expired result)
                   (do
@@ -202,7 +193,7 @@
                      :error "Tree execution timed out"
                      :sheet-id (:sheet-id started)
                      :trace-id tick-id})
-                  (or (reconstruct-completed-tick context tick-id)
+                  (or (reconstruct-completed-tick context tick-id started)
                       (assoc result :replayed? true)))))))))
 
 (defn- run-command!
@@ -613,12 +604,13 @@
 
       (let [event-store (:event-store context)
             tenant-id (:tenant-id context)
-            by-node (when event-store
-                      (compute-by-node-from-tick-events event-store tenant-id tick-id))
             tick-events (when event-store
                           (into [] (es/read event-store
                                      (cond-> {:tags #{[:tick tick-id]}}
                                        tenant-id (assoc :tenant-id tenant-id)))))
+            by-node (when event-store
+                      (logic/aggregate-by-node
+                       (filter #(= :sheet/node-execution-completed (:event/type %)) tick-events)))
             trajectory (vec
                          (for [e (sort-by :event/timestamp tick-events)]
                            (let [body (cond-> {:event-type (:event/type e)
@@ -709,27 +701,32 @@
    Intended to be called after todo processors have been rebuilt against the
    same event store. Completed nodes are never re-enqueued. Each recovery start
    durably references the abandoned start event, making repeated calls
-   idempotent. Returns one result map per active executable frontier inspected."
+   idempotent. A live, already resumed map must handle its own queued child
+   completion. Replacing that coordinator would claim the next dispatch
+   without another parent delivery to perform it. Returns one result map per
+   active executable frontier inspected."
   [context recover-map-coordinator!]
   (vec
    (mapcat
     (fn [{:keys [tick-id sheet-id nodes-in-progress]}]
       (let [tick-ctx (rm/get-tick-execution-context context tick-id)
             nodes-by-id (:nodes-by-id tick-ctx)
-            tick-events (into [] (es/read (:event-store context)
-                                          {:tenant-id (:tenant-id context)
-                                           :tags #{[:tick tick-id]}}))
+            map-ids (filterv #(= :map-each (:type (get nodes-by-id %))) nodes-in-progress)
+            tick-events (rm/recovery-events context tick-id (boolean (seq map-ids)))
+            resumed-ids (when (seq map-ids) (into #{} (keep :resumed-from-event-id) tick-events))
             {:keys [open-starts renewals-by-start]} (logic/tick-open-starts tick-events)
-            _ (doseq [node-id nodes-in-progress
-                      :when (= :map-each (:type (get nodes-by-id node-id)))
+            _ (doseq [node-id map-ids
                       :let [start (first
                                    (filter #(and (= :sheet/node-execution-started
                                                     (:event/type %))
                                                  (= node-id (:node-id %))
                                                  (nil? (:resumed-from-event-id %)))
                                            tick-events))]
-                      :when start]
-                (recover-map-coordinator! context sheet-id tick-id node-id)
+                      :when (and start
+                                 (not (and (contains? resumed-ids (:event/id start))
+                                           (get @logic/map-each-state (logic/map-each-key tick-id node-id)))))]
+                (recover-map-coordinator! (assoc context ::recovery-events tick-events)
+                                          sheet-id tick-id node-id)
                 (cp/process-command
                  (assoc context
                         :command {:command/id (random-uuid)
@@ -5044,27 +5041,9 @@
           (assoc anomaly :cognitect.anomalies/message (.getMessage error))))
       anomaly)))
 
-(defn- durable-budget-root
-  "A bounded option never falls back to process-local/no-cap admission when
-   canonical ownership cannot be established. CAS still validates that owner."
-  [context _sheet-id tick-id tick-ctx]
-  (let [owner (rm/root context tick-id)
-        budget (get-in tick-ctx [:options :llm-call-budget])]
-    (when (and (integer? budget) (pos? budget) (nil? owner))
-      (throw (ex-info "Durable LLM budget history is incomplete; bounded execution cannot resume"
-                      {:failure-kind :budget-history-unavailable :tick-id tick-id})))
-    owner))
-
 (defn- tick-ctx-of
-  "The tick's execution context for a handler running inside a delivery.
-
-   The todo processors resolve the context ONCE per delivery (see
-   `with-resolved-tick-ctx`) and every projection the handler would repeat in
-   its synchronous prologue reuses it: each projection decodes the tick's whole
-   cached context, and one delivery used to take up to seven. Falls back to a
-   projection when the delivery carried none (direct callers, recovery) or when
-   it was resolved for another tick. Never call this from work that runs after
-   the handler has appended, or from a future: those must read fresh."
+  "Reuse a delivery's definition in its synchronous prologue only. New work
+   after an append, in a future or on another tick must project afresh."
   [context tick-id]
   (let [r (::resolved-tick-ctx context)]
     (if (and r (= tick-id (:tick-id r)))
@@ -5072,11 +5051,10 @@
       (rm/get-tick-execution-context context tick-id))))
 
 (defn- with-resolved-tick-ctx
-  "Attach the delivery's tick context (one projection) to `context`."
-  [{:keys [event] :as context}]
-  (let [tick-id (:tick-id event)]
-    (assoc context ::resolved-tick-ctx
-           {:tick-id tick-id :ctx (rm/get-tick-execution-context context tick-id)})))
+  "Only execution deliveries need the live blackboard unconditionally."
+  [{:keys [event] :as context} include-blackboard?]
+  (assoc context ::resolved-tick-ctx
+         (rm/tick-delivery context (:tick-id event) include-blackboard?)))
 
 (defn- node-execution-tags
   "Index all bounded node starts on the dedicated budget stream.
@@ -5087,7 +5065,8 @@
         node (get (:nodes-by-id tick-ctx) node-id)
         checkpointed? (or (true? (:checkpointed-campaign? options))
                           (logic/checkpointed? node))
-        budget-root (durable-budget-root context sheet-id tick-id tick-ctx)
+        budget-root (logic/durable-budget-root (rm/node-tag-owner context tick-id (::resolved-tick-ctx context))
+                                               tick-id tick-ctx)
         root-tick-id (when checkpointed? (:tick-id budget-root))]
     (cond-> #{[:sheet sheet-id] [:node node-id] [:tick tick-id]}
       budget-root (conj [:llm-budget-root (:tick-id budget-root)])
@@ -5121,6 +5100,17 @@
    otherwise silently hydrate the whole blackboard."
   [{:keys [tenant-id] :as context} tick-id metadata-bb ks]
   (rm/hydrate-blackboard context tenant-id tick-id metadata-bb ks))
+
+(defn- execution-blackboard
+  "An input supplied on the start belongs to this exact execution. Preserve
+   its metadata and skip loading a possibly different iteration's value."
+  [context tick-id metadata ks inputs]
+  (let [overrides (into {} (filter (fn [[k _]] (and (keyword? k) (not (logic/engine-key? k))))) inputs)
+        requested (if (nil? ks) (keys metadata) ks)
+        remaining (remove #(contains? overrides %) requested)]
+    (reduce-kv (fn [bb k v] (assoc-in bb [k :value] v))
+               (hydrate-values context tick-id metadata remaining)
+               overrides)))
 
 (defn- resolve-blackboard-values
   "Project a tick's blackboard metadata and hydrate `ks` in one step, for
@@ -5676,7 +5666,7 @@
   [context tick-ctx sheet-id tick-id node-id exec-context]
   (let [tick-options (:options tick-ctx)
         checkpointed-campaign? (true? (:checkpointed-campaign? tick-options))
-        budget-root (durable-budget-root context sheet-id tick-id tick-ctx)
+        budget-root (logic/durable-budget-root (rm/root context tick-id) tick-id tick-ctx)
         reservation-context
         (merge {:budget-sheet-id (:sheet-id budget-root)
                 :budget-tick-id (:tick-id budget-root) :budget (:budget budget-root)
@@ -5865,20 +5855,11 @@
         node (-> (get nodes-by-id node-id)
                  (logic/apply-instruction-override overrides)
                  (apply-r05-classifier-context context))]
-    (when (= :leaf (:type node))
-      (let [lease (begin!
-                   context {:sheet-id sheet-id :tick-id tick-id :node-id node-id
-                            :exec-context (logic/extract-execution-context event-inputs)
-                            :start-event-id (:event/id event)})]
-      (try
-      (let [raw-blackboard (hydrate-values context tick-id (:blackboard tick-ctx)
-                                           (or (:reads node) []))
-            blackboard (reduce (fn [bb [k v]]
-                                 (if (and (keyword? k) (not (= (namespace k) (namespace ::_))))
-                                   (assoc-in bb [k :value] v)
-                                   bb))
-                               raw-blackboard
-                               event-inputs)
+    (logic/dispatch-start!
+     event :leaf node
+     (fn [start]
+      (let [blackboard (execution-blackboard context tick-id (:blackboard tick-ctx)
+                                             (or (:reads node) []) event-inputs)
             tool-context (:tool-context tick-ctx)
             leaf-context (cond-> (assoc (merge context
                                                 (logic/ephemeral-context-for tick-id))
@@ -5893,7 +5874,7 @@
                                    context (:options tick-ctx))))
             provider (or (:provider node) llm-provider logic/*default-llm-provider*)
             executor-type (or (:executor node) :ai)
-            exec-context (logic/extract-execution-context event-inputs)
+            exec-context (:exec-context start)
             is-llm-call? (and (#{:ai :decision :repl-researcher} executor-type) provider)
             stream-cfg (when is-llm-call?
                          (when-let [cfg (logic/delta-config tick-id)]
@@ -5911,10 +5892,14 @@
                 (u/log ::leaf-llm-event-received
                        :map-idx map-idx
                        :thread (.getName (Thread/currentThread)))))
-            (logic/register-work! tick-id node-id (future
-            (try
+          (logic/register-work!
+           tick-id node-id
+           (future
+            (run-node-worker!
+             context start nil
+             (fn []
               (try
-              (if (rm/is-tick-or-ancestor-cancelled? context tick-id)
+               (if (rm/is-tick-or-ancestor-cancelled? context tick-id)
                 (process-lifecycle-command! context
                   {:command/id (random-uuid)
                           :command/timestamp (time/now)
@@ -6051,12 +6036,8 @@
                    :node-id node-id
                    :error (or (.getMessage t) (str (class t)))})
 
-                :else (throw t))))
-              (finally (logic/end! lease))))))
-        nil)
-      (catch Throwable t
-        (logic/end! lease)
-        (throw t)))))))
+                :else (throw t)))))))))
+        nil)))))
 
 (defn execute-repl-researcher-node
   "Execute a repl-researcher node when node-execution-started is emitted.
@@ -6070,19 +6051,15 @@
         tick-ctx (tick-ctx-of context tick-id)
         nodes-by-id (:nodes-by-id tick-ctx)
         base-node (get nodes-by-id node-id)]
-    (when (= :repl-researcher (:type base-node))
-      (let [raw-blackboard (hydrate-values context tick-id (:blackboard tick-ctx) nil)
-            blackboard (reduce (fn [bb [k v]]
-                                 (if (and (keyword? k) (not (= (namespace k) (namespace ::_))))
-                                   (assoc-in bb [k :value] v)
-                                   bb))
-                               raw-blackboard
-                               event-inputs)
+    (logic/dispatch-start!
+     event :repl-researcher base-node
+     (fn [start]
+      (let [blackboard (execution-blackboard context tick-id (:blackboard tick-ctx) nil event-inputs)
             provider (or llm-provider logic/*default-llm-provider*)
-            exec-context (logic/extract-execution-context event-inputs)
+            exec-context (:exec-context start)
             read-inputs (logic/extract-read-inputs (:reads base-node) blackboard)
             checkpointed? (boolean (logic/checkpointed? base-node))
-            budget-root (durable-budget-root context sheet-id tick-id tick-ctx)
+            budget-root (logic/durable-budget-root (rm/root context tick-id) tick-id tick-ctx)
             durable-tick-options
             (cond-> (:options tick-ctx)
               budget-root
@@ -6090,19 +6067,21 @@
                      :llm-call-budget (:budget budget-root)
                      :llm-budget-root-sheet-id (:sheet-id budget-root)
                      :llm-budget-root-tick-id (:tick-id budget-root)))]
-        (let [lease (begin!
-                     context {:sheet-id sheet-id :tick-id tick-id :node-id node-id
-                              :exec-context exec-context
-                              :start-event-id (:event/id event)})]
-        (try
         (logic/registered-future
          checkpointed? tick-id node-id
-         (let [researcher-monotonic-ms-fn
+         (run-node-worker!
+          context start
+          (fn []
+            (when-let [finished! (:researcher-worker-finished-fn context)]
+              (try (finished!) (catch Throwable _ nil))))
+          (fn []
+           (let [researcher-monotonic-ms-fn
                (when checkpointed?
                  (or (:researcher-monotonic-ms-fn context)
                      #(quot (System/nanoTime) 1000000)))
                researcher-quantum-started-monotonic-ms-ref (atom nil)
                researcher-ownership-epoch-ref (atom nil)
+               claim-start-id (when-not (:researcher-ownership-epoch event) (:event/id event))
                researcher-frontier-claim-attempted? (atom false)
                researcher-frontier-claimed? (atom false)
                researcher-lease-lost? (atom false)
@@ -6166,20 +6145,21 @@
                     (reset! researcher-frontier-claim-attempted? true)
                     (cp/process-command
                      (assoc context :command
-                            {:command/id (random-uuid)
-                             :command/timestamp (time/now)
-                             :command/name :sheet/claim-researcher-frontier
-                             :sheet-id sheet-id
-                             :tick-id tick-id
-                             :node-id node-id
-                             :budget-root-tick-id
-                             (or (:tick-id budget-root) tick-id)
-                             :ownership-epoch ownership-epoch
-                             :campaign-started-at-ms
-                             (:campaign-started-at-ms campaign-timing)
-                             :campaign-deadline-ms
-                             (:campaign-deadline-ms campaign-timing)
-                             :claimed-at (str (java.time.Instant/now))})))
+                            (cond-> {:command/id (random-uuid)
+                                    :command/timestamp (time/now)
+                                    :command/name :sheet/claim-researcher-frontier
+                                    :sheet-id sheet-id
+                                    :tick-id tick-id
+                                    :node-id node-id
+                                    :budget-root-tick-id
+                                    (or (:tick-id budget-root) tick-id)
+                                    :ownership-epoch ownership-epoch
+                                    :campaign-started-at-ms
+                                    (:campaign-started-at-ms campaign-timing)
+                                    :campaign-deadline-ms
+                                    (:campaign-deadline-ms campaign-timing)
+                                    :claimed-at (str (java.time.Instant/now))}
+                              claim-start-id (assoc :start-event-id claim-start-id)))))
                   frontier-anomaly-category
                   (:cognitect.anomalies/category frontier-result)
                   frontier-conflict?
@@ -6782,15 +6762,16 @@
                         terminal-observation (merge terminal-observation))
 
                       researcher-frontier-command-failed?
-                      {:command/id (random-uuid)
-                       :command/timestamp (time/now)
-                       :command/name :sheet/fail-node-execution
-                       :sheet-id sheet-id
-                       :tick-id tick-id
-                       :node-id node-id
-                       :researcher-expected-frontier-epoch
-                       (dec (long @researcher-ownership-epoch-ref))
-                       :error (.getMessage e)}
+                      (cond-> {:command/id (random-uuid)
+                               :command/timestamp (time/now)
+                               :command/name :sheet/fail-node-execution
+                               :sheet-id sheet-id
+                               :tick-id tick-id
+                               :node-id node-id
+                               :researcher-expected-frontier-epoch
+                               (dec (long @researcher-ownership-epoch-ref))
+                               :error (.getMessage e)}
+                        claim-start-id (assoc :start-event-id claim-start-id))
 
                       checkpointed?
                       nil
@@ -6806,23 +6787,9 @@
                 (when command
                   (cp/process-command (assoc context :command command)))))
             (finally
-              (try
-                (when-let [researcher-lease-monitor
-                           @researcher-lease-monitor-ref]
-                  (logic/stop-ownership-monitor!
-                   researcher-lease-monitor))
-                (finally
-                  (logic/end! lease)
-                  (when-let [worker-finished!
-                             (:researcher-worker-finished-fn context)]
-                    (try
-                      (worker-finished!)
-                      (catch Throwable _
-                        nil)))))))))
-        (catch Throwable t
-          (logic/end! lease)
-          (throw t)))))
-        nil)))
+              (when-let [researcher-lease-monitor @researcher-lease-monitor-ref]
+                (logic/stop-ownership-monitor! researcher-lease-monitor))))))))
+        nil)))))
 
 (defn complete-delegate-parent!
   "Consume a terminal child tick into its durably linked parent delegate.
@@ -6901,11 +6868,14 @@
               (:error result) (assoc :error (:error result))))))))))
 
 (defn deliver-delegate-child-completion
-  "Wake a parent delegate from the child's durable terminal event."
+  "Only reconstruct a terminal result when a delegate is waiting for it."
   [{:keys [event] :as context}]
   (when (not= :running (:root-status event))
-    (when-let [result (commands/durable-terminal-result context (:tick-id event))]
-      (complete-delegate-parent! context (:tick-id event) result))))
+    (let [tick-id (:tick-id event)
+          routing (rm/tick-root context tick-id)]
+      (when (and (:delegate-parent-sheet-id routing) (:delegate-parent-node-id routing))
+        (when-let [result (commands/durable-terminal-result context tick-id)]
+          (complete-delegate-parent! context tick-id result))))))
 
 (defn execute-delegate-node
   "Execute delegate node by dispatching to target sheet.
@@ -6917,26 +6887,22 @@
    - Execution is async with timeout enforcement
 
    Follows ORC async pattern: future + cp/process-command for completion."
-  [{:keys [event event-store] :as context}]
+  [{:keys [event] :as context}]
   (let [sheet-id (:sheet-id event)
         tick-id (:tick-id event)
         node-id (:node-id event)
         event-inputs (:inputs event)
         nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
         node (get nodes-by-id node-id)]
-    (when (= :delegate (:type node))
+    (logic/dispatch-start!
+     event :delegate node
+     (fn [start]
       (let [instructions-from (:instructions-from node)
-            raw-blackboard (resolve-blackboard-values
-                            context sheet-id tick-id
-                            (cond-> (vec (or (:reads node) []))
-                              instructions-from (conj instructions-from)))
-            blackboard (reduce (fn [bb [k v]]
-                                 (if (and (keyword? k)
-                                          (not (= (namespace k) (namespace ::_))))
-                                   (assoc-in bb [k :value] v)
-                                   bb))
-                               raw-blackboard
-                               event-inputs)
+            blackboard (execution-blackboard
+                        context tick-id (resolve-blackboard context sheet-id tick-id)
+                        (cond-> (vec (or (:reads node) []))
+                          instructions-from (conj instructions-from))
+                        event-inputs)
             instruction-map (when instructions-from
                               (get-in blackboard [instructions-from :value]))
             instruction-map-failure
@@ -6945,7 +6911,7 @@
                    (if (nil? instruction-map)
                      " holds no value; it must hold a map from model node name to instruction text"
                      " must hold a map from model node name to instruction text")))
-            exec-context (logic/extract-execution-context event-inputs)
+            exec-context (:exec-context start)
             correlation-id (:correlation-id
                             (tick-ctx-of context tick-id))
 
@@ -6954,7 +6920,7 @@
             write-keys (:writes node)
             parent-tick-ctx (tick-ctx-of context tick-id)
             inherited-budget-root
-            (durable-budget-root context sheet-id tick-id parent-tick-ctx)
+            (logic/durable-budget-root (rm/root context tick-id) tick-id parent-tick-ctx)
             child-exec-context
             (cond-> (merge context (logic/ephemeral-context-for tick-id))
               (:tool-context parent-tick-ctx)
@@ -6983,11 +6949,7 @@
             read-inputs (logic/extract-read-inputs read-keys blackboard)]
 
         (let [child-tick-id (logic/delegate-child-tick-id tick-id node-id exec-context)
-              child-started? (fn []
-                               (seq (into [] (es/read event-store
-                                                     {:tenant-id (:tenant-id context)
-                                                      :types #{:sheet/tree-tick-started}
-                                                      :tags #{[:tick child-tick-id]}}))))
+              child-started? #(rm/tick-started? context child-tick-id)
               child-started-before-claim? (child-started?)
               recovering? (some? (:resumed-from-event-id event))]
           (when-let [terminal-result (and child-started-before-claim?
@@ -7011,76 +6973,66 @@
                 (logic/release-delegate! child-tick-id)
 
                 :else
-                (let [lease (begin!
-                             context {:sheet-id sheet-id :tick-id tick-id
-                                      :node-id node-id :exec-context exec-context
-                                      :start-event-id (:event/id event)})]
                 (try
-                (future
-          (try
-            (when instruction-map-failure
-              (throw (ex-info instruction-map-failure {:instructions-from instructions-from})))
-            (let [start-time (System/currentTimeMillis)
-                  _ (logic/link-child! tick-id child-tick-id)
-                  child-result (commands/execute child-exec-context target-sheet-id
-                                           target-inputs
-                                           :instructions instruction-map
-                                           :timeout-ms timeout-ms
-                                           :execution-deadline-ms parent-deadline-ms
-                                           :max-ticks max-ticks
-                                           :tick-id child-tick-id
-                                           :parent-tick-id tick-id
-                                           :delegate-parent-sheet-id sheet-id
-                                           :delegate-parent-node-id node-id
-                                           :delegate-parent-exec-context exec-context
-                                           :delegate-parent-read-inputs read-inputs
-                                           :delegate-parent-read-sources
-                                           (logic/normalize-output-keys target-input-sources)
-                                           :correlation-id correlation-id
-                                           :input-sources target-input-sources
-                                           :llm-call-budget
-                                           (:budget inherited-budget-root)
-                                           :llm-budget-root-sheet-id
-                                           (:sheet-id inherited-budget-root)
-                                           :llm-budget-root-tick-id
-                                           (:tick-id inherited-budget-root)
-                                           :assessment-origin
-                                           (get-in parent-tick-ctx
-                                                   [:options :assessment-origin])
-                                           :return-references? true)
-                  child-started-after? (seq (into [] (es/read event-store
-                                                             {:tenant-id (:tenant-id context)
-                                                              :types #{:sheet/tree-tick-started}
-                                                              :tags #{[:tick child-tick-id]}})))
-                  _duration-ms (- (System/currentTimeMillis) start-time)]
-              (when (and (= :failure (:status child-result))
-                         (not child-started-after?))
-                (process-lifecycle-command! context
-                  {:command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :command/name :sheet/fail-node-execution
-                         :sheet-id sheet-id
-                         :tick-id tick-id
-                         :node-id node-id
-                         :error (:error child-result)}))
-              nil)
+                  (future
+                   (run-node-worker!
+                    context start #(logic/release-delegate! child-tick-id)
+                    (fn []
+                     (try
+                       (when instruction-map-failure
+                         (throw (ex-info instruction-map-failure {:instructions-from instructions-from})))
+                       (let [_ (logic/link-child! tick-id child-tick-id)
+                             child-result (commands/execute child-exec-context target-sheet-id
+                                                            target-inputs
+                                                            :instructions instruction-map
+                                                            :timeout-ms timeout-ms
+                                                            :execution-deadline-ms parent-deadline-ms
+                                                            :max-ticks max-ticks
+                                                            :tick-id child-tick-id
+                                                            :parent-tick-id tick-id
+                                                            :delegate-parent-sheet-id sheet-id
+                                                            :delegate-parent-node-id node-id
+                                                            :delegate-parent-exec-context exec-context
+                                                            :delegate-parent-read-inputs read-inputs
+                                                            :delegate-parent-read-sources
+                                                            (logic/normalize-output-keys target-input-sources)
+                                                            :correlation-id correlation-id
+                                                            :input-sources target-input-sources
+                                                            :llm-call-budget
+                                                            (:budget inherited-budget-root)
+                                                            :llm-budget-root-sheet-id
+                                                            (:sheet-id inherited-budget-root)
+                                                            :llm-budget-root-tick-id
+                                                            (:tick-id inherited-budget-root)
+                                                            :assessment-origin
+                                                            (get-in parent-tick-ctx
+                                                                    [:options :assessment-origin])
+                                                            :return-references? true)]
+                         (when (and (= :failure (:status child-result))
+                                    (not (child-started?)))
+                           (process-lifecycle-command! context
+                             {:command/id (random-uuid)
+                              :command/timestamp (time/now)
+                              :command/name :sheet/fail-node-execution
+                              :sheet-id sheet-id
+                              :tick-id tick-id
+                              :node-id node-id
+                              :error (:error child-result)}))
+                         nil)
 
-            (catch Exception e
-              (process-lifecycle-command! context
-                {:command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :command/name :sheet/fail-node-execution
-                        :sheet-id sheet-id
-                        :tick-id tick-id
-                        :node-id node-id
-                        :error (or (.getMessage e) (str (class e)))}))
-            (finally
-              (logic/release-delegate! child-tick-id)
-              (logic/end! lease)))
-            nil)
-                (catch Throwable t
-                  (logic/end! lease)
-                  (throw t))))))))))))
+                       (catch Exception e
+                         (process-lifecycle-command! context
+                           {:command/id (random-uuid)
+                            :command/timestamp (time/now)
+                            :command/name :sheet/fail-node-execution
+                            :sheet-id sheet-id
+                            :tick-id tick-id
+                            :node-id node-id
+                            :error (or (.getMessage e) (str (class e)))})))
+                     nil)))
+                  (catch Throwable t
+                    (logic/release-delegate! child-tick-id)
+                    (throw t))))))))))))
 
 (defn execute-condition-node
   "Execute a condition node when node-execution-started is emitted.
@@ -7134,7 +7086,10 @@
         (logic/register-work!
          tick-id node-id
          (future
-           (try
+          (run-node-worker!
+           context nil nil
+           (fn []
+            (try
              (if (rm/is-tick-or-ancestor-cancelled? context tick-id)
                (process-lifecycle-command! context
                  (fail-command "tick cancelled"))
@@ -7184,7 +7139,7 @@
                (if (instance? Exception t)
                  (process-lifecycle-command! context
                    (fail-command (or (.getMessage t) (str (class t)))))
-                 (throw t))))))
+                 (throw t))))))))
         nil)
 
       :else nil)))
@@ -7288,81 +7243,12 @@
                         :node-id child-id
                         :inputs exec-context})})))})))))
 
-(defn- count-child-statuses
-  "Count how many children of a node have completed with each status.
-   Filters by execution context to distinguish between map-each iterations.
-   Returns {:success n :failure n :total-children n :completed n}"
-  [{:keys [event-store tenant-id] :as ctx} sheet-id tick-id parent-node exec-context]
-  (let [children-ids (:children-ids parent-node)
-        total (count children-ids)
-        events (vec (es/read event-store
-                                      {:types #{:sheet/node-execution-completed}
-                                       :tags #{[:tick tick-id]}
-                                       :tenant-id tenant-id}))
-        child-set (set children-ids)
-        child-completions (filter (fn [e]
-                                    (and (child-set (:node-id e))
-                                         (logic/matches-execution-context? e exec-context)))
-                                  events)
-        success-count (count (filter #(= :success (:status %)) child-completions))
-        failure-count (count (filter #(= :failure (:status %)) child-completions))]
-    {:success success-count
-     :failure failure-count
-     :total-children total
-     :completed (count child-completions)}))
-
-(defn- map-each-item-result
-  "Reconstruct one direct map child's result from its durable completion and
-   canonical value writes. This is shared by live delivery and recovery so a
-   survivor has exactly the same observable value as an uninterrupted item."
-  [context tick-events state completion]
-  (let [{:keys [items item-key output-key source-key]} state
-        item-index (get-in completion [:inputs ::map-each-index])
-        map-each-parent-id (get-in completion [:inputs ::map-each-parent])
-        item (nth items item-index)
-        writes (rm/resolve-writes context (:tenant-id context)
-                                         (:tick-id completion) completion)
-        special? #{source-key output-key}
-        effective-writes
-        (or
-         (not-empty writes)
-         (not-empty
-          (reduce-kv (fn [acc k v] (if (special? k) acc (assoc acc k v)))
-                     {}
-                     (get (logic/writes-by-iteration tick-events)
-                          {::map-each-index item-index
-                           ::map-each-parent map-each-parent-id}
-                          {})))
-         (let [latest (merge (rm/tick-seeds
-                              context (:tenant-id context) (:tick-id completion))
-                             (logic/latest-values tick-events))]
-           (reduce-kv
-            (fn [acc k v]
-              (if (and (keyword? k)
-                       (not (special? k))
-                       (not= (namespace k) (namespace ::_)))
-                (assoc acc k v)
-                acc))
-            {}
-            latest))
-         {})]
-    (if (= :success (:status completion))
-      (let [updated-item (get effective-writes item-key item)
-            other-writes (reduce-kv
-                          (fn [acc k v]
-                            (if (and (not= k item-key)
-                                     (not= k source-key)
-                                     (not= k output-key))
-                              (assoc acc (keyword k) v)
-                              acc))
-                          {}
-                          effective-writes)]
-        (if (map? updated-item)
-          (merge updated-item other-writes)
-          (if (seq other-writes) other-writes updated-item)))
-      (assoc (if (map? item) item {:__original item})
-             :__status :failure
-             :__error (:error completion)))))
+(defn- map-item-writes [context tick-events state completion]
+  (or (not-empty (rm/resolve-writes-in context (:tenant-id context)
+                                       (:tick-id completion) completion tick-events))
+      (logic/map-item-fallback state completion (logic/writes-by-iteration tick-events)
+                         (delay (merge (rm/tick-seeds context (:tenant-id context) (:tick-id completion))
+                                       (logic/latest-values tick-events))))))
 
 (defn- map-each-result-events
   [context sheet-id tick-id parent-id output-key into-value status summary]
@@ -7443,7 +7329,7 @@
    map resolves the preceding child's canonical write. In that case replay
    the value log only THROUGH the original parent start. Later item writes may
    overwrite the same source key and must not redefine map membership."
-  [context tick-id parent-id source-key tick-events]
+  [context tick-id parent-id source-key tick-events resolve-ref]
   (let [original-start
         (first (filter #(and (= :sheet/node-execution-started (:event/type %))
                              (= parent-id (:node-id %))
@@ -7452,43 +7338,31 @@
         start-inputs (:inputs original-start)]
     (if (contains? start-inputs source-key)
       (get start-inputs source-key)
-      (let [events-before-start
-            (if original-start
-              (take-while #(not= (:event/id original-start) (:event/id %))
-                          tick-events)
-              [])]
-        (get
-         (reduce
-          (fn [values event]
-            (case (:event/type event)
-              :sheet/execution-value-written
-              (assoc values (:key event) (:value event))
+      (let [write (when original-start
+                    (->> tick-events
+                         (take-while #(not= (:event/id original-start) (:event/id %)))
+                         (filter #(and (logic/value-event? %) (= source-key (:key %))))
+                         last))
+            source (if write
+                     (or (:source write) (logic/source-ref write))
+                     (get-in (rm/tick-root context tick-id) [:seed-sources source-key]))]
+        (when source (:value (resolve-ref source)))))))
 
-              :sheet/execution-value-referenced
-              (assoc values (:key event)
-                     (rm/resolve-source context (:tenant-id context)
-                                               (:source event)))
+(defn- map-recovery-evidence [context tick-id parent-id source-key]
+  (let [events (or (::recovery-events context) (rm/recovery-events context tick-id true))
+        resolve-ref (rm/value-resolver context (:tenant-id context) tick-id events)]
+    {:events events
+     :resolve-ref resolve-ref
+     :source (declared-map-each-source context tick-id parent-id source-key events resolve-ref)}))
 
-              values))
-          (rm/tick-seeds context (:tenant-id context) tick-id)
-          events-before-start)
-         source-key)))))
-
-(defn recover-map-each-coordinator!
-  "Synchronously rebuild one map coordinator cache from durable item contexts.
-
-   Runtime calls this before it emits any recovered child start, closing the
-   race between asynchronous parent recovery and a fast child completion. The
-   resumed parent processor calls it again to derive dispatch/finalization;
-   reconstruction is idempotent because the event log is authoritative."
-  [context sheet-id tick-id parent-id]
-  (let [node (get (resolve-nodes-by-id context sheet-id tick-id) parent-id)
+(defn- install-map-coordinator!
+  "Merge completed and in-flight items with any advance since the snapshot.
+   A repeated scan before parent delivery must preserve its reserved slots
+   until a durable start or completion accounts for each one."
+  [context tick-id parent-id nodes-by-id {tick-events :events :keys [resolve-ref source]}]
+  (let [node (get nodes-by-id parent-id)
         source-key (:source-key node)
-        tick-events (rm/read-tick-events
-                     context (:tenant-id context) tick-id)
-        declared-source (declared-map-each-source context tick-id parent-id
-                                                  source-key tick-events)
-        items (when (sequential? declared-source) (vec declared-source))
+        items (when (sequential? source) (vec source))
         child-id (first (:children-ids node))]
     (when (and (= :map-each (:type node))
                (sequential? items)
@@ -7501,6 +7375,7 @@
                         :in-flight #{}
                         :max-concurrency (or (:max-concurrency node) 1)
                         :child-id child-id
+                        :child-type (get-in nodes-by-id [child-id :type])
                         :item-key (:item-key node)
                         :output-key (:output-key node)
                         :source-key source-key}
@@ -7508,7 +7383,8 @@
             belongs? (fn [event]
                        (let [event-inputs (:inputs event)
                              idx (get event-inputs ::map-each-index)]
-                         (and (= child-id (:node-id event))
+                         (and (= tick-id (:tick-id event))
+                              (= child-id (:node-id event))
                               (= parent-id (get event-inputs ::map-each-parent))
                               (valid-index? idx))))
             completions-by-index
@@ -7532,11 +7408,18 @@
                             (get-in start [:inputs ::map-each-index]))))
                   tick-events)
             in-flight (reduce disj started-indices completed-indices)
+            index (delay (logic/execution-source-index tick-events nil))
+            iterations (delay (logic/writes-by-iteration tick-events logic/source-ref))
+            latest (delay (merge (:seed-sources (rm/tick-root context tick-id))
+                                 (logic/latest-values tick-events logic/source-ref)))
             results (reduce-kv
                      (fn [acc idx completion]
-                       (assoc acc idx
-                              (map-each-item-result context tick-events
-                                                    base-state completion)))
+                       (let [writes (when (= :success (:status completion))
+                                      (or (logic/recovered-item-writes resolve-ref @index base-state completion)
+                                          (logic/resolve-pointers
+                                           resolve-ref
+                                           (logic/map-item-fallback base-state completion @iterations latest))))]
+                         (assoc acc idx (logic/map-each-item-result base-state completion writes))))
                      (:results base-state)
                      completions-by-index)
             recovered-state (assoc base-state
@@ -7565,7 +7448,10 @@
                                (range total-items))
                        capacity (max 0 (- (:max-concurrency base-state)
                                           (count merged-in-flight)))
-                       dispatch-indices (vec (take capacity available))
+                       reserved (remove #(or (contains? started-indices %)
+                                             (contains? merged-completed %))
+                                        (:recovery-dispatch-indices current))
+                       dispatch-indices (into (vec reserved) (take capacity available))
                        next-state (assoc recovered-state
                                          :results merged-results
                                          :completed-indices merged-completed
@@ -7579,6 +7465,15 @@
           {:state state
            :dispatch-indices (:recovery-dispatch-indices state)
            :completed? (= total-items (count (:completed-indices state)))})))))
+
+(defn recover-map-each-coordinator!
+  "Rebuild a map coordinator before any recovered child can complete.
+   Explicit recovery without an enclosing scan reads its own snapshot."
+  [context sheet-id tick-id parent-id]
+  (let [nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
+        source-key (get-in nodes-by-id [parent-id :source-key])]
+    (install-map-coordinator! context tick-id parent-id nodes-by-id
+                              (map-recovery-evidence context tick-id parent-id source-key))))
 
 (defn resume-in-progress!
   "Recover durable frontiers using the same coordinator as the map-each processor."
@@ -7603,15 +7498,18 @@
             max-concurrency (or (:max-concurrency node) 1)
             children-ids (:children-ids node)
             child-id (first children-ids)
-            blackboard (resolve-blackboard-values context sheet-id tick-id
-                                                  [source-key])
-            source-list (if (:resumed-from-event-id event)
-                          (declared-map-each-source
-                           context tick-id node-id source-key
-                           (rm/read-tick-events
-                            context (:tenant-id context) tick-id))
+            state-key (logic/map-each-key tick-id node-id)
+            resumed? (:resumed-from-event-id event)
+            installed (when resumed?
+                        (let [state (get @logic/map-each-state state-key)]
+                          (when (contains? state :recovery-dispatch-indices) state)))
+            evidence (when (and resumed? (not installed))
+                       (map-recovery-evidence context tick-id node-id source-key))
+            source-list (if resumed?
+                          (if installed (:items installed) (:source evidence))
                           (or (get event-inputs source-key)
-                              (get-in blackboard [source-key :value])))]
+                              (get-in (resolve-blackboard-values context sheet-id tick-id [source-key])
+                                      [source-key :value])))]
         (cond
           (not (sequential? source-list))
           {:result/events
@@ -7638,24 +7536,20 @@
                                    output-key (vec source-list) :success nil)}
 
           :else
-          (let [state-key (logic/map-each-key tick-id node-id)
-                items (vec source-list)
-                total-items (count items)
-                batch-size (min max-concurrency total-items)
-                batch-indices (vec (range batch-size))
-                base-state {:items items
-                            :current-index 0
-                            :results (vec (repeat total-items nil))
-                            :completed-indices #{}
-                            :in-flight #{}
-                            :max-concurrency max-concurrency
-                            :child-id child-id
-                            :item-key item-key
-                            :output-key output-key
-                            :source-key source-key}]
-            (if-not (:resumed-from-event-id event)
-              (let [initial-state (assoc base-state
-                                         :in-flight (set batch-indices))]
+          (let [total-items (count source-list)]
+            (if-not resumed?
+              (let [batch-indices (vec (range (min max-concurrency total-items)))
+                    initial-state {:items (vec source-list)
+                                   :current-index 0
+                                   :results (vec (repeat total-items nil))
+                                   :completed-indices #{}
+                                   :in-flight (set batch-indices)
+                                   :max-concurrency max-concurrency
+                                   :child-id child-id
+                                   :child-type (get-in nodes-by-id [child-id :type])
+                                   :item-key item-key
+                                   :output-key output-key
+                                   :source-key source-key}]
                 (swap! logic/map-each-state assoc state-key initial-state)
                 {:result/events
                  (into
@@ -7666,18 +7560,14 @@
                             :item-index 0 :total-items total-items}})]
                   (map-each-start-events context sheet-id tick-id node-id
                                          initial-state batch-indices))})
-              (let [installed-state (get @logic/map-each-state state-key)
-                    recovery (if (and installed-state
-                                      (contains? installed-state
-                                                 :recovery-dispatch-indices))
-                               {:state installed-state
+              (let [recovery (if installed
+                               {:state installed
                                 :dispatch-indices
-                                (:recovery-dispatch-indices installed-state)
+                                (:recovery-dispatch-indices installed)
                                 :completed?
                                 (= total-items
-                                   (count (:completed-indices installed-state)))}
-                               (recover-map-each-coordinator!
-                                context sheet-id tick-id node-id))
+                                   (count (:completed-indices installed)))}
+                               (install-map-coordinator! context tick-id node-id nodes-by-id evidence))
                     {:keys [state dispatch-indices completed?]} recovery
                     completed-count (count (:completed-indices state))]
                 (swap! logic/map-each-state update state-key
@@ -7708,15 +7598,17 @@
         tick-id (:tick-id event)
         completing-node-id (:node-id event)
         inputs (:inputs event)
-        tick-events (rm/read-tick-events context (:tenant-id context) tick-id)
         map-each-parent-id (get inputs ::map-each-parent)
         item-index (get inputs ::map-each-index)]
     (when (and map-each-parent-id item-index)
       (let [state-key (logic/map-each-key tick-id map-each-parent-id)
             state (get @logic/map-each-state state-key)]
         (when (and state (= completing-node-id (:child-id state)))
-          (let [{:keys [items child-id item-key output-key]} state
-                computed-result (map-each-item-result context tick-events state event)
+          (let [{:keys [items child-id item-key]} state
+                writes (when (= :success (:status event))
+                         (map-item-writes context (rm/map-item-write-events context event (:child-type state))
+                                          state event))
+                computed-result (logic/map-each-item-result state event writes)
                 action (atom nil)
                 _ (swap! logic/map-each-state
                          (fn [all-state]
@@ -7758,7 +7650,10 @@
                                                    :in-flight in-flight-after-start))))))))))
                 act @action
                 total-items (count items)
-                nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)]
+                context (case (:type act)
+                          :start-next (with-resolved-tick-ctx context false)
+                          :complete (with-resolved-tick-ctx context true)
+                          context)]
             (case (:type act)
               :complete
               {:result/events
@@ -7769,7 +7664,7 @@
 
               :start-next
               (let [next-item (nth items (:next-index act))
-                    child (get nodes-by-id child-id)]
+                    child (get (resolve-nodes-by-id context sheet-id tick-id) child-id)]
                 {:result/events
                  [(->event
                    {:type :sheet/map-each-progress-updated
@@ -7802,36 +7697,39 @@
 ;; Tree Tick Completion
 ;; =============================================================================
 
-(defn complete-tree-tick
-  "When the root node completes, complete the tree tick.
-   If status is :running, automatically re-tick (up to max iterations).
-   If tick has been cancelled, stop immediately.
-   For tick-scoped executions, includes outputs in the completion event."
-  [{:keys [event event-store] :as context}]
-  (let [sheet-id (:sheet-id event)
-        tick-id (:tick-id event)
-        node-id (:node-id event)
-        status (:status event)
-        error (:error event)
-        block-payload (:block-payload event)
-        tick-ctx (rm/get-tick-execution-context context tick-id)
-        correlation-id (:correlation-id tick-ctx)
-        root-node-id (:root-node-id tick-ctx)
-        max-ticks (or (get-in tick-ctx [:options :max-ticks]) logic/*max-tick-iterations*)
-        tick (rm/get-tick context tick-id)
-        current-iteration (or (:iteration tick) 1)
-        cancelled? (or (contains? @logic/budget-cancellation-claims tick-id)
-                       (= :cancelled (:status tick))
-                       (and (:parent-tick-id tick)
-                            (rm/is-tick-or-ancestor-cancelled? context (:parent-tick-id tick))))]
-    (when (= node-id root-node-id)
+(defn- root-completion-view [{:keys [event] :as context}]
+  (if (= :running (:status event))
+    (rm/completion-view context (:tick-id event) nil)
+    (rm/tick-lifecycle context (:tick-id event))))
+
+(defn- complete-current-root
+  "For a cancelled root only the pending routing summary may still be stored.
+   Its caller adds that summary to the event vector. Omit the vector entirely
+   when there is nothing to append."
+  [{:keys [event] :as context} {:keys [tick root checked-through] :as lifecycle}]
+  (when (and (= (:node-id event) (:root-node-id root))
+             (= (logic/tick-iteration event) (or (:iteration tick) 1))
+             (not= :completed (:status tick)))
+    (let [sheet-id (:sheet-id event)
+          tick-id (:tick-id event)
+          status (:status event)
+          error (:error event)
+          block-payload (:block-payload event)
+          {tick-ctx :ctx written :written-keys} (rm/tick-delivery context tick-id true)
+          correlation-id (:correlation-id tick-ctx)
+          max-ticks (or (get-in tick-ctx [:options :max-ticks]) logic/*max-tick-iterations*)
+          current-iteration (or (:iteration tick) 1)
+          lineage (when-not (contains? @logic/budget-cancellation-claims tick-id)
+                    (rm/uncancelled-lineage context tick-id lifecycle))]
       (cond
-        cancelled?
-        {:result/events []}
+        (nil? lineage)
+        (if (seq (::final-steps context)) {:result/events []} {})
 
         (and (= status :running)
              (< current-iteration max-ticks))
-        {:result/events
+        {:result/cas (logic/tick-completion-guard tick-id lineage checked-through
+                                                     {:retick-iteration current-iteration})
+         :result/events
          [(rm/event context
            {:type :sheet/tree-tick-completed
             :tags (cond-> #{[:sheet sheet-id] [:tick tick-id]}
@@ -7863,13 +7761,7 @@
                               (when max-ticks-exhausted?
                                 (str "Maximum tick budget exhausted (" max-ticks ")")))
               output-keys (when tick-ctx
-                            (let [bb (:blackboard tick-ctx)
-                                  written (commands/tick-written-keys event-store
-                                                             (:tenant-id context)
-                                                             tick-id)]
-                              (vec (for [[k _] bb
-                                         :when (or (nil? written) (contains? written k))]
-                                     k))))]
+                            (filterv #(contains? written %) (keys (:blackboard tick-ctx))))]
           (process-lifecycle-command! context
             (cond-> {:command/id (random-uuid)
                            :command/timestamp (time/now)
@@ -7881,10 +7773,19 @@
                            :consumed-ticks current-iteration
                            :terminal-reason terminal-reason
                            :root-status final-status}
+                    (::final-steps context) (assoc :ephemeral-steps (::final-steps context))
                     output-keys (assoc :output-keys output-keys)
                     correlation-id (assoc :correlation-id correlation-id)
                     (= :blocked final-status) (assoc :block-payload block-payload)
                     final-error (assoc :error final-error))))))))
+
+(defn complete-tree-tick
+  "When the root node completes, complete the tree tick.
+   If status is :running, automatically re-tick (up to max iterations).
+   If tick has been cancelled, stop immediately.
+   For tick-scoped executions, includes outputs in the completion event."
+  [context]
+  (complete-current-root context (root-completion-view context)))
 
 ;; =============================================================================
 ;; Execution Completion Delivery
@@ -7893,50 +7794,28 @@
 (defn advance-ephemeral-frontier
   "Evaluate deterministic ordered control flow to its next durable leaf or
    terminal outcome. Repeated delivery cannot start the same frontier twice."
-  [{:keys [event event-store tenant-id] :as context}]
+  [{:keys [event] :as context}]
   (let [sheet-id (:sheet-id event)
         tick-id (:tick-id event)
         tick-ctx (tick-ctx-of context tick-id)
         nodes-by-id (:nodes-by-id tick-ctx)
         root-id (:root-node-id tick-ctx)
-        iteration (or (:iteration event) (get-in event [:inputs ::tick-iteration]) 1)
+        iteration (logic/tick-iteration event)
         iteration-context (when (> iteration 1) {::tick-iteration iteration})
-        events (into [] (es/read event-store {:tenant-id tenant-id
-                                             :tags #{[:tick tick-id]}}))
-        terminal? (some #(and (= :sheet/tree-tick-completed (:event/type %))
-                              (not= :running (:root-status %))) events)
-        current-iteration? (fn [lifecycle-event]
-                             (= iteration-context
-                                (not-empty (select-keys (:inputs lifecycle-event)
-                                                        [::tick-iteration]))))
-        started (into #{} (comp (filter #(and (= :sheet/node-execution-started
-                                                    (:event/type %))
-                                                 (current-iteration? %)))
-                                (map :node-id)) events)
-        completed (logic/completed-statuses (filter current-iteration? events))
-        decisions (reduce (fn [result summary]
-                            (if (and (= :sheet/ephemeral-evaluations-recorded
-                                        (:event/type summary))
-                                     (= iteration (:iteration summary)))
-                              (reduce (fn [m step]
-                                        (if (= :condition (:node-type step))
-                                          (assoc m (:node-id step) step)
-                                          m))
-                                      result (:steps summary))
-                              result))
-                          {} events)
-        recorded-step-signatures
-        (into #{}
-              (comp
-               (filter #(and (= :sheet/ephemeral-evaluations-recorded
-                                  (:event/type %))
-                              (= iteration (:iteration %))))
-               (mapcat :steps)
-               (map (juxt :node-id :node-type :status)))
-              events)
-        blackboard (resolve-blackboard-values context sheet-id tick-id nil)]
+        {:keys [started completed decisions recorded-step-signatures terminal?]}
+        (rm/get-ephemeral-frontier context tick-id iteration)]
     (when (and (not terminal?) (ephemeral-routing-active? context tick-id nodes-by-id))
-      (let [{:keys [boundary status steps error block-payload]}
+      (let [condition-keys (into #{} (keep (fn [[id node]]
+                                             (when (and (= :condition (:type node))
+                                                        (not (contains? decisions id)))
+                                               (get-in node [:check :key]))))
+                                 nodes-by-id)
+            blackboard (when (seq condition-keys)
+                         (hydrate-values context tick-id
+                                         (or (:blackboard tick-ctx)
+                                             (rm/get-tick-blackboard context tick-id))
+                                         condition-keys))
+            {:keys [boundary status steps error block-payload]}
             (logic/evaluate-ephemeral-node root-id nodes-by-id blackboard completed decisions)
             new-steps (remove #(contains? recorded-step-signatures
                                           [(:node-id %) (:node-type %) (:status %)])
@@ -7959,15 +7838,17 @@
 
           :else
           (let [completion (complete-tree-tick
-                            (assoc context :event {:sheet-id sheet-id
-                                                   :tick-id tick-id
-                                                   :node-id root-id
-                                                   :status status
-                                                   :error error
-                                                   :block-payload block-payload}))]
-            (update completion :result/events
-                    #(cond-> (vec %)
-                       summary (into [summary])))))))))
+                            (assoc context ::final-steps (:steps summary)
+                                   :event {:sheet-id sheet-id
+                                           :tick-id tick-id
+                                           :node-id root-id
+                                           :iteration iteration
+                                           :status status
+                                           :error error
+                                           :block-payload block-payload}))]
+            (if (and summary (contains? completion :result/events))
+              (update completion :result/events conj summary)
+              completion)))))))
 
 (defn execute-tree-tick
   "When a tree tick starts, begin executing from the root node.
@@ -7975,7 +7856,8 @@
   [{:keys [event event-store] :as context}]
   (let [sheet-id (:sheet-id event)
         tick-id (:tick-id event)
-        tick-ctx (rm/get-tick-execution-context context tick-id)
+        context (with-resolved-tick-ctx context false)
+        tick-ctx (tick-ctx-of context tick-id)
         root-id (:root-node-id tick-ctx)
         nodes-by-id (:nodes-by-id tick-ctx)
         root-node (when root-id (get nodes-by-id root-id))]
@@ -8007,23 +7889,25 @@
         tick-id (:tick-id event)
         child-id (:node-id event)
         child-status (:status event)
-        child-writes (rm/resolve-writes context (:tenant-id context) tick-id event)
         event-inputs (:inputs event)
         exec-context (logic/extract-execution-context event-inputs)
         nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
         child (get nodes-by-id child-id)
-        parent-id (:parent-id child)]
-    (if (ephemeral-routing-active? context tick-id nodes-by-id)
-      (advance-ephemeral-frontier context)
-      (when (and parent-id
-               (not (some #(and (= parent-id (:node-id %))
-                                (logic/matches-execution-context? % exec-context))
-                          (into [] (es/read event-store
-                                           {:types #{:sheet/node-execution-completed}
-                                            :tags #{[:tick tick-id]}
-                                            :tenant-id tenant-id})))))
-      (let [parent (get nodes-by-id parent-id)
-            siblings (:children-ids parent)
+        parent-id (:parent-id child)
+        parent (get nodes-by-id parent-id)
+        ephemeral? (ephemeral-routing-active? context tick-id nodes-by-id)
+        progress (when (and (not ephemeral?) (#{:sequence :fallback :parallel} (:type parent)))
+                   (rm/composite-progress context tick-id))]
+    (cond
+      ephemeral? (when parent-id (advance-ephemeral-frontier context))
+
+      (or (nil? progress)
+          (some #(logic/matches-execution-context? % exec-context)
+                (get-in progress [:completions parent-id])))
+      nil
+
+      :else
+      (let [siblings (:children-ids parent)
             child-index (.indexOf (vec siblings) child-id)
             next-child-id (logic/next-child-strategy
                            {:strategy-id (:strategy-id parent)
@@ -8038,19 +7922,8 @@
             (if next-child-id
               (let [next-index (inc child-index)
                     total-children (count siblings)
-                    already-continued?
-                    (some #(and (= :sheet/sequence-progress-updated
-                                    (:event/type %))
-                                (= parent-id (:node-id %))
-                                (= next-index (:child-index %))
-                                (= exec-context (or (:exec-context %) {})))
-                          (into [] (es/read event-store
-                                           {:types #{:sheet/sequence-progress-updated}
-                                            :tags #{[:tick tick-id]}
-                                            :tenant-id tenant-id})))
-                    inputs (if (seq exec-context)
-                             (merge exec-context child-writes)
-                             exec-context)]
+                    already-continued? (contains? (:continued progress)
+                                                  [parent-id next-index exec-context])]
                 (when-not already-continued?
                   {:result/events
                    [
@@ -8074,17 +7947,12 @@
                              {:sheet-id sheet-id
                               :tick-id tick-id
                               :node-id next-child-id
-                              :inputs inputs})})]}))
-              (let [sibling-set (set siblings)
-                    child-completions (->> (es/read event-store
-                                             {:types #{:sheet/node-execution-completed}
-                                              :tags #{[:tick tick-id]}
-                                              :tenant-id tenant-id})
-                                           (into [])
-                                           (filter (fn [e]
-                                                     (and (sibling-set (:node-id e))
-                                                          (logic/matches-execution-context? e exec-context)))))
-                    any-partial? (some #(= :partial (:status %)) child-completions)
+                              :inputs (if (seq exec-context)
+                                        (merge exec-context
+                                               @(:values (rm/live-output context event (:type child))))
+                                        exec-context)})})]}))
+              (let [any-partial? (some #(= :partial (:status %))
+                                        (logic/child-completions progress siblings exec-context))
                     final-status (if any-partial? :partial child-status)]
                 (complete-node-or-fail! context
                   (cond-> {:command/id (random-uuid)
@@ -8095,9 +7963,7 @@
                                   :node-id parent-id
                                   :node-type (:type parent)
                                   :status final-status
-                                  :write-sources (rm/resolve-write-sources
-                                                  event-store (:tenant-id context)
-                                                  tick-id event)}
+                                  :write-sources (:sources (rm/live-output context event (:type child)))}
                            (seq exec-context) (assoc :inputs exec-context)))
                 nil))
 
@@ -8162,8 +8028,7 @@
           :fallback
           (case child-status
             (:success :partial)
-            (let [write-sources (rm/resolve-write-sources
-                                 event-store (:tenant-id context) tick-id event)]
+            (let [{write-sources :sources values :values} (rm/live-output context event (:type child))]
               {:result/events
                [(->event
                  {:type :sheet/node-execution-completed
@@ -8178,7 +8043,7 @@
                           (assoc :write-keys (vec (keys write-sources))
                                  :write-sources write-sources
                                  :write-profile (logic/profile-values
-                                                 (select-keys child-writes (keys write-sources))))
+                                                 (select-keys @values (keys write-sources))))
                           (seq exec-context) (assoc :inputs exec-context))})]})
             (:failure :timeout)
             (if next-child-id
@@ -8233,7 +8098,7 @@
             nil)
 
           :parallel
-          (let [child-counts (count-child-statuses context sheet-id tick-id parent exec-context)
+          (let [child-counts (logic/count-child-statuses progress parent exec-context)
                 completion (logic/parallel-completion-strategy
                             {:strategy-id (:strategy-id parent)
                              :child-counts child-counts
@@ -8261,12 +8126,34 @@
                                          (empty? (into [] existing)))}})
                 {})))
 
-          :map-each
-          nil
-
-          nil))))))
+          nil)))))
 
 (def ^:private tick-family-ids rm/tick-family-ids)
+
+(defn- delivery-events [event-store tenant-id tick-id]
+  (if-not event-store
+    []
+    (let [result (es/read event-store {:tenant-id tenant-id
+                                       :tags #{[:tick tick-id]}
+                                       :types #{:sheet/node-execution-completed
+                                                :sheet/execution-value-written
+                                                :sheet/execution-value-referenced}})]
+      (when (:cognitect.anomalies/category result)
+        (throw (ex-info "Cannot read delivery events" (assoc result :tick-id tick-id))))
+      (into [] result))))
+
+(defn- family-trace-batch [ctx tick-id root-events ids]
+  (let [pending (if root-events (remove #{tick-id} ids) ids)
+        by-tick (when (seq pending)
+                  (rm/family-events-by-tick ctx pending
+                                            #{:sheet/node-execution-completed
+                                              :sheet/execution-value-written}))]
+    (mapcat (fn [id]
+              (logic/node-trace-entries
+               (if (and root-events (= tick-id id))
+                 @root-events
+                 (logic/hydrate-events ctx (get by-tick id)))))
+            ids)))
 
 (defn- build-node-trace
   "Build a per-node execution trace for a completed tick and its descendants.
@@ -8289,102 +8176,18 @@
 
    When events of that type haven't been emitted (or event-store is nil),
    returns an empty vector. Never throws."
-  [{:keys [event-store] :as context} tenant-id tick-id]
-  (try
-    (if-not event-store
-      []
-      (let [family-ids (tick-family-ids event-store tenant-id tick-id)
-            family-events
-            (logic/hydrate-events
-             context
-             (into []
-                   (mapcat (fn [family-tick-id]
-                             (into []
-                                   (es/read event-store
-                                            (cond-> {:types #{:sheet/node-execution-completed
-                                                             :sheet/execution-value-written}
-                                                     :tags #{[:tick family-tick-id]}}
-                                              tenant-id (assoc :tenant-id tenant-id))))))
-                   family-ids))
-            writes-by-execution (logic/writes-by-execution family-events)]
-        (->> family-events
-             (filter #(= :sheet/node-execution-completed (:event/type %)))
-             (sort-by :event/timestamp)
-             (mapv (fn [ev]
-                     (let [writes (or (not-empty
-                                       (get writes-by-execution
-                                            (logic/execution-key ev)))
-                                      (:writes ev)
-                                      {})]
-                       (cond-> {:node-id (:node-id ev)
-                                :sheet-id (:sheet-id ev)
-                                :tick-id (:tick-id ev)
-                                :status (:status ev)
-                                :timestamp (:event/timestamp ev)}
-                         (:inputs ev) (assoc :inputs (:inputs ev))
-                         (seq writes) (assoc :writes writes)
-                         (:usage ev) (assoc :usage (:usage ev))
-                         (:duration-ms ev) (assoc :duration-ms (:duration-ms ev)))))))))
-    (catch Exception _ [])))
-
-(defn- aggregate-tick-by-node
-  "Read all :sheet/node-execution-completed events for the given tick-id
-   from the event store, and aggregate per-node usage with a structured
-   node-path key.
-
-   When a node's :usage already contains a :by-node breakdown (i.e. it
-   was a parent node like repl-researcher that aggregated child-tick
-   per-node usage), we PASS THROUGH those structured entries instead of
-   reducing to a single entry — this preserves the full path detail from
-   Phase 2 child ticks back into the parent tick's saved result."
-  [event-store tenant-id tick-id]
-  (when event-store
-    (let [tick-events (into [] (es/read event-store
-                                (cond-> {:tags #{[:tick tick-id]}}
-                                  tenant-id (assoc :tenant-id tenant-id))))
-          completions (filter #(= :sheet/node-execution-completed (:event/type %))
-                              tick-events)]
-      (reduce
-        (fn [acc event]
-          (let [node-id (:node-id event)
-                inputs (:inputs event)
-                usage (:usage event)
-                child-by-node (:by-node usage)]
-            (cond
-              (and node-id (seq child-by-node))
-              (merge-with (fn [a b]
-                            (merge-with + a b))
-                          acc child-by-node)
-
-              (and node-id usage)
-              (let [map-each-parent (some (fn [k]
-                                            (when (and (keyword? k)
-                                                       (= (name k) "map-each-parent"))
-                                              (get inputs k)))
-                                          (keys (or inputs {})))
-                    map-each-index (some (fn [k]
-                                           (when (and (keyword? k)
-                                                      (= (name k) "map-each-index"))
-                                             (get inputs k)))
-                                         (keys (or inputs {})))
-                    path (if (and (some? map-each-parent) (some? map-each-index))
-                           [{:type :map-each :parent map-each-parent :index map-each-index}
-                            {:type :leaf :node-id node-id}]
-                           [{:type :leaf :node-id node-id}])]
-                (update acc path
-                        (fn [existing]
-                          (merge-with +
-                                      (or existing {:prompt-tokens 0
-                                                    :completion-tokens 0
-                                                    :total-tokens 0})
-                                      (select-keys usage
-                                                   [:prompt-tokens
-                                                    :completion-tokens
-                                                    :total-tokens])))))
-
-              :else acc)))
-        {}
-        completions))))
+  ([context tenant-id tick-id]
+   (build-node-trace context tenant-id tick-id nil))
+  ([{:keys [event-store] :as context} tenant-id tick-id root-events]
+   (try
+     (if-not event-store
+       []
+       (->> (tick-family-ids event-store tenant-id tick-id)
+            (partition-all 128)
+            (mapcat #(family-trace-batch (assoc context :tenant-id tenant-id) tick-id root-events %))
+            (sort-by :timestamp)
+            vec))
+     (catch Exception _ []))))
 
 (defn deliver-execution-result
   "When a tick completes, deliver the result to any waiting promise.
@@ -8396,33 +8199,39 @@
    the tree completes with :success/:failure, or when max iterations
    is hit (complete-tree-tick converts :running to :failure)."
   [{:keys [event event-store tenant-id] :as context}]
-  (let [tick-id (:tick-id event)
-        root-status (:root-status event)
-        tick-ctx (rm/get-tick-execution-context context tick-id)
-        executed-version (:version-number tick-ctx)
-        optional-write-keys (into #{}
-                                  (mapcat (fn [{:keys [writes options executor]}]
-                                            (if (= :decision executor)
-                                              writes
-                                              (filter (set writes)
-                                                      (:optional-writes options)))))
-                                  (vals (:nodes-by-id tick-ctx)))
-        outputs (or (when-let [bb (rm/get-tick-blackboard context tick-id)]
-                      (merge (zipmap (remove optional-write-keys (keys bb))
-                                     (repeat nil))
-                             (rm/final-values context tenant-id tick-id)))
-                    (:outputs event))
-        error (:error event)
-        block-payload (:block-payload event)]
-    (when (not= root-status :running)
+  (when (not= :running (:root-status event))
+    (let [tick-id (:tick-id event)
+          root-status (:root-status event)
+          tick-ctx (rm/get-tick-execution-context context tick-id)
+          result-status (logic/terminal-root-status->result-status root-status)
+          events (delivery-events event-store tenant-id tick-id)
+          root-events (delay (logic/hydrate-events context events))
+          final (when (not= :timeout result-status)
+                  (if (:blackboard tick-ctx)
+                    (rm/final-result-in context tenant-id tick-id @root-events)
+                    {:output-sources (rm/final-sources-in context tenant-id tick-id events)}))
+          executed-version (:version-number tick-ctx)
+          optional-write-keys (into #{}
+                                    (mapcat (fn [{:keys [writes options executor]}]
+                                              (if (= :decision executor)
+                                                writes
+                                                (filter (set writes)
+                                                        (:optional-writes options)))))
+                                    (vals (:nodes-by-id tick-ctx)))
+          outputs (or (when-let [bb (:blackboard tick-ctx)]
+                        (merge (zipmap (remove optional-write-keys (keys bb))
+                                       (repeat nil))
+                               (:outputs final)))
+                      (:outputs event))
+          error (:error event)
+          block-payload (:block-payload event)]
       (let [usage (logic/get-tick-usage tick-id)
-            by-node (aggregate-tick-by-node event-store tenant-id tick-id)
+            by-node (when (pos? (:total-tokens usage 0))
+                      (logic/aggregate-tick-by-node events))
             usage-with-breakdown (cond-> usage
                                    (seq by-node) (assoc :by-node by-node))
-            result-status (logic/terminal-root-status->result-status
-                           root-status)
             trace-start-ms (System/currentTimeMillis)
-            node-trace (build-node-trace context tenant-id tick-id)
+            node-trace (build-node-trace context tenant-id tick-id root-events)
             trace-duration-ms (- (System/currentTimeMillis) trace-start-ms)
             _ (u/log ::execution-result-trace-built
                      :tick-id tick-id
@@ -8431,7 +8240,6 @@
         (logic/clear-llm-count! tick-id)
         (logic/clear-tick-usage! tick-id)
         (logic/clear-tick! tick-id)
-        (logic/forget-tick! tick-id)
         (logic/deliver-completion! tick-id
           (cond-> {:status result-status
                    :trace-id tick-id
@@ -8441,14 +8249,14 @@
                    :terminal-reason (:terminal-reason event)}
             (not= :timeout result-status)
             (assoc :outputs (or outputs {})
-                   :output-sources (rm/final-sources context tenant-id tick-id)
+                   :output-sources (:output-sources final)
                    :generated-tree-raw (get outputs :generated-tree-raw))
             executed-version (assoc :executed-version executed-version)
             (pos? (:total-tokens usage 0)) (assoc :usage usage-with-breakdown)
             (= :blocked root-status) (assoc :block-payload block-payload)
             (seq node-trace) (assoc :node-trace node-trace)))
-        (logic/forget-ephemeral-context! tick-id)))
-    nil))
+        (logic/forget-ephemeral-context! tick-id))))
+  nil)
 
 (defn- await-event-visible!
   "Fence pubsub delivery against event-store query visibility. A processor may
@@ -8462,6 +8270,8 @@
                              (into []
                                    (es/read event-store
                                             {:tenant-id tenant-id
+                                             :types #{(:event/type event)}
+                                             :as-of event-id :reverse? true :limit 1
                                              :tags #{[:tick (:tick-id event)]}})))]
           (when-not (or visible? (>= (System/currentTimeMillis) deadline))
             (Thread/sleep 5)
@@ -8471,20 +8281,20 @@
   "Build the trace for `terminal` and publish it on the background executor.
    `terminal` is a tree-tick-completed event or a `cancelled-terminal`."
   [context terminal publisher]
-  (when-let [trace (commands/build-terminal-trace context terminal)]
-    ((or (:orc/submit-background! context)
-         (fn [task] (future (task))))
-     (fn []
-       (try
-         (commands/publish-or-record! context trace publisher)
-         (catch Exception e
-           (logic/record-trace-publication-failure! trace publisher e)))))
-    nil))
+  ((or (:orc/submit-background! context)
+       (fn [task] (future (task))))
+   (fn []
+     (try
+       (commands/assemble-and-publish! context terminal publisher)
+       (catch Exception e
+         (logic/record-trace-publication-failure! {:trace-id (:tick-id terminal)} publisher e)))))
+  nil)
 
 (defn- assemble-execution-trace-owned
   [{:keys [event event-store] :as context}]
-  (await-event-visible! event-store (:tenant-id context) event)
-  (publish-trace-in-background! context event :terminal-assembler))
+  (when (logic/terminal-root-status->result-status (:root-status event))
+    (await-event-visible! event-store (:tenant-id context) event)
+    (publish-trace-in-background! context event :terminal-assembler)))
 
 (defn assemble-execution-trace
   "After a tick completes, assemble an execution trace from events and store it.
@@ -8524,16 +8334,20 @@
    the eventual trace independent of processor scheduling order."
   [{:keys [event event-store] :as context}]
   (let [tick-id (:tick-id event)
-        terminal-event (->> (es/read event-store
-                                     {:tenant-id (:tenant-id context)
-                                      :tags #{[:tick tick-id]}
-                                      :types #{:sheet/tree-tick-completed}})
-                            (into [])
-                            last)]
-    (if terminal-event
-      (assemble-execution-trace (assoc context :event terminal-event))
-      (when-let [terminal (commands/cancelled-terminal context tick-id)]
-        (publish-trace-in-background! context terminal :cancelled-assembler)))))
+        query (cond-> {:tenant-id (:tenant-id context)
+                       :tags #{[:tick tick-id]}
+                       :types #{:sheet/tree-tick-completed :sheet/tick-cancelled}
+                       :reverse? true :limit 1}
+                (:event/id event) (assoc :as-of (:event/id event)))
+        result (es/read event-store query)]
+    (when (:cognitect.anomalies/category result)
+      (throw (ex-info "Cannot determine terminal trace ownership" result)))
+    (when-let [terminal (first (into [] result))]
+      (if (= :sheet/tick-cancelled (:event/type terminal))
+        (when-let [cancelled (commands/cancelled-terminal context tick-id)]
+          (publish-trace-in-background! context cancelled :cancelled-assembler))
+        (assemble-execution-trace (assoc context :event terminal))))))
+
 
 (defn restore-from-snapshot
   "Restore sheet state from a version or stash snapshot.
@@ -8551,7 +8365,7 @@
     (when (and (#{:sheet/draft-reverted :sheet/stash-restored} event-type)
                snapshot)
       (let [
-            current-nodes-by-id (rm/get-nodes-by-id context sheet-id)
+            current-nodes-by-id (rm/execution-nodes context sheet-id)
             current-sheet (rm/get-sheet context sheet-id)
             current-root-id (:root-node-id current-sheet)
             current-blackboard (rm/get-blackboard-by-key context sheet-id)
@@ -8771,7 +8585,7 @@
    of the stream — re-executing every historical node-execution-started
    event. The six retired names leave inert checkpoints behind."
   [context]
-  (let [context (with-resolved-tick-ctx context)
+  (let [context (with-resolved-tick-ctx context true)
         {:keys [event]} context
         tick-ctx (:ctx (::resolved-tick-ctx context))
         node (get (:nodes-by-id tick-ctx) (:node-id event))]
@@ -8789,7 +8603,7 @@
   {:topics #{:sheet/node-execution-completed}}
   "Handle child completion for composite nodes."
   [context]
-  (handle-child-completion (with-resolved-tick-ctx context)))
+  (handle-child-completion (with-resolved-tick-ctx context false)))
 
 (defprocessor :sheet handle-map-each-child-completion
   {:topics #{:sheet/node-execution-completed}}
@@ -8815,8 +8629,10 @@
    whose root deliberately stays running. Any root `:running` completion would
    silently stop re-ticking."
   [context]
-  (let [result (complete-tree-tick context)]
-    (refresh-terminal-execution-trace context)
+  (let [{:keys [tick] :as lifecycle} (root-completion-view context)
+        result (complete-current-root context lifecycle)]
+    (when (not= :running (:status tick))
+      (refresh-terminal-execution-trace context))
     result))
 
 (defprocessor :sheet refresh-execution-trace-after-ephemeral-summary

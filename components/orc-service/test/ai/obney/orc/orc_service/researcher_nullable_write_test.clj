@@ -4,7 +4,7 @@
  [ai.obney.orc.llm.interface :as llm]
  [ai.obney.orc.orc-service.interface :as orc]
  [ai.obney.orc.orc-service.test-helpers :as h]
-            [ai.obney.orc.orc-service.core.read-models :as service-read-models]))
+ [ai.obney.grain.event-store-v3.interface :as es]))
 (def proof (atom []))
 (def home (str (System/getProperty "java.io.tmpdir") "/orc-nullable-write-" (random-uuid) "/"))
 (defn emit-program [value]
@@ -51,16 +51,30 @@
                           {:node-id (:node-id entry) :tick-id (:tick-id entry)
                            :inputs (orc/value-log-resolve-reads ctx (:tenant-id ctx) (:tick-id entry) completion)
                            :outputs (orc/value-log-resolve-writes ctx (:tenant-id ctx) (:tick-id entry) completion)})) family)
-          original-read service-read-models/read-tick-events
-          unresolved-family (with-redefs [service-read-models/read-tick-events
-                             (fn [& args] (mapv (fn [event]
-                              (if (and (= :sheet/execution-value-written (:event/type event)) (:node-id event)
-                                       (= :answer (:key event)) (contains? event :value) (nil? (:value event)))
-                                (-> event (dissoc :value) (assoc :event/type :sheet/execution-value-referenced
-                                  :source {:tick-id (:tick-id event) :event-id (random-uuid)})) event))
-                                (apply original-read args)))]
-                            (orc/get-execution-family ctx (:trace-id result)))
-          proof {:mirror mirror :unresolved-family unresolved-family :kind kind :seed-value seed-value :result result :family family :events events :requests @requests :programs programs :paid-calls 0 :dir dir}]
+          changed-ids (atom #{})
+          caller (Thread/currentThread)
+          original-read es/read
+          replace-null (fn [event]
+                         (if (and (= :sheet/execution-value-written (:event/type event))
+                                  (:node-id event) (= :answer (:key event))
+                                  (contains? event :value) (nil? (:value event)))
+                           (do (swap! changed-ids conj (:event/id event))
+                               (-> event
+                                   (dissoc :value)
+                                   (assoc :event/type :sheet/execution-value-referenced
+                                          :source {:tick-id (:tick-id event)
+                                                   :event-id (random-uuid)})))
+                           event))
+          unresolved-family
+          (with-redefs [es/read (fn [store query]
+                                  (let [result (original-read store query)]
+                                    (if (and (identical? caller (Thread/currentThread))
+                                             (identical? store (:event-store ctx))
+                                             (not (:cognitect.anomalies/category result)))
+                                      (eduction (map replace-null) result)
+                                      result)))]
+            (orc/get-execution-family ctx (:trace-id result)))
+          proof {:changed-ids @changed-ids :mirror mirror :unresolved-family unresolved-family :kind kind :seed-value seed-value :result result :family family :events events :requests @requests :programs programs :paid-calls 0 :dir dir}]
      (swap! ai.obney.orc.orc-service.researcher-nullable-write-test/proof conj proof)
      (println "NIL-PROBE" kind (select-keys result [:status :error]) "calls" @call)
      {:kind kind :dir dir :status (:status result) :outputs (:outputs result) :calls @call}))
@@ -68,7 +82,7 @@
 (deftest emitted-code-preserves-explicit-null-only-under-nullable-contract
   (reset! proof [])
   (doseq [case cases] (run-case! case))
-  (doseq [{:keys [kind family events requests result mirror unresolved-family seed-value]} @proof]
+  (doseq [{:keys [kind family events requests result mirror unresolved-family seed-value changed-ids]} @proof]
     (testing (name kind)
       (let [leaves (filter #(= :leaf (:node-type %)) family)
             old-leaf (first (filter #(= {:answer "old"} (:outputs %)) leaves))
@@ -77,6 +91,10 @@
                                              (= :answer (:key %)) (contains? % :value) (nil? (:value %))
                                              (:node-id %) (not (:tick-seed? %))) events)]
         (is (= 3 (count requests)))
+        (is (= (set (map :event/id actual-null-writes)) changed-ids)
+            "The control must replace every canonical null write and only those writes")
+        (is (= (mapv :event-id family) (mapv :event-id unresolved-family))
+            "Missing values must preserve family completions and their order")
         (doseq [leaf leaves]
           (is (contains? (:inputs leaf) :seed) "Nullable input seed must remain visible")
           (is (= seed-value (get-in leaf [:inputs :seed]))))

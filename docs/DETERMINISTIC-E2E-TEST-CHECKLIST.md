@@ -1341,3 +1341,177 @@ is weakened.
 - [x] **DET-E2E-329 — Inspect namespaced reads in concurrent map-each executions.**
   - **Purpose:** Preserve engine correlation while application keys become read shape.
   - **Falsifiable predictions:** A two-party latch proves overlapping code children; each instance retains its exact engine index/parent context and exact namespaced item input/output; application bytes never enter completion/write execution context.
+
+## Grain read efficiency and trace parity
+
+- [x] READ-1 Compare sequential, mapped, delegated and concurrent workloads on both SQL backends, including hydration and read budgets.
+- [x] TRACE-1 Prove single publication, re-ticks, late refresh, concurrent delivery, cancellation and timeout.
+- [x] EVAL-1 Verify latest evidence, ISO timestamps, anomaly handling and limited hydration.
+- [x] INDEX-1 Verify family, sheet and runs queries against unrelated history and replay.
+- [x] ACTIVE-1 Verify active-only recovery and historical queries after restart.
+- [x] LEARN-1 Verify scoped GEPA and learning evidence against legacy replay.
+- [x] READ-2 Bound whole-tick reads for 16 leaves without a map and verify counter and projected nodes.
+- [x] READ-3 Resolve one completion from one write stream and preserve source identity.
+- [x] UPGRADE-1 Write a historical runtime store and compare queries after cold replay, new execution and rollback read.
+- [ ] UPGRADE-2 Verify the packaged consumer on an isolated copy of representative deployed history, with external effects disabled. Compare active, cancelled, delegated, refreshed and historical executions and confirm rollback.
+- [x] TRACE-2 Redeliver terminal and summary events after publication. Unchanged evidence must avoid full assembly, while late evidence must still refresh.
+- [x] ROOT-1 Bound canonical start reads on completion and preserve child and budget ancestry.
+- [x] VALUES-1 Resolve final outputs and source pointers together without rereading the write stream.
+- [x] RESULT-1 Reuse completion records for usage and trace details without changing family scope.
+- [x] HEAP-1 Bound full execution-context projections during a 16-step run. Verify projected nodes and final output.
+- [x] HEAP-2 A processor reading its own settled tick repeatedly should avoid decoding the entire snapshot from L2 each time. Preserve revalidation and cross-sheet resolution.
+- [x] REPLAY-1 Stable researcher replay reuses tick evidence for output and usage and preserves function cleanup.
+- [x] LOAD-1 Compare scoped execution and page reads on SQLite and PostgreSQL with unrelated history up to one million records.
+- [x] TRACE-3 Replay idless historical rows into enriched traces. Reject reordered, duplicate or evidence-losing revisions. Preserve legitimate completion of a running node.
+- [x] ROOT-2 A multi-node run tags node starts and completions without rereading the full start snapshot per step. Preserve bounded parent ownership, researcher tags and failures on unavailable evidence.
+- [x] EVAL-2 Match cached and store-only evaluation for late refresh, filters and missing researcher evidence. Aggregate node statistics without loading unrelated files.
+- [x] LEARN-2 Keep the historical execution baseline for behavior targets. Never count raw classification observations as failed runs.
+- [x] ACTIVE-2 Reconcile durable node starts, completion and lease evidence for each active tick without unrelated payloads. Preserve map coordinator recovery on both scan paths.
+- [x] VALUES-2 Load only the selected evaluation node's inputs and outputs, with one tick snapshot. Prove an unavailable sibling file cannot break it.
+- [x] ACTIVE-3 Resume an abandoned node without re-reading every value or decoding the same snapshot twice. Preserve cancellation checks and atomic replay guards.
+- [x] ONTO-1 Run the external ontology integration on the published Grain revision with and without a cache. Preserve stable projection ownership, the claim decision read ceiling, and independent tenant histories.
+- [x] TENANT-1 Keep each run's tenant when no system tenant is configured. Explicit shared definitions stay separate from tenant-local execution and missing sheets stay missing.
+- [x] INDEX-2 Keep exact counts and order for filtered sheet history. Bound resident results and avoid loading excluded detail rows when the index decides membership.
+- [x] ACTIVE-4 Renew only the queued start belonging to this tick when a child shares the same budget tag and node. Read typed lifecycle events only.
+- [x] ACTIVE-5 Keep a later iteration’s queued work leased after a running root requests another tick. Recovery must respect the renewal past the original expiry.
+- [x] INDEX-3 Preselect exact nodes, versions and time ranges in sheet statistics and evaluation. Preserve total trace counts, ordering, empty filters and historical timestamp formats.
+- [x] VALUES-3 Node trace detail and event ID lookups open only selected objects. Preserve inline outputs, rejected evidence, nil values and iteration context.
+- [x] VALUES-4 Resolve reused tick IDs independently across tenants, stores and restarts. Keep external seed values out of process-wide state.
+- [x] ROOT-3 Check run origins for every assessment without decoding the run start per node. Prove the same origins across reticks, no-input starts, delegation, cache loss and store-only readers.
+- [x] RESULT-2 A top-level completion must skip the delegate handback reads. Preserve handback on real child completions and recover the correct tick when a budget tag is shared.
+- [x] TRACE-4 Force concurrent creation at the command boundary. After losing a race, skip refresh if the winner already covers the same evidence. Advance once when the winning writer had older evidence.
+- [x] LEARN-3 Consolidating a tree class reads its classifications and joined executions once for both the recent window and the full baseline. Preserve all executions, averages, iteration order and subject identity. Batch reads across independent runs.
+- [x] UPGRADE-3 Stop the previous ORC runtime with an unfinished leaf. Reopen with ORC, recover it exactly once, and read the completed result and original event IDs after rollback.
+- [x] UPGRADE-4 A cancelled tick from the pinned runtime remains cancelled during recovery and rollback. Preserve its original events and do not dispatch its unfinished leaf.
+- [x] UPGRADE-5 Compare parent and delegated child trace links, node evidence, original input and forwarded output across old writer, new reader, execution of the stored parent and old reader.
+- [x] RR-20 Verify a failing then repaired campaign with learning on. Await its default judge assessments and require exactly three researcher calls and exactly one model call per model-backed judge.
+- [x] READ-4 Check completed and cancelled ticks through the public API. Read only lifecycle changes when checking a run's status.
+- [x] ROOT-4 Share a fresh lifecycle read for completion routing, cancellation and budget tagging. Keep current ancestry checks, atomic value writes and cancellation after a warm read.
+- [x] LEARN-4 A classification with guards on one tick must keep that scope without reading the tenant position or replaying the tick before append. Reject stale ownership and duplicate assignments.
+- [x] LEARN-5 A prior unversioned assignment remains an idempotent standalone decision. Attempting a checkpointed commit for that occurrence must leave no orphaned injection.
+- [x] TRACE-5 A child completion before any terminal fact checks the root and trace eligibility once. Later evidence must still refresh terminal and cancelled runs.
+- [x] LEARN-6 Batch harvest readings for successful campaigns and per-occurrence judge scores. Preserve occurrence order, failed shapes, the last winning shape, and legacy replay with at most one explicitly requested type scan.
+- [x] UPGRADE-6 Replay a saved model workflow in both directions. Verify the exact scripted call count, recorded usage, reservation owner, event IDs, trace and value details before and after executing the saved definition with the new runtime.
+- [x] HEAP-3 Repeated terminal workflows must release execution snapshots from memory while running roots retain their progress. Check old trace detail and cold reconstruction, including cancellation and later evidence.
+- [x] READ-5 A cold run of a previously used sheet reads its definition without replaying earlier node attempts. Preserve the previous error and status in history and the live node view. Keep the new start free of the previous run’s error.
+- [x] READ-6 Bound deadline classification and timeout ownership to the latest relevant record. Preserve the no-event wait, recent activity, timed-out call evidence and durable terminal trace.
+- [x] VALUES-5 Resolve a single input by its exact write even after intervening events. Preserve the historical alias path and reject foreign pointers. Verify the PostgreSQL plan on a tenant with one million unrelated writes.
+- [x] READ-7 Read a delegated execution family from each tick’s own history once. Preserve the recorded node definitions and both sides of the forwarded value without projecting execution state again.
+- [x] HEAP-4 Change one value through 32 sequential leaves. Bound cache writes for the entire run, re-open its original definitions and resolve the last value and trace with no process cache.
+- [x] READ-8 Create, rename, export, publish and execute a workflow after a prior run. Share authored node declarations without rereading attempts. Keep old trace names and current node status.
+- [x] READ-9 Extract metadata for the caller’s workflow without loading prior executions. Read nodes once and consult blackboard declarations only for inference. Check persisted metadata, overrides, isolation and missing sheets.
+- [x] INDEX-4 Find a workflow by exact name without reading unrelated versions or draft edits. Check renamed, deleted, long and case-distinct names, duplicate refusal, manual IDs and unchanged builds.
+- [x] ACTIVE-6 Show two active runs of one workflow using one read of their authored node names. Preserve both tick identities, progress and node types. Keep unrelated attempts out of the name lookup.
+- [x] MAP-1 Concurrent mapped leaves join each result to its own item. Bound whole-tick reads independent of item count and retain one aggregate with ordered output and complete trace detail.
+- [x] MAP-2 Skip irrelevant composite routing checks for direct map items. Bound reads of completion history and avoid resolving already supplied item inputs from the shared blackboard. Keep output order and source identity under concurrency.
+- [x] MAP-3 A map child completion that schedules another item loads its immutable definition once and skips the changing blackboard. Preserve final schema checks, lease stamping, duplicate delivery and cold recovery.
+- [x] READ-10 Advance a legacy sequence from incremental progress. Verify ordered continuation, every child and parent completion, original aggregate and replayed values. Bound fresh reads of all previous completions and sequence progress.
+- [x] READ-11 Join 16 parallel branches under the all-success policy using incremental completion state. Verify all child outputs, one successful parent and bounded unpaged reads.
+- [x] MAP-4 A four-worker map of two-step sequences carries forward each item’s own intermediate value, returns the ordered aggregate and replays both steps. Bound full write-stream reads across all items.
+- [x] MAP-5 Replay a mapped sequence’s actual forwarded inputs from existing start events. Compare the execution family, one detail, the batched value log and individual reads. Keep newer writes and other iterations out of the answer.
+- [x] HEAP-5 Deliver a completed root to the delegate subscriber after the normal terminal readers finish. Check the routing-only read, no delegate work and no retained routing entry.
+- [x] EVAL-3 A late completion on a sheet with no judge candidates consults only authored declarations. Skip prior attempts, tick origins, source snapshots and assessment-request history.
+- [x] EVAL-4 Resolve an eligible published node from its recorded source after changing the draft attachments. Preserve origin exclusion, defaults and deduplication. Read the start once, release the evaluation entry and leave no per-run routing data behind.
+- [x] ROOT-5 Run a checkpointed child and its budget owner through the same workflow with the same leaf ID. Process the child start first. Verify both run once, retain the shared budget tag and stop duplicate starts after a cold reload.
+- [x] ROOT-6 A budget-tagged child and its parent each record one trace instance for a shared leaf ID. Verify start IDs, independent success and original parent/child lineage.
+- [x] READ-12 Check for an existing run or delegate using a one-row start lookup. Keep the atomic creation guard and the checks on both sides of the delegate claim. Skip the final check on successful dispatch.
+- [x] READ-13 A legacy researcher saves four successive checkpoints and a tool receipt. Retry an earlier checkpoint and the same receipt. Check only the latest specific checkpoint and a single matching action. Preserve all original records and both projections.
+- [x] STORE-6 Shut down a test runtime with an active asynchronous handler. Verify the handler can finish its real projection before the store and cache close, while crash simulation can still interrupt without waiting.
+- [x] STORE-7 Finish a delayed tenant discovery after shutdown has fenced the watcher. Verify no new poller starts and no worker survives normal teardown.
+- [x] HEAP-6 Finish repeated background tasks in a long-lived test context. Verify the supervisor drops completed work, keeps outstanding work until it finishes and refuses new work beyond the shutdown fence.
+- [x] UPGRADE-7 Keep the older projection cache under its own release key and populate a separate empty candidate cache. Reopen the old cache on rollback and verify both old and newly written runs, values and totals without an event append.
+- [x] READ-14 Resolve the recorded workflow by the start ID already read with its blackboard. Verify same-start retrieval needs no definition tail read. A new iteration must use its own definition and retain current cancellation checks.
+- [x] LEARN-7 Let a scripted consolidation finish its workflow and record the no-operation decision for the requesting event before stopping processors. Keep the origin exclusions in the actual prompt.
+- [x] TRACE-6 Store final routing evidence and completion in the same guarded append. Compare event order, full trace, parent links and write count. Retain the legacy separate-append replay and genuinely late revision cases.
+- [x] TRACE-7 A second iteration receives its final routing summary after its terminal trace. Link children to their own iteration, keep the first iteration stable, and accept one revision. Repeat with recorded historical links and reject unproven replacement links.
+- [x] TRACE-8 An execution value and late evidence arriving during assembly cannot be covered by a stale output profile. Verify the published source position, projected profile and settled redelivery.
+- [x] ROOT-7 A single durable root leaf completes via one route. Replaying its completion must issue no second terminal command.
+- [x] ROOT-8 While iteration two is executing, redeliver iteration one's completion. Keep the second iteration live and complete it with the original budget and correct result.
+- [x] READ-15 Finish a run with direct, seeded and referenced writes plus an unused key. Retain the exact ordered output keys without a second value stream read.
+- [x] VALUES-6 Follow a delegated input by its exact write and check the stored input profile. Preserve aliases, reference chains and missing sources. Reuse one read for several keys from the same parent.
+- [x] READ-16 Start and inspect a provider attempt using the exact node-start ID. Bound ordered lookups to one tick row, guard against adjacent, unrelated and non-start records and keep unordered legacy IDs.
+- [x] READ-17 Commit a researcher through full snapshots and deltas. Inspect after each step, clear hot state and repeat an old attempt. Verify exact state, cadence and idempotence without repeatedly reading the start of the stream.
+- [x] READ-18 Preserve a researcher's maximum observed duration on completion without replaying every saved sandbox. Keep ownership, cancellation and retry guards intact.
+- [x] HEAP-8 Time out a researcher with a saved checkpoint and no completed node. Release its hot working state at terminal publication. Rebuild the saved sandbox and retain the timeout trace.
+- [x] READ-19 Inspect two researchers on one tick in the same projection. Preserve the attempt identities of both, and retain only each current snapshot and required deltas.
+- [x] READ-20 A cache-free researcher lookup stays scoped to the requested tick and node. Verify an absent state, a checkpoint and a legacy or corrupted chain.
+- [x] HEAP-7 Consecutive self-contained V2 checkpoints keep only the latest full state. Keep attempt identity and validate superseded V3 predecessors until a newer V3 full snapshot.
+- [x] VALUES-7 Check sandbox identity across memory and durable projection reads. Preserve Clojure map entries, lists, deltas, and rejection of changed values after the in-memory cache is cleared.
+- [x] EVAL-5 Assess a published composite once from its recorded completion, descendant reads, forwarded output and root inputs. Keep earlier, unrelated files closed and use a single write history for the target tick. Preserve assessment and score on replay.
+- [x] EVAL-6 Assess a leaf with file-backed inputs and outputs. Verify the specific request, original task, actual values and a single completion lookup. Missing required evidence must remain visible.
+- [x] LEARN-8 Classify a failed reflection from its most recent relevant failed completion without fetching unrelated values, provider logs or other ticks.
+- [x] EVAL-7 Assess two mapped sequences with separate values. Each judge must see the input and output of its own item and the correct original task.
+- [x] EVAL-8 Redeliver a completed child assessment through one SQLite connection. Preserve child order and outcomes without nested reads or a second launch. Check batched dependency reads.
+- [x] EVAL-9 Reopen historical assessment events. Filter assessment, version, trend and alert reads by their stored tags. Batch reports over selected assessment and subject IDs without duplicates.
+- [x] EVAL-10 A structural judge opens only the generated tree it grades. A custom judge that does not declare the original task need not open unrelated seed values.
+- [x] INDEX-5 Read node type and tree fingerprint metrics across sheets after alternating writes. Compare each rollup before and after clearing memory without replaying sibling metrics.
+- [x] EVAL-11 Retrieve only the requested tick, sheet and node's learning scores in emission order. Preserve per-judge metadata, duplicates and empty results.
+- [x] LOAD-2 Hold the final trace append beyond the benchmark’s old observation window. Count the complete trace and every successful transaction even when publication follows execute. Record the cache bytes separately from event bytes.
+- [x] LOAD-3 Seed thousands of traces through the pinned runtime on two sheets. Check filtered history, cross-sheet and family pages, old and late evidence, cold indexing, warm incremental reads and rollback on local SQL stores.
+- [x] LEARN-9 Warm a node type and tree fingerprint across sheets. After unrelated and matching appends, check a previously unseen target, origins, full baseline and ordered evidence. Avoid repeating a tenant’s completion history. Preserve historical completions without target tags.
+- [x] LEARN-10 Fit a small evidence budget over many matching historical runs. Read only the newest batches needed for facts and scores, keep the full eligible baseline, and compare both exclusion timestamps, counts and the ordered result with unbounded replay.
+- [x] LEARN-11 Run a mapped workflow whose single leaf completes across several evidence batches on the same tick. After a late judge score, join the score to every corresponding observation while reading the tick and node only once per gather.
+- [x] LEARN-12 Select several mapped items from a single node for on-demand learning. Preserve each recorded input and its own output, resolving the tick’s write history once. A missing value belongs only to its own observation.
+- [x] LEARN-13 Check origins for a growing cross-workflow history using stable groups of tagged ticks. Reuse prior groups, bound requests, isolate tenants and include a late first start without ignoring its assessment origin.
+- [x] LOAD-4 Exercise cross-workflow learning against 8,192 unrelated completions and 128 legacy target completions on SQLite and PostgreSQL. Compare cold, warm, post-eviction and incremental behavior, old sheet-only tags, output order and scope. Keep cold cache writes below one tenth of the fixture’s raw response bytes and repeat lookups free of cache writes.
+- [x] RESULT-3 Apply many delegated child results to one parent tick. Bound completion records read in the command and atomic guard. Preserve legacy delivery identity, distinct iterations, retries, restart and competing writes.
+- [x] RESULT-4 Deliver the same child to a second mapped visit between a checked read and the atomic append. Require the exact previous boundary, one winner, a collision and harmless retries of both visits.
+- [x] UPGRADE-8 Redeliver a stored delegate result twice across the old and candidate runtimes. Keep exact original IDs, family shape and outputs on both SQL stores. With a rebuilt candidate view, avoid reading the same completion again.
+- [x] UPGRADE-9 Retry an older GEPA proposal with an inline prompt. Reuse the original call ID and token count. Verify the tenant head stays unchanged and that no transaction or duplicate call was appended.
+- [x] RESULT-5 Read public usage for a parent, 129 child ticks and a grandchild alongside an unrelated run. Check child starts and charges in groups of up to 128, own usage, token spelling, cost and the empty family.
+- [x] RESULT-6 Deliver a completed run with sibling and nested results. Batch child reads, reuse the root, and retain all recorded node identities, outputs, usage and completion order.
+- [x] READ-21 Read sibling family details in bounded groups. Retain original definitions, reference sources, exact tick ownership and durable order.
+- [x] UPGRADE-10 Repeat historical delegation on SQLite and PostgreSQL using a shared local file store. Preserve prior event IDs, source references, file sizes and content digests. Verify both generations of inputs, outputs and trace detail after rollback, and reject an unavailable file on upgrade.
+- [x] VALUES-8 Exercise researcher readback with missing source events on a real SQLite store. Verify exactly which null writes were replaced, preserve completion IDs and order, and distinguish explicit null from missing references with null, false and zero seeds.
+
+### Compatibility with published Grain
+
+- [x] HEAP-9 Run the public execution and recovery probes on unmodified Grain. Inspect live, terminal and late-reader memory without invalidating it. Keep unrelated owners, inherited tags, resumed progress and historical definitions independent.
+- [x] HEAP-10 Repeat a processor view at one tenant head, then complete a node while the delivery is still held. Reuse only an unchanged view. Verify the new source, tenant isolation and durable reconstruction.
+- [x] UPGRADE-11 Open a previously populated execution-context partition with the new reader. Preserve workflow definition, current blackboard, and old reader after rollback. Reopen the old and new runtime against one disposable cache and verify prior event IDs.
+- [x] HEAP-11 Add checkpointed children under one budget. Compare repeated parent definition reads before and after fan-out. Check parent and child sources, the first tagged start and cancellation without rewriting the saved structure.
+- [x] READ-22 Repeat a trace page with an unchanged sheet. Verify no event reads even after clearing L1. Check tenant separation, rename and deletion, including the missing-sheet error.
+- [x] REPLY-1 Reuse both historical and current proposal evidence with the recorded call identity and token charge. Verify retry does not advance the tenant event position or emit an empty transaction.
+- [x] REPLY-2 Repeat a delegate result after clearing process memory and after a new iteration. Check no tenant position change on either retry, permit the new iteration once, and preserve the concurrent delivery guard.
+- [x] REPLY-3 Deliver a late node result after cancellation. No value, completion or empty transaction may be written. Preserve the cancellation and original completion on replay.
+- [x] REPLY-4 Deliver a root completion after cancellation with and without ephemeral routing evidence. A cancelled root requests no empty transaction. Preserve new summaries, already recorded summaries, terminal evidence, guarded completion and running re-ticks.
+- [x] HEAP-CONTROL Read a sheet and its blackboard through regular and partitioned projections. Check that the retention probe sees both, skips unrelated tenants or partitions and fails loudly for an unregistered model.
+- [x] DRAIN-1 Block inside a live subscriber effect and start teardown. The effect can read back the recorded sheet before teardown closes resources.
+- [x] DRAIN-2 Time out a real code leaf that holds its return after interruption. Deliver the terminal trace promptly, then start supervised shutdown. The worker must finish its last projection before the event store or cache closes. Keep the timeout and reject the late result.
+- [x] DRAIN-3 Refuse admission for a scheduled leaf, model condition, researcher and delegate at worker startup. Verify that no provider, child or completion runs and a later delivery still sees the original start.
+- [x] DRAIN-4 Hold a scheduled worker before it starts. Its queued lease must still renew. Cancel it through the public interface, then try to run the cancelled task. The leaf must not run, retain a live lease or keep writing renewals.
+- [x] DRAIN-5 Hold one queued start and one running leaf. After a renewal on each, stop admitting background work. Neither renewal path may read or write again after refusal. The queued entry must retire.
+- [x] DRAIN-6 Reject executor submission for a leaf, researcher and delegate. Propagate the original exception and stop renewing the abandoned start. Preserve a replacement queued for the same visit while submission was in flight.
+- [x] DRAIN-7 Stop a supervised host while a delegate waits on a child whose local observer has been replaced. The worker must release its lease and leave the replacement intact without writing a timeout, cancellation or failure. A real child worker must still drain.
+- [x] DRAIN-8 Run two real Grain tenant pollers successively on one fixture. Read the actual LMDB cache from each worker. Drain both executors, close the cache while the idle reader threads are still alive, then let those threads exit and verify they have stopped.
+- [x] MAP-RECOVERY-1 A checkpointed child sharing its parent's budget and map node IDs cannot claim a pending parent item. After losing the parent's coordinator before dispatch, public recovery starts each parent item once and both ticks retain their own results.
+- [x] MAP-RECOVERY-2 Public recovery of an interrupted map rejoins completed items and queues only pending work from one owned, typed frontier snapshot. The resumed map uses its installed source and never scans all tick events or loads unrelated value files.
+- [x] MAP-RECOVERY-3 After coordinator loss between recording and delivering a recovered parent start, the receiving worker reconstructs from its own durable facts once and preserves the originally declared source when a later item overwrote that key.
+- [x] MAP-RECOVERY-4 A repeated public recovery scan while the resumed parent waits for delivery preserves any pending dispatch reservation. One resumed map start must dispatch each previously unstarted child once and reach a terminal result.
+- [x] MAP-RECOVERY-5 A map child writing only the parent source or aggregate still has explicit writes. Recovery preserves the original item without opening unrelated files or the ignored overwrite, and never substitutes the newest item seed.
+- [x] MAP-RECOVERY-6 An interrupted map with a successful zero-write item keeps the established fallback to that iteration's non-seed writes, then to eligible seeds and latest values if none. Recovery loads only selected values and preserves the same result as uninterrupted delivery.
+- [x] MAP-RECOVERY-7 A repeated public recovery scan after the resumed parent's delivery but before a durable child completion is handled cannot consume that item’s next dispatch. The coordinator advances once and completes without a replacement tick.
+- [x] FENCE-1 Cancel a tick between completion validation and the append. Reject the entire late write, leave the original value in place and keep the projected cancellation.
+- [x] FENCE-2 Race a delegated result with cancellation. Enforce cancellation and delivery identity together. Preserve one successful completion for each distinct visit and read only the concurrent tail.
+- [x] FENCE-3 Cancel a parent between child validation and append. Drop both ordinary and delegated results, leave unrelated cancellations harmless and limit the atomic read to events after the checked position.
+- [x] FENCE-4 Stop failed-node delivery after a late cancellation of the tick or parent. A rejected retry must leave the event position alone. A legitimate failure still records its error.
+- [x] FENCE-5 Interleave 32 unrelated handbacks between deliveries to a nested delegate. Use the position checked by both projections, avoiding any old completion in the atomic guard.
+- [x] FENCE-6 An ancestor cancelled before or during a child’s terminal command prevents the child completion and summary. Preserve normal closure, same-tick timeout and duplicate terminal rejection.
+- [x] FENCE-7 A checkpointed researcher cannot complete or fail after a concurrent parent cancellation. A new claim must reject the prior owner, and a valid owner can complete only once without rereading historic ownership inside the append.
+- [x] FENCE-8 Pause the real append of a running iteration, next start and routing summary. Cancel the execution. Keep the trace cancelled, the first result intact and the next iteration absent.
+- [x] FENCE-9 Stop a named Grain completion poller after the re-tick pair commits but before checkpointing. Resume, catch up to the final leaf, and prove one start and result per iteration with the normal terminal trace.
+- [x] READ-23 Count conditional append predicates and the records they examine separately from reads and tenant-head checks in the real 1 to 128 step workload. Bound both kinds of reads and verify no rejected write.
+- [x] READ-24 Run the same draft repeatedly, clear process memory, and check that a warm node-definition lookup starts after the last checked history even when nothing changed. Rename a node and verify both the next draft and a previous execution’s recorded name.
+- [x] READ-25 Repeat a published execution without intervening publication. Verify the next version lookup continues after the checked history and that publishing a second version leaves the first version executable with its original definition.
+- [x] READ-26 Run a draft after many value edits and repeated executions. Check incremental reads through an unchanged interval with no process cache. Confirm the latest saved value, subsequent change, explicit override and unchanged draft.
+- [x] READ-27 Check judge eligibility repeatedly on a large settled workflow. Bound the cache data loaded, then attach and remove a judge and verify the exact public results.
+- [x] FENCE-10 Allow a deadline to record its own timeout. Reject a delayed timeout that would replace a manual cancellation, even when the manual cancellation wins during a root or delegated terminal append.
+- [x] FENCE-11 A parent node timeout can complete the tree without a separate cancellation. Stop subsequent and competing child values, failures, owned researcher results and terminal completions. Preserve unrelated work.
+- [x] FENCE-12 Follow the real ancestry past sixteen levels. Cancel the first execution between a deep leaf’s validation and append, then deliver the previous level’s pending completion. Neither may cross the cancellation.
+- [x] UPGRADE-12 Write six researcher checkpoints with the old library and complete the campaign on this release. Reject a duplicate completion. With the old library, recheck all event IDs, the sandbox, the recorded maximum and the exact completion after rollback on SQLite and PostgreSQL.
+- [x] FENCE-13 Cancel a parent just after a child records its deadline or while it appends its timeout terminal. Preserve one retrievable timeout trace at the recorded instant and recover the timeout from durable history. The child cannot write a later tree completion. The ordinary deadline still uses its original terminal event.
+- [x] FENCE-14 Race a caller’s deadline against a manual cancellation of that same tick. When cancellation wins, the blocking result, durable trace and event history agree. No late timeout replaces it.
+- [x] RECEIPT-1 Delay an evaluator checkpoint for a completed researcher. Settle the original receipt, trace and matching checkpoint before replay. Verify the same events, evidence and usage without another dispatch.
+- [x] FENCE-15 Deliver the original researcher start again after its checkpoint yields. Only the queued successor may claim the next epoch and call the provider. Verify both claims and the final output.
+- [x] FENCE-16 Finish a two-quantum campaign. Redeliver its successor and original starts after completion. Preserve the durable result, frontier claims and model call count. Wait for the competing worker in the original tool race.
+- [x] FENCE-17 Fail a frontier claim after a yield. An error on a delayed original must leave the successor live. The same error on the actual successor must fail the campaign without a second provider call.

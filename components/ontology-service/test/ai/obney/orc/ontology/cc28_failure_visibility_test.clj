@@ -31,6 +31,7 @@
             [clojure.test :refer [deftest is]]
             [hato.client :as http]
             [ai.obney.orc.orc-service.interface :as orc]
+            [ai.obney.orc.file-store.interface.protocol :as files]
             [ai.obney.orc.orc-service.test-helpers :as orc-helpers]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.ontology.interface :as ontology]
@@ -197,19 +198,93 @@
           "without transport evidence the reason text does not move the class"))))
 
 (deftest a-failed-reflection-terminal-carries-the-failed-nodes-provider-evidence
-  (let [evidence {:transport {:type :litellm/invalid-request :http-status 400}}
-        terminal (with-redefs [ai.obney.orc.orc-service.interface/execute
-                               (fn [& _] {:status :failure :error "refused" :trace-id #uuid "00000000-0000-0000-0000-000000000001"})
-                               ai.obney.orc.orc-service.interface/value-log-read-tick-events
-                               (fn [_ _ tick-id]
-                                 (is (= #uuid "00000000-0000-0000-0000-000000000001" tick-id))
-                                 [{:event/type :sheet/node-execution-completed :status :success}
-                                  {:event/type :sheet/node-execution-completed :status :failure
-                                   :failure-kind :transport-failure :provider-evidence evidence}])]
-                   (logic/execute-reflection {:tenant-id (random-uuid)} (random-uuid) {}))]
-    (is (= evidence (:provider-evidence terminal)))
-    (is (= {:reason :provider-rejected :attempts 1}
-           (logic/classify-reflection-failure terminal)))))
+  (orc-helpers/with-async-test-context [ctx {:processor-namespaces #{}}]
+    (let [tid #uuid "00000000-0000-0000-0000-000000000001"
+          sid (random-uuid)
+          evidence {:provider "test" :transport {:type :litellm/invalid-request :http-status 400}}
+          other {:provider "test" :transport {:type :litellm/timeout}}
+          completion (fn [tick-id status cause]
+                       (es/->event {:type :sheet/node-execution-completed :tags #{[:tick tid]}
+                                    :body (cond-> {:tick-id tick-id :sheet-id sid :node-id (random-uuid)
+                                                   :status status}
+                                            cause (assoc :failure-kind :transport-failure
+                                                         :provider-evidence cause))}))
+          history [(completion tid :failure other)
+                   (completion tid :failure evidence)
+                   (completion tid :success nil)
+                   (completion tid :failure nil)
+                   (completion (random-uuid) :failure other)]
+          appended (es/append (:event-store ctx) {:tenant-id (:tenant-id ctx) :events history})
+          _ (is (not (orc-helpers/is-anomaly? appended)) (pr-str appended))
+          fetched (atom [])
+          read! es/read
+          terminal (with-redefs [orc/execute (fn [& _] {:status :failure :error "refused" :trace-id tid})
+                                 es/read (fn [store q]
+                                           (is (= #{[:tick tid]} (:tags q)))
+                                           (eduction (map #(do (swap! fetched conj (:tick-id %)) %))
+                                                     (read! store q)))]
+                     (logic/execute-reflection ctx sid {}))]
+      (is (= evidence (:provider-evidence terminal)))
+      (is (= 4 (count @fetched)) "Stop at the latest owned refusal")
+      (is (= {:reason :provider-rejected :attempts 1}
+             (logic/classify-reflection-failure terminal))))))
+
+(deftest a-refusal-does-not-depend-on-a-saved-input-file
+  (llm/register-provider! :cc28-files {:provider :openrouter :model "controlled/model"
+                                       :config {:api-key "synthetic-api-key-not-sent"}})
+  (let [requests (atom 0)
+        objects (atom {})
+        reads (atom [])
+        caller (Thread/currentThread)
+        store (reify files/FileStore
+                (start [this] this)
+                (stop [this] this)
+                (put-file [_ {:keys [file-id file-contents]}]
+                  (swap! objects assoc file-id file-contents)
+                  {})
+                (get-file [_ {:keys [file-id]}]
+                  (when (= caller (Thread/currentThread)) (swap! reads conj file-id))
+                  (get @objects file-id))
+                (locate-file [_ {:keys [file-id]}] {:file-id file-id}))]
+    (try
+      (with-redefs [http/post (fn [_ _]
+                                (swap! requests inc)
+                                (future {:status 400 :body "{\"error\":{\"message\":\"refused\"}}"}))]
+        (orc-helpers/with-async-test-context
+          [ctx {:context {:llm-provider :cc28-files :tenant-id (random-uuid)
+                          :orc/value-storage {:type :file-store} :orc/file-store store}}]
+          (let [sid (orc/build-workflow! ctx
+                      (orc/workflow "refused-with-external-input" (orc/blackboard {:q :string :a :string})
+                        (orc/llm "answer" :model "controlled/model" :instruction "Answer."
+                          :reads [:q] :writes [:a]
+                          :options {:max-retries @#'logic/reflection-max-retries :retry-delay-ms 1})))
+                run (orc/execute ctx sid {:q "hi"})
+                tid (:trace-id run)
+                _ (is (orc-helpers/settle-until! #(orc-helpers/trace-stored? ctx tid)))
+                events (orc-helpers/read-tick-events ctx tid)
+                key (some #(get-in % [:value-reference :file-id]) events)
+                read! es/read
+                queries (atom [])]
+            (is (= :failure (:status run)))
+            (is (= 1 @requests))
+            (is (some :provider-evidence events))
+            (is (contains? @objects key))
+            (swap! objects dissoc key)
+            (reset! reads [])
+            (is (not (contains? @objects key)) "Replay the refusal after the input file is gone")
+            (let [result (with-redefs [orc/execute (fn [& _] run)
+                                       es/read (fn [db q]
+                                                 (when (= caller (Thread/currentThread))
+                                                   (swap! queries conj q))
+                                                 (read! db q))]
+                           (logic/execute-reflection ctx sid {:q "hi"}))]
+              (is (= {:reason :provider-rejected :attempts 1}
+                     (logic/classify-reflection-failure result)))
+              (is (empty? @reads))
+              (is (= [{:tenant-id (:tenant-id ctx) :tags #{[:tick tid]}
+                       :types #{:sheet/node-execution-completed} :reverse? true}] @queries))
+              (is (= 1 @requests))))))
+      (finally (litellm.router/unregister! :cc28-files)))))
 
 (deftest a-real-refused-reflection-call-is-sent-once-and-recorded-with-the-one-attempt
   (llm/register-provider! :cc28-refusal {:provider :openrouter :model "controlled/model"

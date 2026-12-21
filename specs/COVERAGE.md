@@ -298,27 +298,24 @@ and zero process findings under Allium language version 3.
 
 ## Current diagnostic baseline
 
-The merged ORC and pinned graph specifications cover 11 modules.
-`allium check --format json specs target/ontology-spec` reports 143 structural
-diagnostics, comprising 109 informational messages and 34 warnings, with zero
-errors; `allium analyse` reports zero process findings. Check exits 1 and analyse
-exits 0. Retiring `colbert.allium` with its brick removed one warning, the
-missing source hint of its retrieval consumer. Refresh the pinned graph spec when
-reproducing this result. [Combined verification](#ontology-extraction-ownership-18-september-2026)
+The nine local modules have 30 warnings, 106 informational diagnostics and
+zero errors. With the [external graph specification](#ontology-library-ownership)
+there are ten modules and 141 diagnostics, including 30 warnings, 111
+informational messages and zero errors. Check exits 1. Analyse exits 0 with
+zero process findings. The isolated main comparison matched the file,
+severity, code and message of every diagnostic in the combined run.
 
 | Diagnostic | Count | Interpretation |
 |---|---:|---|
-| `allium.rule.unreachableTrigger` | 71 | Internal event-processor callbacks modeled as domain triggers; intentionally not exposed as local surface operations. The RR-12 map-each recovery, RR-13 blocked-child callback, RR-14 resume-persistence, GEPA parent-minibatch evaluation and GEPA reflection-budget triggers are such startup/internal callbacks. |
-| `allium.field.unused` | 38 | Distilled public/domain state not yet referenced by a modeled rule or surface; retained as coverage, but should be reduced when the model can express its use |
-| `allium.externalEntity.missingSourceHint` | 14 | External system or consumer boundaries without an imported governing specification; accepted pending stable cross-repository coordinates |
-| `allium.definition.unused` | 16 | Distilled boundary value shapes not yet referenced by a modeled surface or rule; candidates for connection or removal during tending |
-| `allium.entity.unused` | 2 | Distilled entities not yet connected to the process model; candidates for connection or removal during tending |
-| `allium.surface.unusedBinding` | 2 | Surface bindings not yet referenced by the surface body; candidates for connection or removal during tending |
+| `allium.rule.unreachableTrigger` | 72 | Internal event and startup callbacks have no local public operation. |
+| `allium.field.unused` | 39 | Public state and provenance fields remain part of the recorded domain. |
+| `allium.externalEntity.missingSourceHint` | 12 | External caller and consumer boundaries lack imported source hints. |
+| `allium.definition.unused` | 14 | Boundary data shapes await a corresponding surface or rule. |
+| `allium.entity.unused` | 2 | These entities have no process link yet. |
+| `allium.surface.unusedBinding` | 2 | These bindings have no current reference in their surface bodies. |
 
-This is a characterized baseline, not an allowlist for future warnings. Agents
-must review every newly introduced or changed diagnostic, update this table when
-the accepted baseline deliberately changes, and avoid claiming a clean Allium
-check while its characterized diagnostics remain.
+Review any changed diagnostic individually. Equal counts alone cannot
+establish that the diagnostic set stayed the same.
 
 ## Durable map-each recovery evidence
 
@@ -1226,21 +1223,28 @@ scoped search and export belong to the [standalone ontology specification](https
 the claim, description, classification, recurrence, consolidation, harvest and
 proven-pattern obligations. ORC holds no extraction or build obligations.
 
-ORC depends on the library by `:local/root` at `../ontology-orc-support`. From the ORC repository root, copy the graph specification from that checkout. Then validate both modules.
+The ORC dependency is `ai.obney/ontology`, an external Git library.
+The comparison uses the previous pin `96a07f5d54f1488b57bebc84434ea14e7ec941d4`
+and the merged release `962ca241379f14dcf73c066310701b1a70c58975`.
+Both resolve from Git. Use the specification on the classpath for the
+release under test.
 
 ```sh
-graph_root=../ontology-orc-support
+graph_root=$(clojure -Spath -M:dev:test | tr ':' '\n' | sed -n 's@/src$@@p' | while IFS= read -r dir; do
+  if test -f "$dir/ai/obney/ontology/interface.clj" || test -f "$dir/src/ai/obney/ontology/interface.clj"; then
+    printf '%s\n' "$dir"
+    break
+  fi
+done)
+test -f "$graph_root/specs/ontology.allium" || exit 1
 mkdir -p target/ontology-spec
 cp "$graph_root/specs/ontology.allium" target/ontology-spec/ontology.allium
 allium check specs target/ontology-spec
 allium analyse specs target/ontology-spec
 ```
 
-With the library checkout's graph specification refreshed into
-`target/ontology-spec`, `allium check` and `allium analyse` over the 13 specs report 109
-informational diagnostics, 38 warnings, zero errors and zero process findings. The one
-informational diagnostic added against the earlier pin is the library's new
-`Ontology.classes` field, which no rule references.
+See the [current diagnostic baseline](#current-diagnostic-baseline) for the
+combined comparison.
 
 At extraction, the combined checks reported 198 informational diagnostics and
 34 warnings. ORC's ontology module accounted
@@ -2008,3 +2012,102 @@ ADR 0011. Obligations and the tests that hold them:
 - mcp-client `ToolErrorsFailTheCall` — `real_server_contract_test.clj`.
 - mcp-client `UnambiguousRouting` — `mcp_registry_test.clj`.
 
+
+## Grain read efficiency and event compatibility
+
+The [verification walkthrough](../docs/GRAIN-UPGRADE.md) describes the local
+stores, measurements, known limitations and release checks. The unit of the
+following count is a named deterministic case in the [efficiency section of the
+checklist](../docs/DETERMINISTIC-E2E-TEST-CHECKLIST.md#grain-read-efficiency-and-trace-parity).
+A case can exercise several invariants. This count excludes unrelated open
+obligations elsewhere in this ledger.
+
+**168 obligations, 167 covered, 1 uncovered.** UPGRADE-2 requires an actual
+packaged consumer and a representative copy of deployed history. Synthetic
+events, a previous runtime and local application tests
+cannot establish that result.
+
+| Contract and named obligations | Exercise and evidence |
+|---|---|
+| WorkflowDefinitionConstruction.AuthoredWorkflowMetadata, ProviderAttemptObservation.ExactExecutionOwnership | READ-1 through READ-20, READ-22, READ-23, ROOT-1 through ROOT-8 and TENANT-1 cover published and draft resolution, canonical starts, actual provider evidence, cancellation and ancestor ownership. |
+| ExecutionDurability.CrossSheetRollingMetrics, RoutingBelongsToOneExecution, ExecutionDefinitionIsolation, TerminalWorkingState | READ-24 through READ-26, INDEX-1 through INDEX-5, HEAP-1 through HEAP-11, HEAP-CONTROL, MAP-1 through MAP-5 and LOAD-1 check incremental routing, isolation, working memory, ownership and repeated mapped visits. |
+| ExecutionDurability.TerminalTracePublication, FinalRoutingCommit, CompletionBelongsToOneIteration, TraceParentsBelongToTheSameVisit, TraceUsesOneEvidenceBoundary | TRACE-1 through TRACE-8, LOAD-2 and LOAD-3 check publication interleavings, legacy split events, atomic summaries, retries, latest facts, concurrent writers, timestamps and paged history. |
+| ExecutionDurability.CompletionUsesRecordedKeys and BorrowedProfilesUseRecordedSources, WorkflowExecutionAccess.ReferencedValueIntegrity and ConfigurableCanonicalValuePlacement, DelegationBoundary.ExecutionFamilyIsQueryable and DelegateDeliveryIsIdempotent, FamilyUsageIsQueryable | VALUES-1 through VALUES-8, READ-21 and RESULT-1 through RESULT-6 check exact sources, files, family evidence, repeated handbacks, conflicts, one application per distinct visit and bounded sibling reads. |
+| ExecutionEventStream.DurableRecovery, ExecutionRecovery.StableExecutionIdentity, CompletedWorkIsNotRepeated, IdempotentResume and OwnedWorkIsNotAbandoned, CheckpointedResearcherExecution.IncrementalResearcherResume | ACTIVE-1 through ACTIVE-6, REPLAY-1, RR-20 and UPGRADE-12 check outstanding work, leases, cancellation, sandbox state, failed and repaired runs and counted scripted calls. |
+| TraceJudge.LatestTraceEvidence and EvidenceByScope, AssessmentRecording.AssessmentIdentity and HistoryIsAdditive, EvaluationAttachmentResolver.AuthoredJudgeEligibility | READ-27 and EVAL-1 through EVAL-11 compare eligibility, raw and cached evidence, recorded attachments, repeated visits, scores, origins, failed requests and single-connection reads. |
+| ClaimConsolidation.AttemptCountIsEvidenced, CrossWorkflowEvidenceFollowsItsTarget, BoundedReflectionEvidence, WhatCountsTowardConsolidation and ReflectionEvidenceUsesRecordedValues | LEARN-1 through LEARN-13, LOAD-4 and ONTO-1 cover full and recent counts, order, joins, prior classification records, limits, mapped inputs and outputs, late origins and graph queries with the external library. |
+| DurableOptimizationLifecycle.DurableModelEvidence, ResumeFromRecordedBoundary, AutomaticRecovery, PreserveMetricIdentity and AttemptAccountingSurvivesRecovery | LEARN-1, UPGRADE-9 and the six GEPA crash and restart runs check seed, proposal, historic inline retry and validation boundaries on pubsub and the tenant poller. |
+| WorkflowExecutionAccess.TerminalCancellationFence, PartialTimeoutEvidence, CancelledExecutionEvidence and ActualExecutionTiming | FENCE-1 through FENCE-14 exercise closure, handback, late terminal delivery, concurrent ownership, timeout overlap, deep ancestry and checkpointed re-tick delivery. A rejected child terminal cannot erase the child's earlier durable deadline. |
+| CheckpointedResearcherExecution.OneFrontierPerResearcherStart | FENCE-15 through FENCE-17 check delayed deliveries after a yield and after completion, including a failed claim. |
+| ExecutionRecovery and RecoverMapEachFanOut | MAP-RECOVERY-1 through MAP-RECOVERY-7 cover shared budget tags, repeated recovery, dispatch ownership and original item values. The existing nested map limitation still applies. |
+| ProviderAttemptObservation.ObservationsRemainSeparate, DelegateDeliveryIsIdempotent and retry accounting | RECEIPT-1, REPLY-1 through REPLY-4 and UPGRADE-9 check evidence, usage, unchanged tenant position on no-ops and a new visit after a retry. |
+| ExecutionDurability.SupervisedWorkerLifetime and test runtime lifecycle | STORE-6, STORE-7 and DRAIN-1 through DRAIN-8 cover stopping discovery and subscribers, worker access after timeouts, refusal at startup, cancellation before dispatch, queued and active lease renewal, failed submissions, retirement of local delegate waits, and the lifetime of native cache readers. The host owns admission and shutdown. DRAIN-8 tests the tenant poller fixture only. |
+| Upgrade and consumer boundaries | UPGRADE-1 and UPGRADE-3 through UPGRADE-12 exercise previously emitted data, separate cache directories, older partitions, rollback and file integrity. UPGRADE-2 remains open. |
+
+### Drift review
+
+- **Code defects corrected.** Duplicate trace publication, stale evidence,
+  time ordering, wrong mapped visits, unrelated file reads, nested reads on
+  a single connection and confusion between shared tags and ownership broke
+  existing contracts. The original split routing summaries and the atomic
+  form remain readable. Family usage keeps the original numeric fields and
+  addition order. Raw evaluation now selects the latest trace revision just
+  as cached evaluation does.
+- **Researcher delivery.** A delayed start could infer the next epoch from
+  the winner's checkpoint. A claim error on that stale start could also
+  close the queued successor. The conditional writes compare the original
+  start with the claim it must follow. Explicit recovery retains its fixed
+  epoch. The regression tests wait for both workers to finish. One test
+  injects a failed claim and runs the real failure command in both orders.
+- **Repeated execution.** The original node and published-version checks
+  could return no records and still examine the same history on each run.
+  A draft also loaded every previous blackboard edit. Scoped keyed models
+  now advance the checked position through empty intervals. A version has
+  its own key. Eligibility reads the compact result of the definition
+  model. Its full state remains available to readers that need the nodes.
+- **Cancellation and recovery.** A worker could write values or restart a
+  running iteration after it lost the right to do so. A completion checks
+  current state and the typed tail after the earliest position observed
+  in one Grain session. The guard distinguishes an operator cancellation
+  from a caller's deadline. Each ancestor is checked once. A mapped recovery
+  scan cannot consume a reservation or attribute a sibling's work to the
+  current execution. The six existing recovery obligations for this map
+  contract are covered, including the negative guards.
+- **Test corrections.** VALUES-8 injects missing data at the actual event
+  read after family reads became batched. It checks changed event IDs,
+  completion order and explicit null versus missing values. The concurrent
+  researcher test holds the real append and verifies the stale maximum.
+  The timeout test requires exactly one bounded lookup over both terminal
+  facts. The eligibility test now requires zero retained L1 entries and
+  zero event reads on a settled redelivery.
+  Receipt and warm-read tests let the original evaluator checkpoint settle
+  before counting later work. Guard counts cover all relevant event types,
+  including timeout terminals. A delayed first trace is counted before the
+  workload sample closes.
+- **Published library boundaries.** Both libraries use Grain's published
+  APIs. ORC omits an optional events field for a no-op. Empty direct writes,
+  explicit guards, checkpoints, query plans and cache lifetimes remain
+  governed by Grain. A tagged read limits logical results. The local
+  measurements do not guarantee a particular physical plan.
+- **Known limitations.** Standalone Clojure map entries can be decoded as
+  vectors by the SQL event codec before a sandbox hash is verified. The
+  cache round trip in VALUES-7 covers an intact source. INDEX-5 uses
+  keyed projections for cross-sheet metrics. Neither case certifies
+  upstream behavior for every possible store or projection. See the
+  walkthrough for the release checks.
+- **Intentional coverage limits.** Scripted model replies fix the observed
+  outputs, attempts and usage. Recording file stores measure object reads.
+  Fault injection controls missing files, write races and processor timing.
+  The old writer supplies historical data and Grain assigns event IDs.
+  No generated mocks, stubs, TODOs or skeletons replace an integration
+  obligation. Production launch, provider acceptance for a particular
+  application and representative data replay remain consumer work.
+
+### Specification diagnostics
+
+The nine ORC modules retain 30 warnings and 106 informational messages.
+Including the external ontology specification yields 30 warnings and 111
+informational messages in both revisions. Structural check exits 1 with
+the existing warnings. Comparisons cover file, severity, diagnostic code
+and message. There are no structural errors and analysis reports zero
+findings. Earlier counts in this ledger describe different input sets.

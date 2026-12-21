@@ -9,6 +9,7 @@
    Each test stages the researcher's starts instead of letting the processor
    run them, then delivers them in a fixed order."
   (:require [clojure.test :refer [deftest is testing]]
+            [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.time.interface :as time]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.core.commands :as service-commands]
@@ -197,3 +198,110 @@
                   (str "the final prompt lists both durable iterations: " final-history))
               (is (not (re-find #"reasoning-stale" (str final-history)))
                   "the refused iteration is not in the prompt"))))))))
+
+(defn- deliver-and-await! [ctx start]
+  (let [finished (promise)]
+    (deliver-start (assoc ctx :event start
+                          :researcher-worker-finished-fn #(deliver finished true)))
+    (is (true? (deref finished 10000 false)) "the worker finished its delivery")))
+
+(deftest a-redelivered-start-cannot-claim-the-successor-after-a-yield
+  (let [staged (atom [])
+        calls (atom 0)]
+    (with-redefs [processors/execute-repl-researcher-node #(swap! staged conj (:event %))
+                  llm/predict (fn [& _] (provider-response (swap! calls inc)))]
+      (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
+        (let [sheet-id (sheet/build-workflow! ctx (researcher-workflow "redelivery-after-yield"))
+              tick-id (random-uuid)]
+          (command! ctx :sheet/tick-tree
+                    {:sheet-id sheet-id :tick-id tick-id :inputs {}
+                     :options {:timeout-ms 30000 :llm-call-budget 5}})
+          (is (h/settle-until! #(= 1 (count @staged)) :timeout-ms 5000))
+          (let [original (first @staged)]
+            (deliver-and-await! ctx original)
+            (is (h/settle-until! #(= 2 (count @staged)) :timeout-ms 5000))
+            (is (= [1] (claimed-epochs ctx tick-id)))
+            (is (= 1 @calls))
+            (let [successor (second @staged)]
+              (is (:researcher-resume? successor))
+              (deliver-and-await! ctx original)
+              (is (= [1] (claimed-epochs ctx tick-id))
+                  "a delayed copy of the first start cannot take the queued quantum")
+              (is (= 1 @calls) "the duplicate must not dispatch the next model call")
+              (deliver-and-await! ctx successor)
+              (is (h/settle-until! #(sheet/get-execution-result ctx tick-id)
+                                   :timeout-ms 10000))
+              (let [terminal (sheet/get-execution-result ctx tick-id)]
+                (is (= :success (:status terminal)))
+                (is (= "first" (get-in terminal [:outputs :summary]))))
+              (is (= 2 @calls))
+              (is (= [1 2] (claimed-epochs ctx tick-id))))))))))
+
+(deftest a-redelivered-successor-cannot-claim-an-epoch-after-completion
+  (let [calls (atom 0)]
+    (with-redefs [llm/predict (fn [& _] (provider-response (swap! calls inc)))]
+      (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
+        (let [sheet-id (sheet/build-workflow! ctx (researcher-workflow "redelivery-after-completion"))
+              result (sheet/execute ctx sheet-id {} :timeout-ms 30000)
+              tick-id (:trace-id result)
+              node-id (:id (first (sheet/get-nodes-for-sheet ctx sheet-id)))
+              starts (researcher-starts ctx tick-id node-id)
+              terminal (sheet/get-execution-result ctx tick-id)]
+          (is (= :success (:status result)))
+          (is (= "first" (get-in terminal [:outputs :summary])))
+          (is (= 2 (count starts)))
+          (is (:researcher-resume? (last starts)))
+          (is (= [1 2] (claimed-epochs ctx tick-id)))
+          (doseq [start (reverse starts)]
+            (deliver-and-await! ctx start)
+            (is (= [1 2] (claimed-epochs ctx tick-id)))
+            (is (= 2 @calls))
+            (is (= terminal (sheet/get-execution-result ctx tick-id)))))))))
+
+(deftest only-the-start-that-can-claim-the-next-epoch-can-fail-it
+  (doseq [failed-start [:original :successor]]
+    (testing (name failed-start)
+      (let [staged (atom [])
+            calls (atom 0)
+            failures (atom 0)
+            process-command cp/process-command]
+        (with-redefs [processors/execute-repl-researcher-node #(swap! staged conj (:event %))
+                      llm/predict (fn [& _] (provider-response (swap! calls inc)))]
+          (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
+            (let [sheet-id (sheet/build-workflow! ctx (researcher-workflow "claim-error-after-yield"))
+                  tick-id (random-uuid)]
+              (command! ctx :sheet/tick-tree
+                        {:sheet-id sheet-id :tick-id tick-id :inputs {}
+                         :options {:timeout-ms 30000 :llm-call-budget 5}})
+              (is (h/settle-until! #(= 1 (count @staged)) :timeout-ms 5000))
+              (deliver-and-await! ctx (first @staged))
+              (is (h/settle-until! #(= 2 (count @staged)) :timeout-ms 5000))
+              (let [[original successor] @staged
+                    stale? (= :original failed-start)]
+                (with-redefs [cp/process-command
+                              (fn [context]
+                                (if (= :sheet/claim-researcher-frontier
+                                       (get-in context [:command :command/name]))
+                                  (do (swap! failures inc)
+                                      {:cognitect.anomalies/category :cognitect.anomalies/incorrect
+                                       :cognitect.anomalies/message "cannot record claim"})
+                                  (process-command context)))]
+                  (deliver-and-await! ctx (if stale? original successor)))
+                (is (= 1 @failures))
+                (is (= [1] (claimed-epochs ctx tick-id)))
+                (is (= 1 @calls))
+                (when stale?
+                  (is (not-any? #(= :sheet/node-execution-completed (:event/type %))
+                                (h/read-tick-events ctx tick-id))
+                      "a stale failure cannot close the queued successor")
+                  (deliver-and-await! ctx successor))
+                (is (h/settle-until! #(sheet/get-execution-result ctx tick-id) :timeout-ms 10000))
+                (let [result (sheet/get-execution-result ctx tick-id)]
+                  (if stale?
+                    (do (is (= :success (:status result)))
+                        (is (= "first" (get-in result [:outputs :summary])))
+                        (is (= [1 2] (claimed-epochs ctx tick-id)))
+                        (is (= 2 @calls)))
+                    (do (is (= :failure (:status result)))
+                        (is (re-find #"cannot record claim" (or (:error result) "")))
+                        (is (= 1 @calls)))))))))))))

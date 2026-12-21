@@ -107,10 +107,10 @@
 
 (defn- start-poller!
   [ctx]
-  (tp/start-tenant-poller {:event-store (:event-store ctx)
-                           :tenant-ids #{(:tenant-id ctx)}
-                           :context (dissoc ctx :tenant-id :event-store)
-                           :poll-interval-ms 50}))
+  (h/start-test-tenant-poller {:event-store (:event-store ctx)
+                               :tenant-ids #{(:tenant-id ctx)}
+                               :context (dissoc ctx :tenant-id :event-store)
+                               :poll-interval-ms 50}))
 
 (defn- poller-context
   [options]

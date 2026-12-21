@@ -398,6 +398,7 @@
         start (first (into [] (event-store/read (:event-store context)
                                 {:tenant-id (:tenant-id context)
                                  :types #{:sheet/tree-tick-started}
+                                 :limit 1
                                  :tags #{[:tick tick-id]}})))
         optimization-id (:correlation-id start)]
     (when (and optimization-id (= tick-id (logic/root-tick-id optimization-id)))
@@ -414,6 +415,7 @@
         started? (seq (into [] (event-store/read (:event-store context)
                                  {:tenant-id (:tenant-id context)
                                   :types #{:sheet/tree-tick-started}
+                                  :limit 1
                                   :tags #{[:tick root]}})))]
     (cond
       (contains? #{:completed :failed} (:status state))
@@ -555,17 +557,16 @@
   "A run that is still running, whose root execution was never started, and
    that began longer ago than the grace period, so a run that is only now
    starting is left to its starter. Dispatching is idempotent regardless."
-  [ctx optimization-id now]
-  (let [state (rm/get-tree-state ctx optimization-id)
+  [ctx {:keys [key value]} now]
+  (let [started-at (:started-at value)
         grace-ms (long (or (:gepa/root-dispatch-grace-ms ctx) 60000))]
-    (and (= :tree (get-in state [:config :runtime]))
-         (= :running (:status state))
-         (some? (:started-at state))
-         (.isBefore (.plusMillis (Instant/parse (str (:started-at state))) grace-ms) now)
+    (and started-at
+         (.isBefore (.plusMillis (Instant/parse (str started-at)) grace-ms) now)
          (empty? (into [] (event-store/read (:event-store ctx)
                             {:tenant-id (:tenant-id ctx)
                              :types #{:sheet/tree-tick-started}
-                             :tags #{[:tick (logic/root-tick-id optimization-id)]}}))))))
+                             :limit 1
+                             :tags #{[:tick (logic/root-tick-id key)]}}))))))
 
 (defn recover-in-progress!
   "Dispatch the root execution of every run of the tenant that was recorded and
@@ -575,14 +576,11 @@
   [ctx]
   (when-not (uuid? (:tenant-id ctx))
     (throw (ex-info "GEPA recovery requires a tenant UUID" {})))
-  (let [now ((or (:gepa/clock-fn ctx) #(Instant/now)))
-        ids (into #{} (map :optimization-id)
-                  (event-store/read (:event-store ctx)
-                    {:tenant-id (:tenant-id ctx) :types #{:gepa/optimization-started}}))]
+  (let [now ((or (:gepa/clock-fn ctx) #(Instant/now)))]
     (into []
           (comp (filter #(undispatched-tree-run? ctx % now))
-                (map #(resume-tree! ctx %)))
-          ids)))
+                (map #(resume-tree! ctx (:key %))))
+          (rm/active-tree-runs ctx))))
 
 (defn- gepa-events-of
   "A run's GEPA events in the order they were recorded."
@@ -783,14 +781,11 @@
   [{{:keys [optimization-id parent-candidate-id component model provider usage
             prompt response prompt-sha256 response-sha256 call-id
             proposal-tick-id proposal-node-id]} :command
-    :keys [event-store tenant-id]
     :as ctx}]
   (let [state (rm/get-tree-state ctx optimization-id)]
     (cond
-      (some #(= call-id (:call-id %))
-            (into [] (event-store/read event-store {:tenant-id tenant-id
-                                                    :types #{:gepa/proposer-call-completed}})))
-      {:command-result/events [] :command/result {:call-id call-id :reused? true}}
+      (rm/proposal-recorded? ctx call-id)
+      {:command/result {:call-id call-id :reused? true}}
 
       (logic/tree-run-problem state) (logic/tree-run-problem state)
 

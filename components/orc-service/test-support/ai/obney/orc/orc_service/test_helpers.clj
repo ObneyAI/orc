@@ -10,6 +10,7 @@
             [ai.obney.grain.kv-store.interface.protocol :as kvp]
             [ai.obney.grain.kv-store-lmdb.interface :as lmdb]
             [ai.obney.grain.read-model-processor-v2.interface :as rmp]
+            [ai.obney.grain.read-model-processor-v2.interface.testing :as rmp-testing]
             [ai.obney.grain.read-model-processor-v2.core :as rmp-core]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.query-processor.interface :as qp]
@@ -63,17 +64,32 @@
 (def ^:private empty-kv-stats
   {:put-count 0 :put-bytes 0 :get-count 0 :get-bytes 0 :by-key {}})
 
+(defn- counted-value [stats v]
+  (swap! stats (fn [s]
+                 (-> s
+                     (update :get-count inc)
+                     (update :get-bytes + (if v (alength ^bytes v) 0)))))
+  v)
+
 (defrecord CountingKV [inner stats]
+  kvp/TransactionalStore
+  (transact [_ mode f]
+    (kvp/transact inner mode
+      (fn [ops]
+        (f (assoc ops
+                  :get (fn [k] (counted-value stats ((:get ops) k)))
+                  :put (fn [k v]
+                         (swap! stats record-put (String. ^bytes k) (count v))
+                         ((:put ops) k v)))))))
   kvp/KVStore
   (start [this] (assoc this :inner (kvp/start inner)))
   (stop [_] (kvp/stop inner))
   (get! [_ args]
-    (let [v (kvp/get! inner args)]
-      (swap! stats (fn [s]
-                     (-> s
-                         (update :get-count inc)
-                         (update :get-bytes + (if v (alength ^bytes v) 0)))))
-      v))
+    (counted-value stats (kvp/get! inner args)))
+  (read-snapshot [_ f]
+    (kvp/read-snapshot inner
+      (fn [get-in-snapshot]
+        (f (fn [args] (counted-value stats (get-in-snapshot args)))))))
   (put! [_ {:keys [k v] :as args}]
     (swap! stats record-put (String. ^bytes k) (count v))
     (kvp/put! inner args))
@@ -106,7 +122,7 @@
 (defn l2-write-bytes
   "Bytes written to L2, optionally restricted to cache keys beginning with
    `key-prefix` (a read model's QUALIFIED name, e.g.
-   :sheet/tick-execution-contexts — grain keys the cache by the full
+   :sheet/tick-blackboards — grain keys the cache by the full
    keyword since 5406c93).
 
    Cache keys are `<qualified-name>-<version>-<scope-hash>` plus a
@@ -143,12 +159,21 @@
    scope hash, because it selects a partition ENTRY rather than a key space."
   ^bytes [ctx rm-name version scope partition-key]
   (let [cache-scope (not-empty (dissoc scope :partition-key))
-        base (rmp-core/format-scoped-key
+        base (rmp-testing/format-scoped-key
               rm-name version
               (if cache-scope [(:tenant-id ctx) cache-scope] (:tenant-id ctx)))]
     (if partition-key
       (rmp-core/partition-cache-key base partition-key)
       base)))
+
+(defn l1-retained?
+  "Does the scoped ordinary projection have a hot entry for any owner?
+   Inspection leaves entries in place."
+  [ctx model scope]
+  (if-let [definition (get (rmp/global-read-model-registry) model)]
+    (let [key (l2-cache-key ctx model (:version definition 1) scope (:partition-key scope))]
+      (boolean (rmp-testing/l1-entry (String. ^bytes key))))
+    (throw (ex-info "Unknown read model" {:model model}))))
 
 (defn l2-entry-raw
   "Raw stored bytes for a read model entry, or nil if absent."
@@ -178,13 +203,13 @@
    SCOPE (not :partition-key), so each tick mints its own key space and the
    sheet-id is the partition within it."
   [ctx sheet-id tick-id version]
-  (l2-entry-state ctx :sheet/tick-execution-contexts version
+  (l2-entry-state ctx :sheet/tick-blackboards version
                   {:tags #{[:tick tick-id]}} sheet-id))
 
 (defn tick-context-l2-bytes
   "Size in bytes of one tick's stored execution-context entry."
   [ctx sheet-id tick-id version]
-  (l2-entry-bytes ctx :sheet/tick-execution-contexts version
+  (l2-entry-bytes ctx :sheet/tick-blackboards version
                   {:tags #{[:tick tick-id]}} sheet-id))
 
 (defn contains-value-key?
@@ -301,17 +326,20 @@
   (let [event-store (:event-store base-ctx)
         running (atom true)
         pollers (atom {})
-        ensure-pollers! (fn []
-                          (doseq [tenant-id (keys (es/tenants event-store))]
-                            (when-not (contains? @pollers tenant-id)
-                              (swap! pollers assoc tenant-id
-                                     (tp/start-polling
-                                      {:event-store event-store
-                                       :tenant-id tenant-id
-                                       :topics topics
-                                       :handler-fn (fn [ctx] (handler-fn (merge base-ctx ctx)))
-                                       :processor-name proc-name
-                                       :poll-interval-ms checkpointed-poll-interval-ms})))))]
+        ensure-pollers!
+        (fn []
+          (doseq [tenant-id (keys (es/tenants event-store))
+                  :when (not (contains? @pollers tenant-id))]
+            (locking running
+              (when @running
+                (swap! pollers assoc tenant-id
+                       (tp/start-polling
+                        {:event-store event-store
+                         :tenant-id tenant-id
+                         :topics topics
+                         :handler-fn (fn [ctx] (handler-fn (merge base-ctx ctx)))
+                         :processor-name proc-name
+                         :poll-interval-ms checkpointed-poll-interval-ms}))))))]
     (ensure-pollers!)
     {:running running
      :pollers pollers
@@ -326,10 +354,35 @@
 
 (defn- stop-checkpointed-processor
   [{:keys [running pollers thread]}]
-  (reset! running false)
+  (locking running (reset! running false))
   (.join ^Thread thread 2000)
   (doseq [poller (vals @pollers)]
     (tp/stop-polling poller)))
+
+(defn- supervised-call
+  [acquire! task]
+  (if-let [release! (acquire!)]
+    (try (task) (finally (release!)))
+    {}))
+
+(defn- supervised-handler
+  "Grain calls an effect after its handler returns and may skip it on replay.
+   Acquire a separate permit when the effect actually starts."
+  [acquire! handler-fn]
+  (fn [runtime]
+    (let [result (supervised-call acquire! #(handler-fn runtime))]
+      (if-let [effect (:result/effect result)]
+        (assoc result :result/effect #(supervised-call acquire! effect))
+        result))))
+
+(defn start-test-subscriber
+  "Start an ordinary Grain subscriber owned by the test context.
+   Stopping the subscription can leave already dispatched handlers running."
+  [{acquire! :orc/acquire-background! :as ctx} {:keys [topics handler-fn]}]
+  (tp/start {:event-pubsub (:event-pubsub ctx)
+             :topics topics
+             :handler-fn (if acquire! (supervised-handler acquire! handler-fn) handler-fn)
+             :context ctx}))
 
 (defn start-test-processors
   "Start the context's configured todo processors.
@@ -345,14 +398,11 @@
   ([base-ctx] (start-test-processors base-ctx #{}))
   ([{::keys [processor-namespaces] :as base-ctx} without]
   (reduce-kv
-   (fn [acc proc-name {:keys [handler-fn topics] :as config}]
+   (fn [acc proc-name config]
      (assoc acc proc-name
             (if (checkpointed-processor? proc-name)
               (start-checkpointed-processor base-ctx proc-name config)
-              (tp/start {:event-pubsub (:event-pubsub base-ctx)
-                         :topics topics
-                         :handler-fn handler-fn
-                         :context base-ctx}))))
+              (start-test-subscriber base-ctx config))))
    {}
    (cond->> (apply dissoc @tp/processor-registry* without)
      processor-namespaces (into {} (filter (comp processor-namespaces namespace key)))))))
@@ -392,7 +442,9 @@
     (when (:accepting? @supervisor)
       (let [done (promise)]
         (swap! supervisor update :work conj done)
-        #(deliver done true)))))
+        #(let [released (deliver done true)]
+           (swap! supervisor update :work disj done)
+           released)))))
 
 (defn- tracked-background-submitter
   [supervisor]
@@ -405,11 +457,23 @@
             (release!))))
       (java.util.concurrent.CompletableFuture/completedFuture nil))))
 
+(defn- on-background-stop!
+  "Register a local wait under the admission lock. A wait that starts after
+   the fence retires immediately. Normal completion unregisters its callback."
+  [supervisor retire!]
+  (locking supervisor
+    (if (:accepting? @supervisor)
+      (do (swap! supervisor update :waits conj retire!)
+          #(swap! supervisor update :waits disj retire!))
+      (do (retire!) nil))))
+
 (defn- fence-background-work!
   [ctx]
   (when-let [supervisor (:orc/background-supervisor ctx)]
-    (locking supervisor
-      (swap! supervisor assoc :accepting? false))))
+    (let [waits (locking supervisor
+                  (let [[previous] (swap-vals! supervisor assoc :accepting? false :waits #{})]
+                    (:waits previous)))]
+      (doseq [retire! waits] (retire!)))))
 
 (defn- drain-background-work!
   [ctx]
@@ -471,7 +535,7 @@
      :or {ontology-indexes? (ontology-indexes-default? (System/getenv "ORC_OPENROUTER_E2E_TESTS"))}}]
   (rmp/l1-clear!)
   (let [dir (str "/tmp/sheet-async-test-" (random-uuid))
-        background-supervisor (atom {:accepting? true :work #{}})
+        background-supervisor (atom {:accepting? true :work #{} :waits #{}})
         ps (pubsub/start {:type :core-async
                            :topic-fn :event/type})
         event-store (es/start {:conn (or event-store-conn {:type :in-memory})
@@ -489,6 +553,8 @@
                          :orc/background-supervisor background-supervisor
                          :orc/acquire-background!
                          #(acquire-background-work! background-supervisor)
+                         :orc/on-background-stop!
+                         #(on-background-stop! background-supervisor %)
                          :orc/submit-background!
                          (tracked-background-submitter background-supervisor)
                          ::cache-dir dir
@@ -500,23 +566,85 @@
            :event-pubsub ps
            :processors processors))))
 
+(defn- await-stopped-pollers! [ctx]
+  (let [deadline (+ (System/currentTimeMillis) background-drain-timeout-ms)]
+    (doseq [[proc-name processor] (:processors ctx)
+            :when (checkpointed-processor? proc-name)
+            ^Thread thread (cons (:thread processor) (map :thread (vals @(:pollers processor))))]
+      (.join thread (long (max 1 (- deadline (System/currentTimeMillis)))))
+      (when (.isAlive thread)
+        (throw (ex-info "Processor did not stop before context teardown"
+                        {:processor proc-name :timeout-ms background-drain-timeout-ms}))))))
+
+(defn start-test-tenant-poller
+  "Use Grain's real poller with a fixed set of fixture tenants. The executor
+   can report termination before native LMDB reader cleanup runs. Keep its
+   idle threads alive until the fixture closes the cache and removes the
+   thread-local key. A restart may create several pools for the same cache."
+  [{:keys [context tenant-ids] :as config}]
+  (let [supervisor (:orc/background-supervisor context)
+        tenants (atom #{})
+        closed (java.util.concurrent.CompletableFuture.)
+        threads (atom [])]
+    (when-not (and supervisor (set? tenant-ids))
+      (throw (ex-info "Expected an async test context and a set of tenants" {})))
+    (let [poller (tp/start-tenant-poller (assoc config :tenant-ids tenants))
+          ^java.util.concurrent.ThreadPoolExecutor pool (:pool poller)
+          factory (.getThreadFactory pool)]
+      (try
+        (.setThreadFactory
+         pool
+         (reify java.util.concurrent.ThreadFactory
+           (newThread [_ task]
+             (let [worker (.newThread factory
+                                      (fn []
+                                        (try (.run ^Runnable task)
+                                             (finally (.join closed)))))]
+               (swap! threads conj worker)
+               worker))))
+        (swap! supervisor update :poller-readers (fnil conj [])
+               {:closed closed :threads threads :pool pool})
+        (reset! tenants tenant-ids)
+        poller
+        (catch Throwable t
+          (tp/stop-tenant-poller poller)
+          (.complete closed true)
+          (throw t))))))
+
+(defn- release-poller-readers! [readers]
+  (doseq [{:keys [^java.util.concurrent.CompletableFuture closed]} readers]
+    (.complete closed true))
+  (let [deadline (+ (System/currentTimeMillis) background-drain-timeout-ms)]
+    (doseq [{:keys [threads]} readers
+            ^Thread worker @threads]
+      (.join worker (long (max 1 (- deadline (System/currentTimeMillis)))))
+      (when (.isAlive worker)
+        (throw (ex-info "Tenant poller reader did not exit" {:thread (.getName worker)}))))))
+
 (defn stop-async-context
   "Stop and clean up async test context."
   [ctx]
   (fence-background-work! ctx)
-  (stop-test-processors! ctx)
-  (drain-background-work! ctx)
-  (when-let [ps (:event-pubsub ctx)]
-    (pubsub/stop ps))
-  (rmp/l1-clear!)
-  (when-let [es (:event-store ctx)]
-    (es/stop es))
-  (when-let [cache (:cache ctx)]
-    (kv/stop cache))
-  (when-let [dir (::cache-dir ctx)]
-    (delete-dir-recursively dir))
-  (when-let [root (::index-root ctx)]
-    (delete-dir-recursively (str root))))
+  (let [readers (some-> ctx :orc/background-supervisor deref :poller-readers)]
+    (try
+      (doseq [{:keys [^java.util.concurrent.ExecutorService pool]} readers]
+        (when-not (.isTerminated pool)
+          (throw (ex-info "Stop the tenant poller before closing its test context" {}))))
+      (stop-test-processors! ctx)
+      (await-stopped-pollers! ctx)
+      (drain-background-work! ctx)
+      (when-let [ps (:event-pubsub ctx)]
+        (pubsub/stop ps))
+      (rmp/l1-clear!)
+      (when-let [es (:event-store ctx)]
+        (es/stop es))
+      (when-let [cache (:cache ctx)]
+        (kv/stop cache))
+      (when-let [dir (::cache-dir ctx)]
+        (delete-dir-recursively dir))
+      (when-let [root (::index-root ctx)]
+        (delete-dir-recursively (str root)))
+      (finally (release-poller-readers! readers)))))
 
 (defmacro with-async-test-context
   "Execute body with an async test context (pubsub + todo processors).

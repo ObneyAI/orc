@@ -8,6 +8,9 @@
    `:orc/execution-lease-ms`. A stopped leaf processor stands in for an owner
    that is gone: its starts are recorded but never run or renewed."
   (:require [clojure.test :refer [deftest is testing]]
+            [ai.obney.orc.orc-service.core.commands :as commands]
+            [ai.obney.orc.orc-service.core.logic :as logic]
+            [ai.obney.orc.orc-service.core.todo-processors :as processors]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.grain.event-store-v3.interface :as es]
@@ -71,6 +74,157 @@
 ;; ---------------------------------------------------------------------------
 ;; OwnedWorkIsNotAbandoned
 ;; ---------------------------------------------------------------------------
+
+(deftest cancelled-before-dispatch-does-not-renew-an-orphan-lease
+  (reset-gate!)
+  (h/with-async-test-context [ctx {:context {:orc/execution-lease-ms 300}}]
+    (tp/stop (get-in ctx [:processors :sheet/execute-leaf-node]))
+    (let [sid (sheet/build-workflow! ctx (workflow "cancel-before-dispatch"))
+          node-id (node-id-of ctx sid)
+          tick (random-uuid)
+          caller (Thread/currentThread)
+          submitted (promise)
+          schedule future-call
+          lease (atom nil)
+          begin! processors/begin!]
+      (h/run-command ctx (assoc (h/make-tick-tree-command sid :tick-id tick) :inputs {:n 4}))
+      (is (h/settle-until! #(seq (starts ctx sid node-id))))
+      (try
+        (with-redefs [processors/begin! (fn [context ids] (reset! lease (begin! context ids)))
+                      future-call (fn [f]
+                                    (if (identical? caller (Thread/currentThread))
+                                      (let [task (java.util.concurrent.FutureTask.
+                                                  ^java.util.concurrent.Callable f)]
+                                        (deliver submitted task)
+                                        task)
+                                      (schedule f)))]
+          (processors/execute-leaf-node (assoc ctx :event (first (starts ctx sid node-id)))))
+        (let [^java.util.concurrent.FutureTask task (deref submitted 3000 nil)]
+          (is (h/settle-until! #(seq (renewals ctx sid node-id))) "healthy queued work stays leased")
+          (is (= [tick] (:cancelled (sheet/cancel! ctx tick))))
+          (is (h/settle-until! #(.isCancelled task)))
+          (.run task)
+          (is (zero? @invocations))
+          (is (not (logic/live? tick node-id {})))
+          (is (h/settle-until! #(not (contains? @logic/queued (logic/queued-key tick node-id {})))))
+          (let [n (count (renewals ctx sid node-id))]
+            (is (not (h/settle-until! #(< n (count (renewals ctx sid node-id)))
+                                      :timeout-ms 600))
+                "a task cancelled before entry cannot renew indefinitely")))
+        (finally
+          (deliver @gate :go)
+          (when-let [handle @lease] (logic/end! handle)))))))
+
+(deftest rejected-submission-retires-only-the-abandoned-start
+  (reset-gate!)
+  (h/with-async-test-context [ctx {:context {:orc/execution-lease-ms 300}}]
+    (tp/stop (get-in ctx [:processors :sheet/execute-leaf-node]))
+    (let [child (sheet/build-workflow! ctx (workflow "rejection-child"))
+          leaf (sheet/code "double" :fn (fq "gated-double") :reads [:n] :writes [:out])
+          submit future-call
+          caller (Thread/currentThread)]
+      (doseq [[node dispatch replace?]
+              [[leaf processors/execute-leaf-node false]
+               [(sheet/repl-researcher "research" :instruction "Return the number."
+                  :reads [:n] :writes [:out] :max-iterations 1)
+                processors/execute-repl-researcher-node false]
+               [(sheet/delegate "delegate" :target-sheet-id child :reads [:n] :writes [:out])
+                processors/execute-delegate-node false]
+               [leaf processors/execute-leaf-node true]]]
+        (testing (str (:name node) (when replace? " with replacement"))
+          (let [sid (sheet/build-workflow! ctx (sheet/workflow (str "rejection-" (:name node) replace?)
+                                                 (sheet/blackboard {:n :int :out :int}) node))
+                tick (random-uuid)
+                rejected (java.util.concurrent.RejectedExecutionException. "submission refused")
+                replacement (atom nil)
+                started #(some (fn [e] (when (= :sheet/node-execution-started (:event/type e)) e))
+                               (h/read-tick-events ctx tick))]
+            (h/run-command ctx (assoc (h/make-tick-tree-command sid :tick-id tick) :inputs {:n 4}))
+            (is (h/settle-until! started))
+            (let [start (started)
+                  node-id (:node-id start)
+                  k (logic/queued-key tick node-id {})
+                  original (get @logic/queued k)
+                  definition (sheet/get-node-definition ctx sid node-id)]
+              (try
+                (is (contains? @logic/queued k))
+                (is (identical?
+                     rejected
+                     (with-redefs [future-call
+                                   (fn [task]
+                                     (if (identical? caller (Thread/currentThread))
+                                       (do
+                                         (when replace?
+                                           (commands/track-queued! ctx definition start)
+                                           (reset! replacement (get @logic/queued k)))
+                                         (throw rejected))
+                                       (submit task)))]
+                       (try (dispatch (assoc ctx :event start))
+                            (catch java.util.concurrent.RejectedExecutionException e e)))))
+                (is (not (logic/live? tick node-id {})))
+                (if replace?
+                  (do (is (some? @replacement))
+                      (is (not (identical? original @replacement)))
+                      (is (true? (identical? @replacement (get @logic/queued k)))))
+                  (do
+                    (is (not (contains? @logic/queued k)))
+                    (let [before (count (renewals ctx sid node-id))]
+                      (is (not (h/settle-until! #(< before (count (renewals ctx sid node-id)))
+                                                :timeout-ms 450))))))
+                (finally
+                  (sheet/cancel! ctx tick)
+                  (logic/untrack-queued! k))))))))))
+
+(deftest lease-renewal-honors-host-shutdown
+  (doseq [queued? [true false]]
+    (testing (if queued? "waiting for dispatch" "running in a worker")
+      (reset-gate!)
+      (let [closing? (atom false)
+            refused (promise)
+            denied (atom #{})
+            active (atom 0)
+            acquire! (fn []
+                       (if @closing?
+                         (do (swap! denied conj (Thread/currentThread))
+                             (deliver refused true)
+                             nil)
+                         (do (swap! active inc)
+                             #(swap! active dec))))]
+        (h/with-async-test-context [ctx {:context {:orc/execution-lease-ms 300
+                                                   :orc/acquire-background! acquire!}}]
+          (when queued? (tp/stop (get-in ctx [:processors :sheet/execute-leaf-node])))
+          (let [sid (sheet/build-workflow! ctx (workflow (str "renewal-" queued?)))
+                node-id (node-id-of ctx sid)
+                tick (random-uuid)
+                k (logic/queued-key tick node-id {})]
+            (try
+              (h/run-command ctx (assoc (h/make-tick-tree-command sid :tick-id tick)
+                                       :inputs {:n 7}))
+              (is (h/settle-until! #(seq (renewals ctx sid node-id))))
+              (is (= (if queued? 0 1) @invocations))
+              (let [read! es/read
+                    late-reads (atom 0)]
+                (with-redefs [es/read (fn [store & args]
+                                        (when (and (identical? store (:event-store ctx))
+                                                   (contains? @denied (Thread/currentThread)))
+                                          (swap! late-reads inc))
+                                        (apply read! store args))]
+                  (reset! closing? true)
+                  (is (= true (deref refused 2000 :timeout)))
+                  (is (h/settle-until! #(not (contains? @logic/queued k)) :timeout-ms 1000)
+                      "a closed host stops holding queued starts")
+                  (let [before (count (renewals ctx sid node-id))]
+                    (is (not (h/settle-until! #(< before (count (renewals ctx sid node-id)))
+                                              :timeout-ms 450))))
+                  (is (zero? @late-reads))))
+              (finally
+                (reset! closing? true)
+                (deliver @gate :go)
+                (if queued?
+                  (do (sheet/cancel! ctx tick)
+                      (logic/untrack-queued! k))
+                  (is (h/settle-until! #(not (logic/live? tick node-id {})))))
+                (is (h/settle-until! #(zero? @active)))))))))))
 
 (deftest healthy-running-leaf-is-never-invoked-twice
   (testing "recovery while the original invocation is still running resumes nothing"

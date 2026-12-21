@@ -92,6 +92,10 @@ See [runtime setup](docs/GETTING-STARTED.md#wiring-a-context) for multi-instance
 
 ### Upgrading existing installations
 
+Read the [efficiency overview](docs/ORC-GRAIN-EFFICIENCY.md) and the
+[upgrade and rollback walkthrough](docs/GRAIN-UPGRADE.md) before moving an
+existing event store to this release.
+
 There are two ways to depend on ORC: the engine package `projects/orc-service`
 plus any add-on components, or one bundle package (`projects/orc` for everything).
 A bundle may be combined with add-on components; two bundles may not be combined.

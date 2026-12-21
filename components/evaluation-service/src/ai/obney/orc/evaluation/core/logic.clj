@@ -1209,19 +1209,23 @@ Fill each of these fields with a value:
   [definition version-number]
   (sha-256-hex (pr-str (canonical {:definition definition :sheet-version version-number}))))
 
+(defn judged-node-id [definition node-id]
+  (or (get-in definition [:nodes-by-id node-id :source-node-id]) node-id))
+
 (defn node-version
   "The version of the node a completion event is for, read from the run it
    belongs to: the tick's own snapshot of the sheet (its nodes, overrides and
    published version) when it has one, else the sheet's live node. nil when the
    node cannot be found."
-  [ctx {:keys [sheet-id tick-id node-id]}]
-  (let [tick-ctx (orc/get-tick-execution-context ctx tick-id)
-        node (if tick-ctx
-               (get (:nodes-by-id tick-ctx) node-id)
-               (orc/get-node ctx sheet-id node-id))]
-    (when node
-      (version-of (effective-definition node (:instruction-overrides tick-ctx))
-                  (:version-number tick-ctx)))))
+  ([ctx {:keys [tick-id] :as event}]
+   (node-version ctx event (:definition (orc/recorded-execution ctx tick-id))))
+  ([ctx {:keys [sheet-id node-id]} definition]
+   (let [node (if definition
+                (get-in definition [:nodes-by-id node-id])
+                (orc/get-node-definition ctx sheet-id node-id))]
+     (when node
+       (version-of (effective-definition node (:instruction-overrides definition))
+                   (:version-number definition))))))
 
 ;; --- Judge run ---
 
@@ -1487,15 +1491,19 @@ Fill each of these fields with a value:
                family)
       family)))
 
+(defn judge-declarations
+  "The custom judge's blackboard, used to select optional evidence."
+  [ctx judge-config]
+  (when (= :custom (:type judge-config))
+    (when-let [id (or (:eval-sheet-id judge-config) (:sheet-id judge-config))]
+      (orc/get-blackboard-by-key ctx id))))
+
 (defn declares-key?
   "True when `judge-config` is a custom judge whose workflow declares the
    blackboard key `k`: the judge's way of asking the runtime for optional
    evidence (:host-family, :child-assessments). Built-in judges declare none."
   [ctx judge-config k]
-  (let [eval-sheet-id (or (:eval-sheet-id judge-config) (:sheet-id judge-config))]
-    (boolean (and (= :custom (:type judge-config))
-                  eval-sheet-id
-                  (contains? (orc/get-blackboard-by-key ctx eval-sheet-id) k)))))
+  (contains? (judge-declarations ctx judge-config) k))
 
 ;; --- Assessments ---
 
@@ -1522,6 +1530,16 @@ Fill each of these fields with a value:
   #{:evaluation/assessment-scored
     :evaluation/assessment-failed
     :evaluation/assessment-ungradable})
+
+(defn lifecycle-scope
+  "Historical outcomes carry identity in their tags even when the body
+   contains only the assessment ID and outcome."
+  [{:keys [sheet-id node-id tick-id]}]
+  (when (or sheet-id node-id tick-id)
+    {:tags (cond-> #{}
+             sheet-id (conj [:sheet sheet-id])
+             node-id (conj [:node node-id])
+             tick-id (conj [:tick tick-id]))}))
 
 (def lifecycle-event-types
   (conj terminal-event-types request-event-type))
@@ -1703,51 +1721,43 @@ Fill each of these fields with a value:
 
 ;; --- Trace extraction ---
 
-(def trace-events
-  "Events that contain execution traces"
-  #{:sheet/execution-traced})
+(def ^:private raw-trace-fields
+  "Fields exposed by evaluation, including absent optional fields as nil."
+  [:trace-id :sheet-id :version-number :started-at :completed-at :duration-ms :status
+   :input-snapshot :output-snapshot :node-traces :researcher-iterations :researcher-events :error])
+
+(defn get-traces-raw
+  "Latest revision per execution in creation order. With :limit return the
+   newest starts first. Optional :sheet-id and :since (exclusive ISO timestamp)."
+  [ctx options]
+  (mapv (fn [trace]
+          (zipmap raw-trace-fields (map trace raw-trace-fields)))
+        (orc/canonical-traces ctx (cond-> (select-keys options [:sheet-id :since :limit])
+                                    (nil? (:limit options)) (assoc :order :creation)))))
 
 (def node-events
   "Events that contain node definitions"
   #{:sheet/node-created
     :sheet/node-executor-set
+    :sheet/node-instruction-set})
+
+(defn trace-node-metadata*
+  "Keep historical evaluation metadata even after a node is removed from a sheet."
+  [state event]
+  (case (:event/type event)
+    :sheet/node-created
+    (assoc state (:node-id event)
+           {:type (:type event)})
+
+    :sheet/node-executor-set
+    (-> state
+        (assoc-in [(:node-id event) :executor] (:executor event))
+        (assoc-in [(:node-id event) :model] (:model event)))
+
     :sheet/node-instruction-set
-    :sheet/node-io-set})
+    (assoc-in state [(:node-id event) :instruction] (:instruction event))
 
-(defn build-nodes-map
-  "Build a map of node-id -> node metadata from events"
-  [events]
-  (reduce
-   (fn [state event]
-     (case (:event/type event)
-       :sheet/node-created
-       (assoc state (:node-id event)
-              {:node-id (:node-id event)
-               :sheet-id (:sheet-id event)
-               :type (:type event)
-               :name nil
-               :instruction nil
-               :executor nil
-               :model nil
-               :reads []
-               :writes []})
-
-       :sheet/node-executor-set
-       (-> state
-           (assoc-in [(:node-id event) :executor] (:executor event))
-           (assoc-in [(:node-id event) :model] (:model event)))
-
-       :sheet/node-instruction-set
-       (assoc-in state [(:node-id event) :instruction] (:instruction event))
-
-       :sheet/node-io-set
-       (-> state
-           (assoc-in [(:node-id event) :reads] (:reads event))
-           (assoc-in [(:node-id event) :writes] (:writes event)))
-
-       state))
-   {}
-   events))
+    state))
 
 (def ^:private llm-node-types
   "Node TYPES that call an LLM by definition, whatever their executor."
@@ -1771,7 +1781,7 @@ Fill each of these fields with a value:
    enum, and the executor enum is :ai/:code/:tool — so the set could never
    match, and `llm-only?` emptied every result.
 
-   `node-metadata` is the entry from build-nodes-map, used as a fallback for
+   `node-metadata` is the historical metadata entry, used as a fallback for
    traces written before :executor was carried on the node trace."
   ([node-trace] (is-llm-node? node-trace nil))
   ([node-trace node-metadata]
@@ -1949,90 +1959,38 @@ Fill each of these fields with a value:
   [m]
   (into {} (remove (comp orc/value-log-engine-key? key)) m))
 
-(defn resolved-reads-inputs
-  "RR-31: the node's :inputs, resolved from its recorded reads via the value
-   log. `event` is the `:sheet/node-execution-completed` body — it carries
-   :read-keys (what the node declared it reads) and :read-sources (where
-   each key's value came from); `orc/value-log-resolve-reads` walks those
-   pointers back to the actual values the node read, the same way
-   build-trace-data's :outputs already resolves the node's writes.
+(defn- descendant-ids [nodes-by-id node-id]
+  (loop [seen #{} frontier [node-id]]
+    (let [children (into #{} (comp (mapcat #(:children-ids (get nodes-by-id %)))
+                                   (remove seen)) frontier)]
+      (if (seq children) (recur (into seen children) children) seen))))
 
-   Any non-empty direct :inputs on the event (execution context / map-each
-   item overrides — the only thing `:inputs` carries since the value-log
-   merge, per todo_processors.clj's root-start emit) is layered OVER the
-   resolved reads: those are overrides the caller has already computed, not
-   a substitute for the reads. When there is no direct :inputs, the resolved
-   reads stand alone."
-  [ctx tick-id event]
-  (let [resolved (or (orc/value-log-resolve-reads (:event-store ctx) (:tenant-id ctx)
-                                                  tick-id event)
-                     {})
-        direct-inputs (not-empty (:inputs event))]
-    (merge resolved direct-inputs)))
+(defn external-readers
+  "Select a composite's first read of each key that its descendants had
+   not yet written. Return only those read declarations, in durable order."
+  [ctx {:keys [sheet-id tick-id node-id] :as event} nodes-by-id]
+  (let [beneath (descendant-ids nodes-by-id node-id)
+        context (second (orc/value-log-execution-key event))
+        context-keys (keys context)
+        events (orc/read-tick-completions ctx tick-id {})]
+    (:readers
+     (reduce (fn [{:keys [seen] :as acc} c]
+               (if (and (= sheet-id (:sheet-id c))
+                        (contains? beneath (:node-id c))
+                        (= context (select-keys (second (orc/value-log-execution-key c)) context-keys)))
+                 (let [reads (into [] (remove seen) (:read-keys c))]
+                   (cond-> (update acc :seen into (concat reads (:write-keys c)))
+                     (seq reads) (update :readers conj (assoc c :read-keys reads))))
+                 acc))
+             {:seen #{} :readers []} events))))
 
-(defn- descendant-ids
-  "The ids of every node beneath `node-id` in `nodes-by-id`."
-  [nodes-by-id node-id]
-  (loop [acc #{} frontier [node-id]]
-    (if (empty? frontier)
-      acc
-      (let [kids (into [] (mapcat #(:children-ids (get nodes-by-id %))) frontier)]
-        (recur (into acc kids) kids)))))
-
-(defn composite-reads
-  "What a composite (a node with children and no read declaration of its own)
-   read from OUTSIDE itself: the values its descendants in this tick read that
-   no earlier descendant had written, resolved from the value log. Values a
-   composite's children pass to each other are internal to it, not its reads."
-  [ctx tick-id event node]
-  (let [nodes-by-id (orc/get-nodes-by-id ctx (:sheet-id event))
-        beneath (descendant-ids nodes-by-id (:id node))
-        tick-events (orc/value-log-read-tick-events (:event-store ctx) (:tenant-id ctx) tick-id)
-        completions (->> tick-events
-                         (filter #(and (= :sheet/node-execution-completed (:event/type %))
-                                       (contains? beneath (:node-id %))))
-                         (sort-by #(str (:event/id %))))
-        external (loop [cs completions, written #{}, found {}]
-                   (if-let [c (first cs)]
-                     (let [fresh (into [] (remove #(or (contains? written %) (contains? found %)))
-                                       (:read-keys c))]
-                       (recur (rest cs)
-                              (into written (:write-keys c))
-                              (into found (map (fn [k] [k c])) fresh)))
-                     found))]
-    (into {}
-          (mapcat (fn [[completion ks]]
-                    (select-keys (orc/value-log-resolve-reads (:event-store ctx) (:tenant-id ctx)
-                                                              tick-id completion)
-                                 (map first ks))))
-          (group-by val external))))
-
-(defn- root-tick-id
-  "The root of the run `tick-id` belongs to: follow :parent-tick-id up the
-   durable tick-started events (delegates and generated trees start child
-   ticks)."
-  [ctx tick-id]
-  (loop [id tick-id, depth 0]
-    (let [parent (:parent-tick-id
-                  (orc/value-log-tick-started-event ctx (:tenant-id ctx) id))]
-      (if (and parent (< depth 64)) (recur parent (inc depth)) id))))
-
-(defn original-task
-  "The original task of the run: the root run's inputs, resolved values, kept
-   separate from any node's own instruction."
-  [ctx tick-id]
-  (strip-engine-keys
-   (or (orc/value-log-tick-seeds ctx (:tenant-id ctx) (root-tick-id ctx tick-id)) {})))
-
-(defn run-node
-  "The node a completion is for, as it ran: its entry in the run's durable tick
-   execution context (the definition the run actually executed - for a published
-   run, a node of the run's own that the live sheet does not have). Falls back
-   to the sheet's live node only for a run with no snapshot."
-  [ctx {:keys [sheet-id tick-id node-id]}]
-  (or (some-> (orc/get-tick-execution-context ctx tick-id)
-              (get-in [:nodes-by-id node-id]))
-      (when (and sheet-id node-id) (orc/get-node ctx sheet-id node-id))))
+(defn original-sources
+  "Find the recorded root inputs without opening intermediate values."
+  [ctx execution]
+  (loop [{:keys [parent-tick-id seed-sources]} execution depth 0]
+    (if (and parent-tick-id (< depth 64))
+      (recur (orc/recorded-execution ctx parent-tick-id) (inc depth))
+      seed-sources)))
 
 (defn- judge-runtime-project-dimensions
   "RR-30: a default LLM judge's own evidence lists projected into its one named
@@ -2374,16 +2332,6 @@ Fill each of these fields with a value:
    built-in defaults are never declared, so they have a single definition)."
   [judge-config]
   (or (:revision-number judge-config) 1))
-
-(defn judged-node-id
-  "The node a completion is judged and measured as. A run of a published version
-   has nodes of its own, each recording the draft node it was published from
-   (read from the run's durable tick execution context): that draft node is the
-   one whose judges monitor it. Any other completion is the node it names."
-  [ctx {:keys [tick-id node-id]}]
-  (or (some-> (orc/get-tick-execution-context ctx tick-id)
-              (get-in [:nodes-by-id node-id :source-node-id]))
-      node-id))
 
 (defn ->assessment-requested-event
   "Pure builder of the `:evaluation/assessment-requested` event for `judge` (an

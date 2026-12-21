@@ -5,6 +5,7 @@
    its cut-off node is :timeout, completed at the trace's terminal instant."
   (:require [clojure.test :refer [deftest is testing]]
             [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.orc.llm.interface :as llm]
             [ai.obney.orc.orc-service.core.commands :as commands]
             [ai.obney.orc.orc-service.core.logic :as logic]
@@ -138,6 +139,109 @@
 
 (defn- timed-out-node [trace]
   (node-trace-named trace "slow-node"))
+
+(defn finish-after-interrupt [{::keys [interrupted release] :keys [node-id]}]
+  (try
+    (deref release 15000 nil)
+    (catch InterruptedException _
+      (deliver interrupted node-id)
+      (deref release 15000 nil)))
+  {:slow-result "late"})
+
+(deftest shutdown-waits-for-the-worker-of-a-timed-out-leaf
+  (let [interrupted (promise)
+        release (promise)
+        closing (promise)
+        ctx (h/create-async-test-context
+             {:context {::interrupted interrupted ::release release}})
+        stop! es/stop
+        stopped (atom false)]
+    (try
+      (let [wf (sheet/build-workflow!
+                ctx (sheet/workflow "finish-after-interrupt"
+                      (sheet/blackboard {:slow-result :string})
+                      (sheet/code "slow" :fn (fq "finish-after-interrupt")
+                        :reads [] :writes [:slow-result])))
+            result (sheet/execute ctx wf {} :timeout-ms 1500)
+            tick-id (:trace-id result)
+            node-id (deref interrupted 5000 nil)
+            live? #(logic/live? tick-id node-id {})]
+        (is (= :timeout (:status result)))
+        (is (= :timeout (:status (trace-of ctx tick-id))))
+        (is (uuid? node-id))
+        (is (live?) "the worker is still handling the interrupt")
+        (with-redefs [es/stop
+                      (fn [store]
+                        (when (identical? store (:event-store ctx))
+                          (deliver closing (live?))
+                          (when-not (h/settle-until! #(not (live?)) :timeout-ms 10000)
+                            (throw (ex-info "Refusing to close under a live worker" {})))
+                          (is (= :timeout (:status (trace-of ctx tick-id))))
+                          (is (not-any? #(and (= :sheet/execution-value-written (:event/type %))
+                                              (= :slow-result (:key %)))
+                                        (h/read-tick-events ctx tick-id))))
+                        (stop! store))]
+          (let [stopper (future (h/stop-async-context ctx) :stopped)]
+            (reset! stopped true)
+            (try
+              (is (h/settle-until! #(false? (:accepting? @(:orc/background-supervisor ctx)))))
+              (is (= :draining (deref closing 300 :draining))
+                  "cancelling a future does not mean its worker has stopped")
+              (finally (deliver release true)))
+            (is (= :stopped (deref stopper 12000 :timeout)))
+            (is (= false (deref closing 1000 :timeout))
+                "the store and cache stay open through the last completion command"))))
+      (finally
+        (deliver release true)
+        (when-not @stopped (h/stop-async-context ctx))))))
+
+(deftest workers-denied-at-shutdown-leave-the-start-for-redelivery
+  (h/with-async-test-context [ctx {:context {:llm-provider :test}}]
+    (tp/stop (get-in ctx [:processors :sheet/execute-leaf-node]))
+    (let [child (sheet/build-workflow!
+                 ctx (sheet/workflow "admission-child"
+                       (sheet/blackboard {:recovered :string})
+                       (sheet/code "return" :fn (fq "recover") :reads [] :writes [:recovered])))
+          calls (atom 0)]
+      (with-redefs [llm/predict (fn [& _]
+                                  (swap! calls inc)
+                                  (throw (ex-info "Unexpected model call" {})))]
+        (doseq [[node dispatch]
+                [[(sheet/code "leaf" :fn (fq "recover") :reads [] :writes [:recovered])
+                  processors/execute-leaf-node]
+                 [(sheet/llm-condition "condition" :instruction "Did it finish?"
+                    :reads [:question])
+                  processors/execute-condition-node]
+                 [(sheet/repl-researcher "research" :instruction "Answer the question."
+                    :reads [:question] :writes [:recovered] :max-iterations 1)
+                  processors/execute-repl-researcher-node]
+                 [(sheet/delegate "delegate" :target-sheet-id child
+                    :writes [:recovered] :timeout-ms 500)
+                  processors/execute-delegate-node]]]
+          (testing (str (:name node))
+            (let [sid (sheet/build-workflow!
+                       ctx (sheet/workflow (str "admission-" (:name node))
+                             (sheet/blackboard {:question :string :recovered :string})
+                             node))
+                  tick (random-uuid)
+                  starts #(filterv (fn [e] (= :sheet/node-execution-started (:event/type e)))
+                                   (h/read-tick-events ctx tick))
+                  denied (promise)
+                  refuse! (fn [] (deliver denied (Thread/currentThread)) nil)]
+              (h/run-command ctx (assoc (h/make-tick-tree-command sid :tick-id tick)
+                                       :inputs {:question "Ready?"}))
+              (is (h/settle-until! #(seq (starts))))
+              (let [start (first (starts))
+                    before (h/read-tick-events ctx tick)]
+                (dispatch (assoc ctx :event start :orc/acquire-background! refuse!))
+                (is (instance? Thread (deref denied 3000 nil)))
+                (is (not (identical? (Thread/currentThread) (deref denied 0 nil))))
+                (is (h/settle-until! #(not (logic/live? tick (:node-id start) {}))))
+                (is (zero? @calls))
+                (is (= before (h/read-tick-events ctx tick)))
+                (is (not-any? #(= tick (:parent-tick-id %)) (h/read-all-events ctx)))
+                (is (= [start] (starts)))
+                (sheet/cancel! ctx tick)))))))))
 
 (deftest a-string-keyed-direct-timeout-publishes-a-keyword-keyed-trace
   (testing "caller inputs with string keys still leave a retrievable timeout trace"

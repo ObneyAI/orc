@@ -5,6 +5,7 @@
             [ai.obney.grain.todo-processor-v2.interface :as tp]
             [ai.obney.orc.evaluation.core.logic :as logic]
             [ai.obney.orc.evaluation.core.queries :as queries]
+            [ai.obney.orc.evaluation.core.read-models :as rm]
             [ai.obney.orc.orc-service.interface :as orc]
             [com.brunobonacci.mulog :as u]))
 
@@ -57,15 +58,14 @@
 
 (defn- run-custom
   [ctx judge-config evidence origin]
-  (let [
-        eval-sheet-id (or (:eval-sheet-id judge-config) (:sheet-id judge-config))
+  (let [eval-sheet-id (or (:eval-sheet-id judge-config) (:sheet-id judge-config))
         timeout-ms (or (:timeout-ms judge-config) logic/default-timeout-ms)]
     (cond
       (nil? eval-sheet-id)
       (logic/failed :missing-sheet-id "A custom judge needs the id of the workflow that grades.")
 
       :else
-      (let [declared (orc/get-blackboard-by-key ctx eval-sheet-id)
+      (let [declared (or (::declarations evidence) (logic/judge-declarations ctx judge-config))
             host-trace-schema (:schema (get declared :host-trace))
             trace-entry (cond-> {} (:node-id evidence) (assoc :node-id (:node-id evidence)))
             host-trace (if (= :vector (first host-trace-schema)) [trace-entry] trace-entry)
@@ -166,7 +166,8 @@
   (when (and (:event-store ctx) tick-id)
     (let [started-events (into [] (es/read (:event-store ctx)
                                             {:types #{:sheet/node-execution-started}
-                                             :tenant-id (:tenant-id ctx)}))
+                                             :tenant-id (:tenant-id ctx)
+                                             :tags #{[:tick tick-id]}}))
           candidates (filter #(= tick-id (:tick-id %)) started-events)
           matching (first (filter (fn [evt]
                                     (= :repl-researcher
@@ -195,7 +196,7 @@
    The engine's own bookkeeping keys are never part of the evidence.
 
    RR-31: when the completion records :read-keys, :inputs is resolved from
-   the value log (`resolved-reads-inputs`) — the node's ACTUAL recorded
+   its recorded sources and execution-specific overrides. These are the actual
    reads, not the execution-context leftovers the event itself carries.
    Completions that record no :read-keys (direct-tick / researcher-terminal
    completions, which never went through the read-key bookkeeping) keep the
@@ -203,37 +204,45 @@
    matching :sheet/node-execution-started event. Researcher iterations are
    read from their durable projection rather than racing asynchronous
    execution-trace publication."
-  [ctx event]
-  (let [sheet-id (:sheet-id event)
-        tick-id (:tick-id event)
-        node-id (:node-id event)
-        node (logic/run-node ctx event)
-        read-keys (:read-keys event)
-        direct-inputs (:inputs event)
-        composite? (and (seq (:children-ids node)) (empty? read-keys))
-        inputs (logic/strip-engine-keys
-                (cond
-                  (seq read-keys) (logic/resolved-reads-inputs ctx tick-id event)
-                  composite? (logic/composite-reads ctx tick-id event node)
-                  :else (or (not-empty direct-inputs)
-                            (find-started-inputs ctx sheet-id tick-id node-id)
-                            {})))
-        outputs (orc/value-log-resolve-writes (:event-store ctx) (:tenant-id ctx) tick-id event)
-        write-keys (or (not-empty (:write-keys event))
-                       (vec (keys outputs)))]
-    (cond->
-     {:node-id node-id
-      :tick-id tick-id
-      :exec-context (second (orc/value-log-execution-key event))
-      :inputs inputs
-      :outputs outputs
-      :write-keys write-keys
-      :original-task (logic/original-task ctx tick-id)
-      :instruction (:instruction node)}
-      (= :repl-researcher (:type node))
-      (assoc :researcher-iterations
-             (orc/get-researcher-iteration-records
-              ctx sheet-id tick-id node-id)))))
+  ([ctx event] (build-trace-data ctx event true))
+  ([ctx event include-original?]
+   (let [sheet-id (:sheet-id event)
+         tick-id (:tick-id event)
+         node-id (:node-id event)
+         {:keys [definition seed-sources] :as execution} (orc/recorded-execution ctx tick-id)
+         node (or (get-in definition [:nodes-by-id node-id])
+                  (when (and sheet-id node-id) (orc/get-node ctx sheet-id node-id)))
+         read-keys (:read-keys event)
+         direct-inputs (not-empty (:inputs event))
+         composite? (and (seq (:children-ids node)) (empty? read-keys))
+         readers (cond
+                   (seq read-keys) [event]
+                   composite? (logic/external-readers ctx event
+                                (or (:nodes-by-id definition) (orc/get-nodes-by-id ctx sheet-id))))
+         {:keys [inputs outputs original-task]}
+         (orc/value-log-resolve-execution-evidence ctx event
+           {:readers readers :seed-sources seed-sources
+            :original-sources (when include-original? (logic/original-sources ctx execution))})
+         inputs (logic/strip-engine-keys
+                 (cond
+                   (seq read-keys) (merge inputs direct-inputs)
+                   composite? inputs
+                   :else (or direct-inputs (find-started-inputs ctx sheet-id tick-id node-id) {})))
+         write-keys (or (not-empty (:write-keys event))
+                        (vec (keys outputs)))]
+     (cond->
+      {:node-id node-id
+       :tick-id tick-id
+       :exec-context (second (orc/value-log-execution-key event))
+       :inputs inputs
+       :outputs outputs
+       :write-keys write-keys
+       :original-task (logic/strip-engine-keys original-task)
+       :instruction (:instruction node)}
+       (= :repl-researcher (:type node))
+       (assoc :researcher-iterations
+              (orc/get-researcher-iteration-records
+               ctx sheet-id tick-id node-id))))))
 
 (defn- invoke-custom-judge
   "Gap-4: run a consumer-defined judge workflow against the host node's
@@ -349,14 +358,13 @@
                                                      [:outputs :generated-tree-raw]))
              :writes-keys (vec (keys (or (:outputs trace-data) {})))))))
 
-(defn- requested-assessment-ids
-  "The ids of the assessments already requested for the completion `subject`."
-  [{:keys [event-store tenant-id]} subject]
-  (into #{}
-        (map :assessment-id)
-        (es/read event-store {:types #{logic/request-event-type}
-                              :tags #{[:subject subject]}
-                              :tenant-id tenant-id})))
+(defn- assessment-requested? [{:keys [event-store tenant-id]} subject]
+  (let [events (es/read event-store {:types #{logic/request-event-type}
+                                     :tags #{[:subject subject]}
+                                     :tenant-id tenant-id :limit 1})]
+    (when (:cognitect.anomalies/category events)
+      (throw (ex-info "Cannot read assessment history" events)))
+    (boolean (seq (into [] events)))))
 
 (defn- family-dependency-ids
   "The ids of the assessments a judge on `completion` must wait for: one for
@@ -371,6 +379,7 @@
                 context {:tick-id (:tick-id completion)
                          :node-id (:node-id completion)
                          :exec-context (second (orc/value-log-execution-key completion))})
+        definition (memoize #(:definition (orc/recorded-execution context %)))
         effective (memoize (fn [sheet-id node-id kind]
                              (queries/get-effective-judges-for-node context sheet-id node-id kind)))]
     (into []
@@ -380,7 +389,7 @@
                                   (:event-id entry) (:judge-name judge)
                                   (logic/judge-revision-number (:judge-config judge))))
                                (effective (:sheet-id entry)
-                                          (logic/judged-node-id context entry)
+                                          (logic/judged-node-id (definition (:tick-id entry)) (:node-id entry))
                                           (:completion-kind entry)))))
                 (distinct))
           family)))
@@ -409,56 +418,65 @@
    while the completion has none. Returns nil when there is nothing to request."
   [{:keys [event] :as context}]
   (when-let [subject (:event/id event)]
-    (when-not (or (orc/assessment-origin context (:tick-id event))
-                  (orc/optimization-origin context (:tick-id event)))
-    (when (empty? (requested-assessment-ids context subject))
-    (let [node-id (logic/judged-node-id context event)
-          effective (queries/get-effective-judges-for-node context (:sheet-id event) node-id
-                                                   (:completion-kind event))
-          candidates (into []
-                           (comp (map (fn [judge]
-                                        [(logic/assessment-id
-                                          subject (:judge-name judge)
-                                          (logic/judge-revision-number (:judge-config judge)))
-                                         judge]))
-                                 (logic/distinct-by-first))
-                           effective)
-          fresh candidates
-          dependencies (delay (family-dependency-ids context event))]
-      (when (seq fresh)
-        {:result/events (let [version (logic/node-version context event)
-                              version-number (:version-number
-                                              (orc/get-tick-execution-context context (:tick-id event)))]
-                          (mapv (fn [[id judge]]
-                                  (logic/->assessment-requested-event
-                                   event id judge version node-id version-number
-                                   (when (logic/declares-key? context (:judge-config judge)
-                                                                  :child-assessments)
-                                     @dependencies)))
-                                fresh))
-         :result/cas {:types #{logic/request-event-type}
-                      :tags #{[:subject subject]}
-                      :predicate-fn (fn [existing] (empty? (into [] existing)))}}))))))
+    (when-let [targets (not-empty (orc/judge-candidates context (:sheet-id event)))]
+      (let [{:keys [definition assessment-origin optimization-origin]}
+            (orc/recorded-execution context (:tick-id event))
+            node-id (logic/judged-node-id definition (:node-id event))]
+        (when (and (not assessment-origin) (not optimization-origin)
+                   (contains? targets node-id)
+                   (not (assessment-requested? context subject)))
+          (let [effective (queries/effective-judges context (:sheet-id event) (get targets node-id)
+                                                     (:completion-kind event))
+                candidates (into []
+                                 (comp (map (fn [judge]
+                                              [(logic/assessment-id
+                                                subject (:judge-name judge)
+                                                (logic/judge-revision-number (:judge-config judge)))
+                                               judge]))
+                                       (logic/distinct-by-first))
+                                 effective)]
+            (when (seq candidates)
+              (let [version (logic/node-version context event definition)
+                    dependencies (delay (family-dependency-ids context event))]
+                {:result/events
+                 (mapv (fn [[id judge]]
+                         (logic/->assessment-requested-event
+                          event id judge version node-id (:version-number definition)
+                          (when (logic/declares-key? context (:judge-config judge) :child-assessments)
+                            @dependencies)))
+                       candidates)
+                 :result/cas {:types #{logic/request-event-type}
+                              :tags #{[:subject subject]}
+                              :predicate-fn (fn [existing] (empty? (into [] existing)))}}))))))))
 
 (defn- assessment-events
   "Every lifecycle event (requested, terminal) matching `tags` for the tenant."
   [{:keys [event-store tenant-id]} tags]
-  (into [] (es/read event-store {:types logic/lifecycle-event-types
-                                 :tags tags
-                                 :tenant-id tenant-id})))
+  (into [] (rm/assessment-rows event-store {:types logic/lifecycle-event-types
+                                            :tags tags :tenant-id tenant-id})))
 
 (defn- assessment-settled?
-  "True when the assessment already has its terminal outcome."
-  [context assessment-id]
-  (boolean (some logic/terminal-event? (assessment-events context #{[:assessment assessment-id]}))))
+  "Only a terminal fact can settle the assessment."
+  [{:keys [event-store tenant-id]} assessment-id]
+  (boolean (seq (into [] (rm/assessment-rows event-store {:types logic/terminal-event-types
+                                                          :tags #{[:assessment assessment-id]}
+                                                          :tenant-id tenant-id :limit 1})))))
 
 (defn- subject-completion
-  "The durable `:sheet/node-execution-completed` event a request assesses."
+  "A v7 event bound can select an earlier event, so always verify both
+   identities. Unordered historical IDs still use the typed tick stream."
   [{:keys [event-store tenant-id]} {:keys [tick-id subject-completion-id]}]
-  (first (filter #(= subject-completion-id (:event/id %))
-                 (into [] (es/read event-store {:types #{:sheet/node-execution-completed}
-                                                :tags #{[:tick tick-id]}
-                                                :tenant-id tenant-id})))))
+  (let [query (cond-> {:types #{:sheet/node-execution-completed}
+                       :tags #{[:tick tick-id]} :tenant-id tenant-id}
+                (and (uuid? subject-completion-id)
+                     (= 7 (.version ^java.util.UUID subject-completion-id)))
+                (assoc :as-of subject-completion-id :reverse? true :limit 1))
+        rows (rm/assessment-rows event-store query)]
+    (reduce (fn [_ event]
+              (when (and (= subject-completion-id (:event/id event))
+                         (= tick-id (:tick-id event)))
+                (reduced event)))
+            nil rows)))
 
 (defn- child-assessment-evidence
   "What a parent's judge is shown of the assessments within its family: for each
@@ -468,20 +486,17 @@
    dependency that never ended (cannot happen once judging starts) shows as
    :pending."
   [context dependency-ids]
-  (into []
-        (keep (fn [id]
-                (let [events (assessment-events context #{[:assessment id]})
-                      requested (some #(when (= logic/request-event-type (:event/type %)) %) events)
-                      terminal (some #(when (logic/terminal-event? %) %) events)]
-                  (when requested
-                    (merge (select-keys requested [:assessment-id :judge-name :node-id
-                                                   :subject-completion-id])
-                           {:node-name (:name (orc/get-node context (:sheet-id requested)
-                                                            (:node-id requested)))
-                            :status (get logic/terminal-status (:event/type terminal) :pending)}
-                           (select-keys terminal [:band :score :feedback :dimensions
-                                                  :reason :message]))))))
-        dependency-ids))
+  (let [entries (rm/selected-assessments context (map #(vector :assessment %) dependency-ids))
+        node-name (memoize (fn [sid nid] (:name (orc/get-node-definition context sid nid))))]
+    (into []
+          (keep (fn [id]
+                  (let [{:keys [sheet-id node-id] :as entry} (get entries id)]
+                    (when node-id
+                      (assoc (select-keys entry [:assessment-id :judge-name :node-id
+                                                 :subject-completion-id :status :band :score
+                                                 :feedback :dimensions :reason :message])
+                             :node-name (node-name sheet-id node-id))))))
+          dependency-ids)))
 
 (defn- assess
   "Run the judge of `request` against its subject completion and return
@@ -511,13 +526,18 @@
       {:judge-config judge-config
        :outcome
        (try
-         (let [trace-data (build-trace-data context completion)]
-           (if (= :heuristic-structural (:type judge-config))
-             (logic/heuristic-outcome trace-data)
+         (if (= :heuristic-structural (:type judge-config))
+           (logic/heuristic-outcome
+            (orc/value-log-resolve-execution-evidence context completion
+              {:output-keys [:generated-tree-raw]}))
+           (let [declared (logic/judge-declarations context judge-config)
+                 original? (or (not= :custom (:type judge-config)) (contains? declared :original-task))
+                 trace-data (build-trace-data context completion original?)]
              (run-judge
               context judge-config
               (cond-> (assoc trace-data :assessment-id (:assessment-id request))
-                (logic/declares-key? context judge-config :child-assessments)
+                declared (assoc ::declarations declared)
+                (contains? declared :child-assessments)
                 (assoc :child-assessments
                        (child-assessment-evidence context (:depends-on request)))))))
          (catch Throwable t
@@ -603,7 +623,11 @@
    failed or ungradable one is as settled as a scored one; a request that waits
    on nothing is settled."
   [context request]
-  (every? #(assessment-settled? context %) (:depends-on request)))
+  (let [ids (:depends-on request)
+        settled (rm/reduce-tagged-assessments context (map #(vector :assessment %) ids)
+                                              logic/terminal-event-types
+                                              #(conj %1 (:assessment-id %2)) #{})]
+    (every? settled ids)))
 
 (defn on-assessment-requested
   "Handler for :evaluation/assessment-requested: judge it - once the assessments
@@ -630,13 +654,13 @@
    event itself, so nothing polls. The requests are found by their
    [:depends-on id] tag."
   [{:keys [event event-store tenant-id] :as context}]
-  (let [waiting (into []
-                      (filter (fn [request]
-                                (and (not (assessment-settled? context (:assessment-id request)))
-                                     (dependencies-settled? context request))))
-                      (es/read event-store {:types #{logic/request-event-type}
-                                            :tags #{[:depends-on (:assessment-id event)]}
-                                            :tenant-id tenant-id}))]
+  (let [requests (into [] (rm/assessment-rows event-store
+                            {:types #{logic/request-event-type}
+                             :tags #{[:depends-on (:assessment-id event)]}
+                             :tenant-id tenant-id}))
+        waiting (filterv #(and (not (assessment-settled? context (:assessment-id %)))
+                               (dependencies-settled? context %))
+                         requests)]
     (when (seq waiting)
       {:result/checkpoint :after
        :result/effect (fn [] (doseq [request waiting] (start-judging! context request)))})))
@@ -744,9 +768,12 @@
 ;; --- Alerts ---
 
 (defn- last-signal [{:keys [event-store tenant-id]} cell-id]
-  (last (into [] (es/read event-store {:types logic/signal-types
-                                       :tags #{[:performance-cell cell-id]}
-                                       :tenant-id tenant-id}))))
+  (let [signals (es/read event-store {:types logic/signal-types
+                                      :tags #{[:performance-cell cell-id]}
+                                      :tenant-id tenant-id :reverse? true :limit 1})]
+    (when (:cognitect.anomalies/category signals)
+      (throw (ex-info "Cannot read performance cell signals" signals)))
+    (first (into [] signals))))
 
 (defn on-assessment-outcome
   "Handler for a terminal assessment event: the pure result (event + CAS) of
@@ -782,6 +809,7 @@
                           (some? (:trailing-score stats)) (assoc :trailing-score (:trailing-score stats)))})]
                :result/cas
                {:types logic/signal-types
+                :reverse? true :limit 1
                 :tags #{[:performance-cell cell-id]}
                 :predicate-fn (fn [existing]
                                 (= previous-id (:event/id (last (into [] existing)))))}})))))))

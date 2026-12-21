@@ -46,7 +46,10 @@
    history holds. Read BEFORE the state a guard protects, so the state is at least as new as
    the position, as the ontology library reads its own."
   [{:keys [event-store tenant-id]}]
-  (:event/id (first (into [] (es/read event-store {:tenant-id tenant-id :reverse? true :limit 1})))))
+  (let [head (es/head event-store tenant-id)]
+    (when (:cognitect.anomalies/category head)
+      (throw (ex-info "Unable to read learning history position" head)))
+    head))
 
 (defn anchor-guard
   "`guard` bounded to the events after `head`, with its meaning unchanged. A guard without
@@ -1194,7 +1197,11 @@
    C-2d-2 — optional :parent-tree-id forwarded from the walk-down
    classifier when the result is a deep match or fresh-mint under a
    matched ancestor. Omitted on top-level matches and when walk-down
-   is disabled."
+   is disabled.
+
+   A standalone retry is a no-op. Inside an atomic checkpointed commit keep
+   the occurrence guard attached to the assignment. Skipping it here could
+   allow an injection to land without its outcome."
   [{{:keys [source-sheet-id source-tick-id source-node-id
             assigned-tree-id confidence top-candidates reasoning
             was-fresh-mint? parent-tree-id rerank-failed?
@@ -1202,13 +1209,14 @@
             researcher-ownership-epoch classification-context
             domain-verdict domain-label domain-children-considered
             domain-deferral domain-selection merge-verdict walk-down-stopped]} :command
-    :keys [event-store tenant-id]}]
-  (let [existing (es/read event-store
-                          {:tenant-id tenant-id
-                           :types (names/name-types :classification/task-classified)
-                           :tags #{[:tick source-tick-id]}})]
-    (if (logic/classification-assigned-for-occurrence?
-         existing source-sheet-id source-tick-id)
+    :keys [event-store tenant-id defer-learning-writes]}]
+  (let [standalone? (not (and defer-learning-writes researcher-ownership-epoch))]
+    (if (and standalone?
+             (logic/classification-assigned-for-occurrence?
+              (es/read event-store {:tenant-id tenant-id
+                                    :types (names/name-types :classification/task-classified)
+                                    :tags #{[:tick source-tick-id]}})
+              source-sheet-id source-tick-id))
       {:command-result/events []}
       {:command-result/events
        [(es/->event

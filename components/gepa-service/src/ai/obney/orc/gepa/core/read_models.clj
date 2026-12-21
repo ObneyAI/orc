@@ -76,3 +76,22 @@
 (defreadmodel :gepa optimization-list
   {:events logic/optimization-list-event-types :version 1}
   [state event] (logic/optimization-list-reducer state event))
+
+(defreadmodel :gepa active-tree-runs
+  {:events logic/optimization-list-event-types :version 1
+   :key :optimization-id :include? :active?}
+  [_ event]
+  (if (and (= :gepa/optimization-started (:event/type event))
+           (= :tree (get-in event [:config :runtime])))
+    {:active? true :started-at (:started-at event)}
+    {:active? false}))
+
+(defn active-tree-runs [ctx]
+  (into [] (rmp/values ctx :gepa/active-tree-runs)))
+
+(defreadmodel :gepa proposal-identities
+  {:events #{:gepa/proposer-call-completed} :version 1 :key :call-id}
+  [_ event] {:call-id (:call-id event)})
+
+(defn proposal-recorded? [ctx call-id]
+  (some? (rmp/value ctx :gepa/proposal-identities call-id)))

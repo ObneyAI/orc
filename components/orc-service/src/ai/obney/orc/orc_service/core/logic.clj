@@ -400,22 +400,31 @@
   (sha-256
    (researcher-effects-canonical-value [logical-action-identity ownership-epoch attempt-ordinal])))
 
+(defn- start-follows-claim?
+  "For an inferred epoch, the previous claim must predate the start.
+   Explicit recovery already specifies the exact epoch it can claim."
+  [start-id claim-id]
+  (or (nil? start-id)
+      (and (some? claim-id) (neg? (compare claim-id start-id)))))
+
 (defn frontier-cas
   "CAS that advances one campaign frontier from the immediately prior epoch.
 
-   Epoch 1 is the only legal initial claim.  Callers derive later candidates
-   from the durable frontier they are processing, never from this reducer."
-  [campaign-tag candidate-epoch]
+   A worker can infer the next epoch from a checkpoint only if its start
+   follows the previous claim. A delayed copy of the same start may see the
+   winner's checkpoint. It cannot claim the successor's work."
+  [campaign-tag candidate-epoch start-event-id]
   {:tags #{campaign-tag}
    :types #{frontier-event-type}
    :predicate-fn
    (fn [events]
      (let [latest-epoch
-           (reduce (fn [latest event]
-                     (max latest (:ownership-epoch event)))
-                   0
-                   events)]
-       (= candidate-epoch (inc latest-epoch))))})
+           (reduce (fn [latest {:keys [event/id ownership-epoch]}]
+                     (if (start-follows-claim? start-event-id id)
+                       (max latest ownership-epoch)
+                       (reduced nil)))
+                   0 events)]
+       (and (some? latest-epoch) (= candidate-epoch (inc latest-epoch)))))})
 
 (defn claim-cas
   "CAS that fences a claim on the campaign's current frontier epoch.
@@ -1725,6 +1734,7 @@
   (cond
     (nil? value) nil
     (instance? Instant value) value
+    (instance? java.util.Date value) (.toInstant ^java.util.Date value)
     (instance? OffsetDateTime value) (.toInstant ^OffsetDateTime value)
     (instance? ZonedDateTime value) (.toInstant ^ZonedDateTime value)
     (string? value) (try
@@ -2627,6 +2637,15 @@
                             attempts))))
   (swap! active-work dissoc tick-id))
 
+(defn with-background-access
+  "A supervising host can refuse new work during shutdown. Keep access
+   until the admitted operation exits, including its error handling."
+  [{acquire! :orc/acquire-background!} work]
+  (if acquire!
+    (when-let [release! (acquire!)]
+      (try (work) (finally (release!))))
+    (work)))
+
 (defn register-work! [tick-id node-id work]
   (swap! active-work assoc-in [tick-id node-id] work)
   work)
@@ -2888,8 +2907,16 @@
 (defn renewer-alive? []
   (when-let [^Thread t @queue-renewer] (.isAlive t)))
 
-(defn untrack-queued! [k]
-  (swap! queued dissoc k))
+(defn untrack-queued!
+  "Only release the observed entry when a later visit may reuse its key."
+  ([k] (swap! queued dissoc k))
+  ([k entry]
+   (when entry
+     (swap! queued
+            (fn [entries]
+              (if (identical? entry (get entries k))
+                (dissoc entries k)
+                entries))))))
 
 (defn end!
   "Stop renewing and forget the execution. Idempotent per handle; always call
@@ -3317,6 +3344,43 @@
       (some #(re-find #"compar|diff|match|similar" %) all-terms)
         (conj "problem:Comparison"))))
 
+(defn describe-definition
+  "Describe the same authored nodes used for optional problem inference."
+  [sheet-id sheet nodes extracted-at]
+  (let [node-types (set (map classify-node-type nodes))
+        node-names (map (comp str/lower-case str :name) nodes)]
+
+    {:sheet-id sheet-id
+     :name (:name sheet)
+     :node-types (vec node-types)
+     :node-count (count nodes)
+
+     :has-validation? (boolean (some #(str/includes? % "valid") node-names))
+     :has-retry? (contains? node-types :fallback)
+     :has-parallel? (contains? node-types :parallel)
+     :has-map-each? (contains? node-types :map-each)
+
+     :capabilities (cond-> []
+                     (contains? node-types :repl-researcher) (conj "tool-use")
+                     (contains? node-types :parallel) (conj "parallel-processing")
+                     (contains? node-types :map-each) (conj "batch-iteration")
+                     (some #(str/includes? % "valid") node-names) (conj "validation-loop")
+                     (some #(str/includes? % "research") node-names) (conj "research")
+                     (some #(str/includes? % "verify") node-names) (conj "verification"))
+
+     :patterns (cond-> []
+                 (contains? node-types :parallel)
+                   (conj "success:ParallelGathering")
+                 (some #(re-find #"schema|explicit" %) node-names)
+                   (conj "success:ExplicitSchema")
+                 (contains? node-types :fallback)
+                   (conj "success:RetryWithFallback")
+                 (some #(str/includes? % "valid") node-names)
+                   (conj "success:ValidationLoop"))
+
+     :problem-types []
+     :extracted-at (str extracted-at)}))
+
 (defn merge-metadata
   "Merge extracted metadata with user-provided overrides.
 
@@ -3627,6 +3691,41 @@
                       {:revision (:revision fact)
                        :kind (:sandbox-fact-kind fact)}))))
     fact))
+
+(defn- contains-exact-collection? [x]
+  (cond
+    (or (map-entry? x) (list? x)) true
+    (map? x) (some (fn [[k v]] (or (contains-exact-collection? k)
+                                    (contains-exact-collection? v))) x)
+    (coll? x) (some contains-exact-collection? x)))
+
+(defn cache-resume-fact
+  "The projection codec can normalize a list or an entry to a vector.
+   Preserve these shapes in the cache with ORC's value codec. Only bytes
+   made here can be decoded as a cache envelope. Event bodies stay intact."
+  [fact]
+  (if (or (contains? fact ::resume-bytes) (contains-exact-collection? fact))
+    (assoc (select-keys fact [:version :revision :sandbox-fact-kind])
+           ::resume-bytes (nippy/freeze fact))
+    fact))
+
+(defn restore-researcher-progress [progress]
+  (if (some ::resume-bytes (:facts progress))
+    (update progress :facts
+            #(mapv (fn [fact]
+                     (if-let [bytes (::resume-bytes fact)] (nippy/thaw bytes) fact))
+                   %))
+    progress))
+
+(defn advance-resume-chain [facts fact]
+  (cond
+    (and (= 3 (:version fact)) (= :full-snapshot (:sandbox-fact-kind fact)))
+    [fact]
+
+    (= 2 (:version fact) (:version (peek facts)))
+    (conj (pop facts) fact)
+
+    :else (conj (or facts []) fact)))
 
 (defn hydrate-latest
   "Hydrate from the newest V3 full snapshot, or from the beginning of a
@@ -4232,8 +4331,81 @@
     reason
     default-cancellation-reason))
 
+(def ^:private publication-locks (vec (repeatedly 256 #(Object.))))
+
+(defn publication-lock [id]
+  (nth publication-locks (mod (hash id) (count publication-locks))))
+
+(defn- retains-trace-fields? [prior current]
+  (every? (fn [[k v]]
+            (let [updated (get current k)]
+              (or (= v updated)
+                  (and (map? v) (map? updated) (not= k :exec-context)
+                       (retains-trace-fields? v updated))
+                  (and (#{:started-at :completed-at :at} k)
+                       (zero? (compare-timestamps v updated))))))
+          prior))
+
+(defn- retains-occurrence?
+  "Historical writers marked unfinished nodes :unknown with a nil completion."
+  [prior current]
+  (let [pending? (and (#{:running :unknown} (:status prior)) (nil? (:completed-at prior)))]
+    (retains-trace-fields? (if pending? (dissoc prior :status :completed-at) prior) current)))
+
+(defn- retained-in-order?
+  "A late delivery may insert rows. Each prior occurrence must still match
+   a distinct row in order, even in history predating trace instance IDs."
+  [matches? prior current]
+  (loop [remaining (seq prior) candidates (seq current)]
+    (cond
+      (nil? remaining) true
+      (nil? candidates) false
+      (matches? (first remaining) (first candidates)) (recur (next remaining) (next candidates))
+      :else (recur remaining (next candidates)))))
+
+(defn retains-trace-evidence? [prior candidate]
+  (let [nodes (:node-traces candidate)
+        ids (keep :trace-instance-id nodes)]
+    (and (retains-trace-fields? (select-keys prior [:trace-id :sheet-id :status :root-trace-id
+                                                    :parent-trace-id :correlation-id :version-number
+                                                    :started-at :completed-at :duration-ms :error
+                                                    :terminal-reason :configured-max-ticks :consumed-ticks])
+                               candidate)
+         (every? (set (:child-trace-ids candidate)) (:child-trace-ids prior))
+         (= (count ids) (count (set ids)))
+         (retained-in-order? retains-occurrence? (:node-traces prior) nodes)
+         (retained-in-order? retains-trace-fields? (:researcher-events prior) (:researcher-events candidate))
+         (retained-in-order? retains-trace-fields? (:researcher-iterations prior) (:researcher-iterations candidate)))))
+
+(defn retains-publication?
+  "Older assemblers chose one parent instance per node across all visits.
+   A replay can correct that link when both instances belong to the same
+   parent node. Only the actual rows reconstructed from the tick may do so."
+  [assembled-nodes prior candidate]
+  (or (retains-trace-evidence? prior candidate)
+      (when (and (nil? (:source-through prior))
+                 (seq assembled-nodes)
+                 (identical? assembled-nodes (:node-traces candidate)))
+        (let [by-id (into {} (map (juxt :trace-instance-id identity)) assembled-nodes)
+              corrected (fn [{:keys [trace-instance-id parent-id parent-trace-instance-id] :as row}]
+                          (let [actual (:parent-trace-instance-id (get by-id trace-instance-id))]
+                            (cond-> row
+                              (and parent-id (uuid? trace-instance-id)
+                                   (uuid? actual) (uuid? parent-trace-instance-id)
+                                   (= parent-id (:node-id (get by-id parent-trace-instance-id))
+                                      (:node-id (get by-id actual))))
+                              (assoc :parent-trace-instance-id actual))))]
+          (retains-trace-evidence? (update prior :node-traces #(mapv corrected %))
+                                         candidate)))))
+
 (def trace-publication-event-types
   #{:sheet/execution-traced :sheet/execution-trace-refreshed})
+
+(defn local-start?
+  "Checkpointed children also index their starts by the budget owner.
+   A legacy start with no tick field is identified by its original tag."
+  [tick-id event]
+  (or (nil? (:tick-id event)) (= tick-id (:tick-id event))))
 
 (defn trace-value-metadata
   "Completion events can name the keys they forwarded without recording value profiles."
@@ -4253,7 +4425,7 @@
                       version-number started-at completed-at
                       duration-ms status configured-max-ticks consumed-ticks terminal-reason
                       input-snapshot output-snapshot node-traces researcher-iterations
-                      researcher-events source-event-count error]}]
+                      researcher-events source-event-count source-through error]}]
   (->event {:type event-type
             :tags (cond-> #{[:sheet sheet-id] [:trace trace-id] [:tick trace-id]}
                     correlation-id (conj [:correlation correlation-id]))
@@ -4278,6 +4450,7 @@
                     configured-max-ticks (assoc :configured-max-ticks configured-max-ticks)
                     consumed-ticks (assoc :consumed-ticks consumed-ticks)
                     terminal-reason (assoc :terminal-reason terminal-reason)
+                    source-through (assoc :source-through source-through)
                     (some? source-event-count) (assoc :source-event-count source-event-count)
                     error (assoc :error error))}))
 
@@ -4561,6 +4734,45 @@
        :ownership-epoch (:researcher-ownership-epoch options)
        :iteration-index (:researcher-iteration-index options)
        :parent-tick-id (:parent-tick-id start)})))
+
+(defn durable-budget-root
+  "A bounded option never falls back to process-local/no-cap admission when
+   canonical ownership cannot be established. CAS still validates that owner."
+  [owner tick-id tick-ctx]
+  (let [budget (get-in tick-ctx [:options :llm-call-budget])]
+    (when (and (integer? budget) (pos? budget) (nil? owner))
+      (throw (ex-info "Durable LLM budget history is incomplete; bounded execution cannot resume"
+                      {:failure-kind :budget-history-unavailable :tick-id tick-id})))
+    owner))
+
+(defn assessment-or-optimization-origin? [options]
+  (boolean (or (:assessment-origin options) (:optimization-origin options))))
+
+(defn origin-batches
+  "Keep completed scopes stable as a history grows. A short tail uses
+   smaller groups instead of caching an overlapping prefix at each append."
+  [ticks]
+  (letfn [(groups [xs [size & smaller]]
+            (mapcat (fn [group]
+                      (if (= size (count group)) [group] (groups group smaller)))
+                    (partition-all size xs)))]
+    (groups (distinct (keep identity ticks)) [128 16 4 1])))
+
+(defn routing-start
+  "Keep only the first start's budget lineage and researcher membership for
+   tagging node facts. Never cache inputs or the full workflow in this view."
+  [{:keys [options execution-snapshot] :as event}]
+  (-> (select-keys event [:tick-id :sheet-id :parent-tick-id])
+      (assoc :options (select-keys options
+                                  [:llm-call-budget :llm-budget-accounting-version
+                                   :researcher-campaign-sheet-id :researcher-campaign-tick-id
+                                   :researcher-campaign-node-id :researcher-campaign-exec-context
+                                   :researcher-ownership-epoch :researcher-iteration-index]))
+      (assoc-in [:execution-snapshot :nodes-by-id]
+                (into {} (keep (fn [[id node]]
+                                 (when (= :repl-researcher (:type node))
+                                   [id {:type :repl-researcher}])))
+                      (:nodes-by-id execution-snapshot)))))
 
 (defn campaign-tags [start body]
   (if-let [campaign (campaign-options start)]
@@ -6748,8 +6960,8 @@
     :sheet/execution-mode-set
     :sheet/content-hash-set})
 
-(def node-events
-  "Events that affect node read model"
+(def node-definition-events
+  "Authored node declarations and edits, independent of run history."
   #{:sheet/node-created
     :sheet/node-moved
     :sheet/node-reordered
@@ -6768,9 +6980,11 @@
     :sheet/map-each-config-set
     :sheet/llm-condition-config-set
     :sheet/repl-researcher-config-set
-    :sheet/delegate-config-set
-    :sheet/node-execution-started
-    :sheet/node-execution-completed})
+    :sheet/delegate-config-set})
+
+(def node-events
+  "The live node view also shows the latest attempt."
+  (conj node-definition-events :sheet/node-execution-started :sheet/node-execution-completed))
 
 (def blackboard-events
   "Events that affect blackboard read model"
@@ -6785,12 +6999,8 @@
     :sheet/judge-revised})
 
 (def tick-events
-  "Events that affect tick/execution read model"
-  #{:sheet/tree-tick-started
-    :sheet/node-execution-started
-    :sheet/node-execution-completed
-    :sheet/tree-tick-completed
-    :sheet/tick-cancelled})
+  "Only lifecycle events change a tick's status and ancestry."
+  #{:sheet/tree-tick-started :sheet/tree-tick-completed :sheet/tick-cancelled})
 
 (def version-events
   "Events that affect version/stash read model"
@@ -7121,6 +7331,27 @@
   [state event]
   (assoc-in state [(:node-id event) :judges] (:judges event)))
 
+(defn declared-nodes
+  "Only entries with a type are nodes. Old caches may include attempts
+   associated with an id that is no longer declared."
+  [nodes]
+  (into {} (filter (comp :type val)) nodes))
+
+(defn node-definitions*
+  "Maintain the authored nodes and the few fields that can make a node
+   eligible for judging. A completion needs no per-node history scan."
+  [{:keys [nodes] :as state} {:keys [node-id] :as event}]
+  (let [nodes (nodes* (or nodes {}) event)
+        node (get nodes node-id)
+        candidates (:judge-candidates state)
+        candidate? (and (:type node) (or (seq (:judges node))
+                                         (and (= :repl-researcher (:type node))
+                                              (not (contains? node :judges)))))]
+    (cond-> (assoc state :nodes nodes)
+      candidate? (assoc-in [:judge-candidates node-id] (select-keys node [:type :judges]))
+      (and (not candidate?) (contains? candidates node-id))
+      (update :judge-candidates dissoc node-id))))
+
 (defmethod nodes* :sheet/node-execution-started
   [state event]
   (cond-> state
@@ -7286,6 +7517,21 @@
 
 (defmethod ticks* :default [state _] state)
 
+(defn tick-lifecycle*
+  "Fold one tagged stream. A checkpointed child can carry the parent's tick tag,
+   so keep each status and snapshot root under its own tick. The first tagged
+   start is usable for admission tags only when it belongs to the requested run."
+  [state {:keys [tick-id execution-snapshot] :as event}]
+  (when-not (tick-events (:event/type event))
+    (throw (ex-info "Cannot read tick lifecycle" {:failure-kind :budget-history-unavailable})))
+  (cond-> (update state :ticks #(ticks* (or % {}) event))
+    (= :sheet/tick-cancelled (:event/type event))
+    (assoc-in [:cancellation-causes tick-id] (:cause event))
+    (and (= :sheet/tree-tick-started (:event/type event)) (nil? (:first-start state)))
+    (assoc :first-start (routing-start event))
+    (and (= :sheet/tree-tick-started (:event/type event)) execution-snapshot)
+    (assoc-in [:roots tick-id] (select-keys execution-snapshot [:root-node-id]))))
+
 (defn ticks
   "Build ticks read model from events"
   [initial-state events]
@@ -7300,17 +7546,18 @@
    State structure: {sheet-id {version-number version-snapshot}}"
   (fn [_state event] (:event/type event)))
 
+(defn published-version [event]
+  {:snapshot-id (:snapshot-id event)
+   :sheet-id (:sheet-id event)
+   :version-number (:version-number event)
+   :published-at (str (:event/timestamp event))
+   :description (:description event)
+   :snapshot (:snapshot event)})
+
 (defmethod versions* :sheet/version-published
   [state event]
-  (let [sheet-id (:sheet-id event)
-        version-num (:version-number event)]
-    (assoc-in state [sheet-id version-num]
-              {:snapshot-id (:snapshot-id event)
-               :sheet-id sheet-id
-               :version-number version-num
-               :published-at (str (:event/timestamp event))
-               :description (:description event)
-               :snapshot (:snapshot event)})))
+  (assoc-in state [(:sheet-id event) (:version-number event)]
+            (published-version event)))
 
 (defmethod versions* :default [state _] state)
 
@@ -7419,6 +7666,49 @@
   [state event]
   (traces* state (assoc event :event/type :sheet/execution-traced)))
 
+(defn trace-time-key [trace]
+  (if-let [instant (->instant (:started-at trace))]
+    [(.getEpochSecond ^Instant instant) (.getNano ^Instant instant)]
+    [Long/MIN_VALUE 0]))
+
+(defn catalog-entry [state event]
+  (assoc (merge (trace-family-summary event) (select-keys event [:version-number]))
+         :started-at (canonical-string (:started-at event))
+         :creation (or (:creation state) (str (:event/id event)))
+         :time (trace-time-key event)))
+
+(defn trace-entry [state event]
+  "Retain the original presence of researcher evidence for raw evaluation."
+  (let [trace (get (traces* {} event) (:trace-id event))]
+    (assoc trace
+           :researcher-iterations (:researcher-iterations event)
+           :researcher-events (:researcher-events event)
+           ::created (or (::created state) (str (:event/id event))))))
+
+(defn trace-metadata
+  "Grain persists both state and result. Keep the full trace only in state."
+  [trace]
+  (assoc (select-keys trace [:trace-id :status :version-number :started-at ::created])
+         :node-ids (into #{} (keep :node-id) (:node-traces trace))))
+
+(defn trace-has-nodes? [{:keys [node-ids node-traces]} wanted]
+  (let [ids (or node-ids (keep :node-id node-traces))]
+    (if wanted (some wanted ids) (seq ids))))
+
+(defn group-stat-rows [groups nodes wanted]
+  (reduce (fn [groups {:keys [node-id] :as node}]
+            (if (or (nil? wanted) (contains? wanted node-id))
+              (update groups node-id (fnil conj [])
+                      (select-keys node [:node-name :node-type :status :duration-ms :error]))
+              groups))
+          groups nodes))
+
+(defn sheet-trace [trace]
+  (-> trace
+      (dissoc ::created)
+      (update :researcher-iterations vec)
+      (update :researcher-events vec)))
+
 (defmethod traces* :default [state _] state)
 
 (defn traces
@@ -7454,14 +7744,26 @@
    Note the blackboard carries no :value — see the section comment above."
   (fn [_state event] (:event/type event)))
 
+(defn tick-definition
+  "Immutable execution fields recorded on the original tick start."
+  [{:keys [execution-snapshot] :as event}]
+  (when execution-snapshot
+    (cond-> {:sheet-id (:sheet-id event)
+             :nodes-by-id (:nodes-by-id execution-snapshot)
+             :root-node-id (:root-node-id execution-snapshot)
+             :version-number (:version-number execution-snapshot)
+             :options (:options event)}
+      (seq (:instructions event)) (assoc :instruction-overrides (:instructions event))
+      (:correlation-id event) (assoc :correlation-id (:correlation-id event))
+      (:tool-context event) (assoc :tool-context (:tool-context event)))))
+
 (defmethod tick-execution-contexts* :sheet/tree-tick-started
   [state event]
-  (if-let [snapshot (:execution-snapshot event)]
-    (let [
-          bb-entries (reduce-kv (fn [acc k entry]
+  (if-let [definition (tick-definition event)]
+    (let [bb-entries (reduce-kv (fn [acc k entry]
                                   (assoc acc k (dissoc entry :value)))
                                 {}
-                                (or (:blackboard-entries snapshot) {}))
+                                (or (get-in event [:execution-snapshot :blackboard-entries]) {}))
           blackboard (reduce-kv
                        (fn [bb key-name source]
                          (let [k (if (string? key-name) (keyword key-name) key-name)]
@@ -7470,19 +7772,7 @@
                              bb)))
                        bb-entries
                        (or (:seed-sources event) {}))]
-      (assoc state (:tick-id event)
-             (cond-> {:sheet-id (:sheet-id event)
-                      :nodes-by-id (:nodes-by-id snapshot)
-                      :root-node-id (:root-node-id snapshot)
-                      :blackboard blackboard
-                      :version-number (:version-number snapshot)
-                      :options (:options event)}
-               (seq (:instructions event))
-               (assoc :instruction-overrides (:instructions event))
-               (:correlation-id event)
-               (assoc :correlation-id (:correlation-id event))
-               (:tool-context event)
-               (assoc :tool-context (:tool-context event)))))
+      (assoc state (:tick-id event) (assoc definition :blackboard blackboard)))
     state))
 
 (defmethod tick-execution-contexts* :sheet/execution-value-written
@@ -7728,6 +8018,15 @@
        :avg-duration-ms (when (seq durations)
                           (double (/ (reduce + durations) (count durations))))
        :recent-trend (calculate-trend (:executions metrics))})))
+
+(defn metric-id
+  "Bound the Grain owner for arbitrary historical fingerprints. State keeps
+   the original key so a collision cannot combine unrelated metrics."
+  [k]
+  (uuid-v5 #uuid "98d81662-dfe5-4608-9478-c70f19cebe64" (str k)))
+
+(defn metric-route [k event]
+  (if-let [id (k event)] [[(metric-id id) event]] []))
 
 (defmulti node-type-rolling-metrics* (fn [_state event] (:event/type event)))
 
@@ -8089,6 +8388,22 @@
     (:event-store source)
     source))
 
+(defn with-mapped-starts
+  "Include only starts for the mapped nodes being inspected. Fall back to a
+   single typed tick query for a page too wide for a portable SQL union."
+  [query node-ids]
+  (cond
+    (empty? node-ids) query
+    (> (count node-ids) 128) (update query :types conj :sheet/node-execution-started)
+    :else
+    (into [query]
+          (map #(assoc query :types #{:sheet/node-execution-started}
+                             :tags (conj (:tags query) [:node %])))
+          node-ids)))
+
+(defn event-boundary? [id]
+  (and (uuid? id) (= 7 (.version ^java.util.UUID id))))
+
 (defn value-log-hydrate [source events]
   (if (and (map? source) (contains? source :event-store))
     (hydrate-events source events)
@@ -8110,6 +8425,67 @@
   [inputs]
   (select-keys (or inputs {})
                [value-log-map-each-index-key value-log-map-each-parent-key tick-iteration-key]))
+
+(def researcher-completion-events
+  #{:rlm/researcher-frontier-claimed :rlm/researcher-resume-state-saved
+    :sheet/node-execution-completed})
+
+(defn researcher-completion*
+  "Keep the same ownership and duration evidence for projection and append."
+  [state event]
+  (case (:event/type event)
+    :rlm/researcher-frontier-claimed
+    (cond-> state
+      (>= (:ownership-epoch event) (:epoch state 0))
+      (assoc :epoch (:ownership-epoch event) :frontier-id (:event/id event)))
+
+    :rlm/researcher-resume-state-saved
+    (let [duration (long (or (get-in event [:resume-state :max-observed-quantum-duration-ms]) 0))]
+      (-> state
+          (assoc :latest-ms duration)
+          (update :max-ms (fnil max 0) duration)))
+
+    :sheet/node-execution-completed
+    (assoc state :closed? true)))
+
+(defn closes-lineage?
+  "A node timeout can end a tree without a separate cancellation event."
+  [lineage event]
+  (and (contains? lineage (:tick-id event))
+       (or (= :sheet/tick-cancelled (:event/type event))
+           (and (= :sheet/tree-tick-completed (:event/type event))
+                (= :timeout (:root-status event))))))
+
+(defn completion-allowed?
+  "Accept only the original delivery under its current owner. Reduce the
+   concurrent tail without retaining other completions or their payloads."
+  [events {:keys [lineage tick-id completion-id visit owner node-id epoch max-ms start-event-id]}]
+  (let [result
+        (reduce (fn [facts event]
+                  (let [own? (= tick-id (:tick-id event))]
+                    (cond
+                      (closes-lineage? lineage event) (reduced nil)
+
+                      (not own?) facts
+
+                      (and completion-id (= completion-id (:completion-id event))
+                           (= visit (exec-context (:inputs event))))
+                      (reduced nil)
+
+                      (= :sheet/tree-tick-completed (:event/type event))
+                      (if (and epoch (not= :running (:root-status event))) (reduced nil) facts)
+
+                      (and epoch (= node-id (:node-id event)))
+                      (researcher-completion* facts event)
+
+                      :else facts)))
+                (or owner {}) events)]
+    (and (some? result)
+         (or (nil? epoch)
+             (and (not (:closed? result))
+                  (= epoch (:epoch result 0))
+                  (or (zero? epoch) (start-follows-claim? start-event-id (:frontier-id result)))
+                  (or (nil? max-ms) (>= max-ms (:max-ms result 0))))))))
 
 (defn engine-key?
   "True for a blackboard/inputs key the engine itself uses for bookkeeping
@@ -8165,6 +8541,36 @@
           {}
           events))
 
+(defn tick-evidence [ctx raw]
+  (let [events (value-log-hydrate ctx raw)
+        by-ref (reduce (fn [acc e]
+                         (if (value-event? e)
+                           (cond-> (assoc acc (:event/id e) e)
+                             (:value-id e) (assoc (:value-id e) e))
+                           acc))
+                       {} events)]
+    {:events events :by-ref by-ref}))
+
+(defn node-trace-entries
+  "Match outputs within one tick. Siblings can share node and visit IDs."
+  [events]
+  (let [writes (writes-by-execution events)]
+    (into []
+          (keep (fn [ev]
+                  (when (= :sheet/node-execution-completed (:event/type ev))
+                    (let [output (or (not-empty (get writes (execution-key ev)))
+                                     (:writes ev))]
+                      (cond-> {:node-id (:node-id ev)
+                               :sheet-id (:sheet-id ev)
+                               :tick-id (:tick-id ev)
+                               :status (:status ev)
+                               :timestamp (:event/timestamp ev)}
+                        (:inputs ev) (assoc :inputs (:inputs ev))
+                        (seq output) (assoc :writes output)
+                        (:usage ev) (assoc :usage (:usage ev))
+                        (:duration-ms ev) (assoc :duration-ms (:duration-ms ev)))))))
+          events)))
+
 (defn input-seeds-by-iteration
   "Input seeds indexed by ITERATION: {exec-context {key value}}.
 
@@ -8218,13 +8624,14 @@
   "The final {key value} map for a tick, ignoring attribution — last write
    per key wins. Use when you want the blackboard's end state rather than
    one node's contribution."
-  [events]
-  (reduce (fn [acc e]
-            (if (= :sheet/execution-value-written (:event/type e))
-              (assoc acc (:key e) (:value e))
-              acc))
-          {}
-          events))
+  ([events] (latest-values events :value))
+  ([events value-fn]
+   (reduce (fn [acc e]
+             (if (= :sheet/execution-value-written (:event/type e))
+               (assoc acc (:key e) (value-fn e))
+               acc))
+           {}
+           events)))
 
 (defn writes-by-iteration
   "Non-seed writes indexed by ITERATION: {exec-context {key value}} — the
@@ -8237,32 +8644,22 @@
    that iteration's exec-context whatever its own node-id or depth — which is
    what [node-id exec-context] attribution cannot express when the map-each
    child is a composite and the real writers are its descendants."
-  [events]
-  (reduce (fn [acc e]
-            (if (and (= :sheet/execution-value-written (:event/type e))
-                     (not (input-seed? e)))
-              (let [ctx (exec-context (:exec-context e))]
-                (if (seq ctx)
-                  (assoc-in acc [ctx (:key e)] (:value e))
-                  acc))
-              acc))
-          {}
-          events))
+  ([events] (writes-by-iteration events :value))
+  ([events value-fn]
+   (reduce (fn [acc e]
+             (if (and (= :sheet/execution-value-written (:event/type e))
+                      (not (input-seed? e)))
+               (let [ctx (exec-context (:exec-context e))]
+                 (if (seq ctx)
+                   (assoc-in acc [ctx (:key e)] (value-fn e))
+                   acc))
+               acc))
+           {}
+           events)))
 
 ;; =============================================================================
 ;; Resolving values behind a METADATA blackboard
 ;; =============================================================================
-
-(defonce tick-seeds*
-  (atom {}))
-
-(defn forget-tick!
-  "Drop a tick's memoized seed values. Call once the tick can no longer be
-   read from — after its result has been delivered or its cancellation
-   handled."
-  [tick-id]
-  (swap! tick-seeds* dissoc tick-id)
-  nil)
 
 (defn index-writes
   "{id event} over a tick's write events, id being :event/id or :value-id.
@@ -8278,6 +8675,15 @@
                 idx)))
           {}
           events))
+
+(defn index-hydrated-write
+  "Update each alias of the same envelope without overriding a colliding ID."
+  [idx event hydrated]
+  (reduce (fn [m id]
+            (if (and id (identical? event (get m id)))
+              (assoc m id hydrated)
+              m))
+          idx [(:event/id event) (:value-id event)]))
 
 (defn new-write-index-cache
   "One per resolution call: the tick's write events are read (and hydrated) once
@@ -8331,6 +8737,58 @@
       [{:type :map-each :parent map-each-parent :index map-each-index}
        leaf-segment]
       [leaf-segment])))
+
+(defn aggregate-tick-by-node
+  "Aggregate root completions only. Descendant usage is already recorded
+   on its owning parent.
+
+   When a node's :usage already contains a :by-node breakdown (i.e. it
+   was a parent node like repl-researcher that aggregated child-tick
+   per-node usage), we PASS THROUGH those structured entries instead of
+   reducing to a single entry — this preserves the full path detail from
+   Phase 2 child ticks back into the parent tick's saved result."
+  [root-events]
+  (reduce
+    (fn [acc event]
+      (let [node-id (:node-id event)
+            inputs (:inputs event)
+            usage (:usage event)
+            child-by-node (:by-node usage)]
+        (cond
+          (and node-id (seq child-by-node))
+          (merge-with (fn [a b]
+                        (merge-with + a b))
+                      acc child-by-node)
+
+          (and node-id usage)
+          (let [map-each-parent (some (fn [k]
+                                        (when (and (keyword? k)
+                                                   (= (name k) "map-each-parent"))
+                                          (get inputs k)))
+                                      (keys (or inputs {})))
+                map-each-index (some (fn [k]
+                                       (when (and (keyword? k)
+                                                  (= (name k) "map-each-index"))
+                                         (get inputs k)))
+                                     (keys (or inputs {})))
+                path (if (and (some? map-each-parent) (some? map-each-index))
+                       [{:type :map-each :parent map-each-parent :index map-each-index}
+                        {:type :leaf :node-id node-id}]
+                       [{:type :leaf :node-id node-id}])]
+            (update acc path
+                    (fn [existing]
+                      (merge-with +
+                                  (or existing {:prompt-tokens 0
+                                                :completion-tokens 0
+                                                :total-tokens 0})
+                                  (select-keys usage
+                                               [:prompt-tokens
+                                                :completion-tokens
+                                                :total-tokens])))))
+
+          :else acc)))
+    {}
+    (filter #(= :sheet/node-execution-completed (:event/type %)) root-events)))
 
 (defn aggregate-by-node
   "Given a seq of :sheet/node-execution-completed events, build a per-node
@@ -8751,71 +9209,78 @@
       (:provider-evidence completed) (assoc :provider-evidence (:provider-evidence completed))
       (:raw-response completed) (assoc :raw-response (:raw-response completed)))))
 
-(defn- seed-values
-  "The tick's canonical seed values: its originating start event's
-   :seed-sources, each resolved. Mirrors value-log/tick-seeds."
-  [resolve-ref tick-events]
-  (let [started (some #(when (and (= :sheet/tree-tick-started (:event/type %))
-                                  (:execution-snapshot %))
-                         %)
-                      tick-events)]
-    (reduce-kv (fn [acc k value-source]
-                 (if-let [entry (resolve-ref value-source)]
-                   (assoc acc k (:value entry))
-                   acc))
-               {} (or (:seed-sources started) {}))))
+(defn execution-source-index
+  "Index references, leaving external values unopened until a selected node
+   actually needs them. Iteration seeds can be read by any descendant."
+  [events seed-sources]
+  (reduce (fn [index e]
+            (cond
+              (and (= :sheet/node-execution-started (:event/type e))
+                   (map-each-context (:inputs e)))
+              (update-in index [:mapped-inputs [(:tick-id e) (execution-key e)]]
+                         #(or % (:inputs e)))
+
+              (not (value-event? e)) index
+              (not (input-seed? e))
+              (assoc-in index [:output-sources (execution-key e) (:key e)]
+                        (or (:source e) (source-ref e)))
+              (= :sheet/execution-value-written (:event/type e))
+              (assoc-in index [:iteration-sources (exec-context (:exec-context e)) (:key e)]
+                        (source-ref e))
+              :else index))
+          {:seed-sources seed-sources}
+          events))
 
 (defn tick-index
-  "Everything entry resolution needs from ONE tick's events, computed in a
-   single pass over events that were read once. Semantics mirror
-   value-log/resolve-reads, resolve-writes and rejected-writes-for."
-  [resolve-ref tick-events]
-  (let [value-events (filterv value-event? tick-events)
-        output-sources (reduce (fn [acc e]
-                                 (if (input-seed? e)
-                                   acc
-                                   (assoc-in acc [(execution-key e) (:key e)]
-                                             (or (:source e) (source-ref e)))))
-                               {} value-events)
+  "Collect execution sources and rejection evidence from one tick."
+  [tick-events]
+  (let [seeds (delay (some #(when (and (= :sheet/tree-tick-started (:event/type %))
+                                       (:execution-snapshot %))
+                              (:seed-sources %))
+                           tick-events))
         rejected (reduce (fn [acc e]
                            (if (= :sheet/execution-value-rejected (:event/type e))
                              (assoc-in acc [(execution-key e) (:key e)] (:value e))
                              acc))
-                         {} tick-events)
-        seeds (delay (seed-values resolve-ref tick-events))]
-    {:output-sources output-sources
-     :logged-writes (writes-by-execution tick-events)
-     :rejected rejected
-     :iteration-seeds (input-seeds-by-iteration tick-events)
-     :tick-seeds seeds}))
+                         {} tick-events)]
+    (assoc (execution-source-index tick-events seeds) :rejected rejected)))
 
-(defn- resolved-reads [resolve-ref index completion]
-  (let [sources (or (:read-sources completion) {})
-        iteration-seeds (get (:iteration-seeds index)
-                             (exec-context (:inputs completion)))]
+(defn resolve-pointers [resolve-ref pointers]
+  (reduce-kv (fn [acc k pointer]
+               (if-let [entry (resolve-ref pointer)]
+                 (assoc acc k (:value entry)) acc))
+             {} pointers))
+
+(defn resolved-reads [resolve-ref index completion]
+  (let [sources (:read-sources completion)
+        iteration (get (:iteration-sources index) (exec-context (:inputs completion)))
+        supplied (get (:mapped-inputs index) [(:tick-id completion) (execution-key completion)])]
     (reduce (fn [acc k]
-              (let [source (get sources k)
-                    entry (cond
-                            source (resolve-ref source)
-                            (contains? iteration-seeds k) {:value (get iteration-seeds k)}
-                            (contains? @(:tick-seeds index) k) {:value (get @(:tick-seeds index) k)})]
-                (if entry (assoc acc k (:value entry)) acc)))
+              (if (and (not (contains? sources k)) (contains? supplied k) (not (engine-key? k)))
+                (assoc acc k (get supplied k))
+                (let [source (or (get sources k) (get iteration k) (get @(:seed-sources index) k))]
+                  (if-let [entry (and source (resolve-ref source))]
+                    (assoc acc k (:value entry))
+                    acc))))
             {}
-            (or (:read-keys completion) []))))
+            (:read-keys completion))))
 
-(defn- resolved-writes [resolve-ref index completion]
-  (let [ek (execution-key completion)
-        sources (merge (or (:write-sources completion) {})
-                       (get (:output-sources index) ek))]
-    (if (seq sources)
-      (reduce-kv (fn [acc k value-source]
-                   (if-let [entry (resolve-ref value-source)]
-                     (assoc acc k (:value entry))
-                     acc))
-                 {} sources)
-      (or (not-empty (get (:logged-writes index) ek))
-          (:writes completion)
-          {}))))
+(defn resolved-writes
+  "Use inline writes only in the absence of authoritative sources, even
+   if none of the requested output keys have sources."
+  ([resolve-ref index completion] (resolved-writes resolve-ref index completion nil))
+  ([resolve-ref index completion output-keys]
+   (let [ek (execution-key completion)
+         sources (merge (or (:write-sources completion) {})
+                        (get (:output-sources index) ek))
+         selected (fn [m] (if output-keys (select-keys m output-keys) m))]
+     (if (seq sources)
+       (reduce-kv (fn [acc k value-source]
+                    (if-let [entry (resolve-ref value-source)]
+                      (assoc acc k (:value entry))
+                      acc))
+                  {} (selected sources))
+       (selected (or (:writes completion) {}))))))
 
 (defn entry-for
   [resolve-ref index tick-events {:keys [tick-id sheet-id parent-tick-id nodes-by-id attributed-to]} completed]
@@ -9238,20 +9703,34 @@
     (swap! completion-registry assoc tick-id p)
     p))
 
+(defn deregister-completion!
+  "Remove an abandoned completion. A worker that has its original promise
+   must never remove a replacement registered by recovery."
+  ([tick-id]
+   (swap! completion-registry dissoc tick-id))
+  ([tick-id p]
+   (swap! completion-registry
+          (fn [entries]
+            (if (identical? p (get entries tick-id))
+              (dissoc entries tick-id)
+              entries)))))
+
 (defn deliver-completion!
   "Deliver a result to any waiting promise for a tick-id."
   [tick-id result]
   (when-let [p (get @completion-registry tick-id)]
     (deliver p result)
-    (swap! completion-registry dissoc tick-id)))
+    (deregister-completion! tick-id p)))
 
-(defn deregister-completion!
-  "Remove a tick-id's promise without delivering. Use when the upstream
-   command dispatch was rejected (anomaly) and no events will ever
-   resolve the promise — otherwise the caller hangs on (deref p timeout)
-   for the full budget."
-  [tick-id]
-  (swap! completion-registry dissoc tick-id))
+(defn await-completion
+  "Only internal delegates register a local wait for retirement. A recovered
+   worker can replace the registry entry while the original wait is blocked."
+  [p timeout-ms on-stop!]
+  (let [unregister! (when on-stop! (on-stop! #(deliver p ::retired-observer)))]
+    (try
+      (deref p timeout-ms :ai.obney.orc.orc-service.core.runtime/timeout)
+      (finally
+        (when unregister! (unregister!))))))
 
 (defn terminal-root-status->result-status
   "Map a durable tree root status to the public result status shared by live
@@ -9268,6 +9747,31 @@
     :blocked :blocked
     :cancelled :cancelled
     :failure))
+
+(defn cancellation-terminal
+  "Use the recorded cancellation instant, reason and attempts, even if a
+   concurrent parent cancellation disallows a later tree terminal."
+  [{:keys [cause tick-id sheet-id reason cut-off-attempts] :as cancel}]
+  (let [status (if (= cause :timeout) :timeout :cancelled)]
+    (cond-> {:tick-id tick-id :sheet-id sheet-id
+             :root-status status :terminal-reason status
+             :error (normalize-cancellation-reason reason)
+             :event/timestamp (:event/timestamp cancel)}
+      (seq cut-off-attempts) (assoc :timeout-attempts cut-off-attempts))))
+
+(defn terminal-result-evidence
+  "A deadline records the cut-off instant and attempts before publishing
+   the tree terminal. If a parent then closes, that timeout is already
+   durable even though no further child completion can be appended."
+  [event]
+  (case (:event/type event)
+    :sheet/tree-tick-completed
+    (when (terminal-root-status->result-status (:root-status event)) event)
+
+    :sheet/tick-cancelled
+    (when (= :timeout (:cause event)) (cancellation-terminal event))
+
+    nil))
 
 (defn tick-open-starts
   "Unfinished starts of one tick and the lease renewals naming each start, from
@@ -9803,8 +10307,7 @@
    remains. With no explicit budget, records the call without imposing a cap.
 
    Takes the ALREADY-PROJECTED tick execution context rather than projecting
-   its own. Every projection of :sheet/tick-execution-contexts decodes the
-   tick's cached blob, and callers here already hold it."
+   its own. Callers here already hold the current context."
   [tick-ctx tick-id]
   (let [budget (get-in tick-ctx [:options :llm-call-budget])
         budget-tick-id (or (get-in tick-ctx [:options :llm-budget-root-tick-id])
@@ -11039,6 +11542,22 @@
   [inputs]
   (select-keys inputs [:ai.obney.orc.orc-service.core.todo-processors/map-each-index :ai.obney.orc.orc-service.core.todo-processors/map-each-parent :ai.obney.orc.orc-service.core.todo-processors/tick-iteration]))
 
+(defn dispatch-start!
+  "Keep a start queued until its worker runs. If preparation or submission
+   fails, stop renewing just that start so another worker can recover it."
+  [{:keys [sheet-id tick-id node-id inputs] :as event} expected-type node submit!]
+  (when (= expected-type (:type node))
+    (let [exec-context (extract-execution-context inputs)
+          k (queued-key tick-id node-id exec-context)
+          entry (get @queued k)]
+      (try
+        (submit! {:sheet-id sheet-id :tick-id tick-id :node-id node-id
+                  :exec-context exec-context :start-event-id (:event/id event)
+                  :queued-entry entry})
+        (catch Throwable t
+          (untrack-queued! k entry)
+          (throw t))))))
+
 (defn delegate-child-tick-id
   "Return the durable identity of one logical delegate invocation.
 
@@ -11287,14 +11806,15 @@
                                 (str "a value with profile " (pr-str (get found-profile key)))
                                 "no value"))})))
 
+(defn routing-summary-event [sheet-id tick-id iteration steps]
+  (->event {:type :sheet/ephemeral-evaluations-recorded
+            :tags #{[:sheet sheet-id] [:tick tick-id]}
+            :body {:sheet-id sheet-id :tick-id tick-id :iteration iteration :steps steps}}))
+
 (defn ephemeral-summary-event [sheet-id tick-id iteration steps]
   (when (seq steps)
-    (->event {:type :sheet/ephemeral-evaluations-recorded
-              :tags #{[:sheet sheet-id] [:tick tick-id]}
-              :body {:sheet-id sheet-id
-                     :tick-id tick-id
-                     :iteration iteration
-                     :steps (mapv #(assoc % :trace-instance-id (random-uuid)) steps)}})))
+    (routing-summary-event sheet-id tick-id iteration
+                           (mapv #(assoc % :trace-instance-id (random-uuid)) steps))))
 
 (defn completed-statuses [events]
   (reduce (fn [statuses event]
@@ -11431,6 +11951,66 @@
 
 (defonce map-each-state (atom {}))
 
+(defn child-completions [progress siblings exec-context]
+  (filter #(matches-execution-context? % exec-context)
+          (mapcat #(get-in progress [:completions %]) (distinct siblings))))
+
+(defn count-child-statuses [progress parent-node exec-context]
+  (let [siblings (:children-ids parent-node)
+        counts (frequencies (map :status (child-completions progress siblings exec-context)))]
+    {:success (get counts :success 0)
+     :failure (get counts :failure 0)
+     :total-children (count siblings)
+     :completed (reduce + 0 (vals counts))}))
+
+(defn map-item-fallback
+  "Use the same legacy selection for live values and for recovery pointers.
+   Only an item with no iteration writes can use the tick's latest values."
+  [{:keys [source-key output-key]} completion by-iteration latest]
+  (let [iteration (select-keys (:inputs completion) [value-log-map-each-index-key value-log-map-each-parent-key])]
+    (or (not-empty (dissoc (get by-iteration iteration) source-key output-key))
+        (into {} (filter (fn [[k _]] (and (keyword? k) (not (engine-key? k)))))
+              (dissoc @latest source-key output-key)))))
+
+(defn map-each-item-result
+  "Reconstruct one direct map child's result from its durable completion and
+   canonical value writes. This is shared by live delivery and recovery so a
+   survivor has exactly the same observable value as an uninterrupted item."
+  [state completion effective-writes]
+  (let [{:keys [items item-key output-key source-key]} state
+        item-index (get-in completion [:inputs value-log-map-each-index-key])
+        item (nth items item-index)]
+    (if (= :success (:status completion))
+      (let [updated-item (get effective-writes item-key item)
+            other-writes (reduce-kv
+                          (fn [acc k v]
+                            (if (and (not= k item-key)
+                                     (not= k source-key)
+                                     (not= k output-key))
+                              (assoc acc (keyword k) v)
+                              acc))
+                          {}
+                          effective-writes)]
+        (if (map? updated-item)
+          (merge updated-item other-writes)
+          (if (seq other-writes) other-writes updated-item)))
+      (assoc (if (map? item) item {:__original item})
+             :__status :failure
+             :__error (:error completion)))))
+
+(defn recovered-item-writes
+  "Load only values that can contribute to the item. A child writing only
+   the source or aggregate still has explicit writes. Return {} to keep its
+   original item and reserve nil for the legacy attribution fallback."
+  [resolve-ref index {:keys [source-key output-key item-key]} completion]
+  (let [sources (merge (:write-sources completion)
+                       (get (:output-sources index) (execution-key completion)))
+        ignored (disj (set [source-key output-key]) item-key)
+        wanted (seq (remove ignored (keys sources)))]
+    (if (and (seq sources) (not wanted))
+      {}
+      (not-empty (resolved-writes resolve-ref index completion wanted)))))
+
 (defn map-each-key [tick-id node-id]
   (str tick-id "-" node-id))
 
@@ -11473,6 +12053,13 @@
               output (mapv second successful-pairs)]
           [status summary output])))))
 
+(defn cancellation-result [event]
+  {:status :failure
+   :error (or (:reason event) "tick cancelled")
+   :cancelled? true
+   :outputs {}
+   :trace-id (:tick-id event)})
+
 (defn deliver-cancellation
   "When a tick is cancelled, unblock any caller waiting on runtime/execute
    immediately instead of letting it hang until its timeout. The status
@@ -11481,16 +12068,10 @@
    delivery: whichever fires first wins the promise, the other no-ops."
   [{:keys [event]}]
   (let [tick-id (:tick-id event)]
-    (deliver-completion! tick-id
-      {:status :failure
-       :error (or (:reason event) "tick cancelled")
-       :cancelled? true
-       :outputs {}
-       :trace-id tick-id})
+    (deliver-completion! tick-id (cancellation-result event))
     (swap! tick-llm-counts dissoc tick-id)
     (cancel-active-work! tick-id)
     (clear-tick! tick-id)
-    (forget-tick! tick-id)
     (forget-ephemeral-context! tick-id))
   nil)
 
@@ -11500,6 +12081,53 @@
   [inputs]
   (select-keys (or inputs {})
                [:ai.obney.orc.orc-service.core.todo-processors/map-each-index :ai.obney.orc.orc-service.core.todo-processors/map-each-parent :ai.obney.orc.orc-service.core.todo-processors/tick-iteration]))
+
+(defn tick-iteration [event]
+  (or (get-in event [:inputs tick-iteration-key]) (:iteration event) 1))
+
+(defn completion-guard
+  "Grain intersects tags. A child must see cancellations tagged only with an
+   ancestor. Check the typed tail after the observed position."
+  [{:keys [tick-id node-id completion-id inputs researcher-ownership-epoch
+            researcher-expected-frontier-epoch start-event-id]}
+   {:keys [checked-through lineage owner epoch tick]} max-ms]
+  (let [evidence {:tick-id tick-id :lineage lineage :node-id node-id
+                  :completion-id completion-id :visit (when completion-id (exec-context inputs))
+                  :epoch epoch
+                  :start-event-id (when researcher-expected-frontier-epoch start-event-id)
+                  :owner (cond-> owner
+                           (and epoch (:completed-at tick) (not= :running (:root-status tick)))
+                           (assoc :closed? true))
+                  :max-ms (when researcher-ownership-epoch (long (or max-ms 0)))}]
+    (cond-> {:types (cond-> #{:sheet/tick-cancelled :sheet/tree-tick-completed}
+                      completion-id (conj :sheet/node-execution-completed)
+                      epoch (into researcher-completion-events))
+             :predicate-fn #(completion-allowed? % evidence)}
+      (= 1 (count lineage)) (assoc :tags #{[:tick tick-id]})
+      checked-through (assoc :after checked-through))))
+
+(defn tick-completion-guard
+  "Protect a terminal event or a running iteration pair against concurrent
+   closure. The position and lineage must come from the same lifecycle check."
+  [tick-id lineage checked-through {:keys [timeout? retick-iteration]}]
+  (cond-> {:types #{:sheet/tree-tick-completed :sheet/tick-cancelled}
+           :predicate-fn
+           (fn [tail]
+             (reduce (fn [_ event]
+                       (let [own? (= tick-id (:tick-id event))
+                             own-deadline? (and own? timeout? (= :sheet/tick-cancelled (:event/type event))
+                                                (= :timeout (:cause event)))
+                             completed? (and own? (= :sheet/tree-tick-completed (:event/type event))
+                                             (or (not= :running (:root-status event))
+                                                 (and retick-iteration
+                                                      (>= (tick-iteration event) retick-iteration))))]
+                         (if (or completed?
+                                 (and (closes-lineage? lineage event) (not own-deadline?)))
+                           (reduced false)
+                           true)))
+                     true tail))}
+    checked-through (assoc :after checked-through)
+    (= 1 (count lineage)) (assoc :tags #{[:tick tick-id]})))
 
 (defn trace-execution-key
   "Correlation key for matching started/completed events in trace assembly."

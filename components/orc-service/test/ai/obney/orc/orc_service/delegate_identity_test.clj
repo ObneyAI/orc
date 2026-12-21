@@ -26,6 +26,63 @@
 (defn fail-delegated-child [_]
   (throw (ex-info "delegated child failed" {:kind :test})))
 
+(deftest shutdown-retires-only-its-own-delegate-wait
+  (reset! delegate-release (promise))
+  (let [ctx (h/create-async-test-context)
+        stopper (atom nil)
+        child-id (atom nil)]
+    (try
+      (let [child (sheet/build-workflow!
+                   ctx (sheet/workflow "stop-wait-child"
+                         (sheet/blackboard {:output :string})
+                         (sheet/code "wait"
+                           :fn "ai.obney.orc.orc-service.delegate-identity-test/wait-for-delegate-release"
+                           :writes [:output])))
+            parent (sheet/build-workflow!
+                    ctx (sheet/workflow "stop-wait-parent"
+                          (sheet/blackboard {:output :string})
+                          (sheet/delegate "child" :target-sheet-id child
+                            :writes [:output] :timeout-ms 600000)))
+            tick (random-uuid)
+            started #(some (fn [e] (when (and (= :sheet/node-execution-started (:event/type e))
+                                               (= % (:sheet-id e))) e))
+                           (h/read-all-events ctx))]
+        (let [result (h/run-command ctx (assoc (h/make-tick-tree-command parent :tick-id tick)
+                                              :inputs {} :options {:timeout-ms 600000}))]
+          (is (nil? (:cognitect.anomalies/category result))
+              (:cognitect.anomalies/message result)))
+        (when-not (h/settle-until! #(some? (started child)) :timeout-ms 3000)
+          (throw (ex-info "No child start" {:events (mapv :event/type (h/read-all-events ctx))})))
+        (let [child-tick (reset! child-id (:tick-id (started child)))
+              node (:node-id (started parent))
+              delegate-live? #(service-logic/live? tick node {})
+              old (get @service-logic/completion-registry child-tick)
+              replacement (service-logic/register-completion! child-tick)]
+          (is (some? old))
+          (is (delegate-live?))
+          (is (h/settle-until! #(service-logic/live? child-tick (:node-id (started child)) {})))
+          (reset! stopper (future (h/stop-async-context ctx) :stopped))
+          (try
+            (is (h/settle-until! #(false? (:accepting? @(:orc/background-supervisor ctx)))))
+            (is (h/settle-until! #(not (delegate-live?)) :timeout-ms 1500)
+                "a superseded delegate does not wait for the ten-minute child deadline")
+            (is (realized? old))
+            (is (identical? replacement (get @service-logic/completion-registry child-tick)))
+            (is (not (realized? replacement)))
+            (is (not (realized? @stopper)) "the active child still owns storage")
+            (is (empty? (filter #(contains? #{:sheet/tree-tick-completed :sheet/tick-cancelled
+                                              :sheet/node-execution-completed}
+                                            (:event/type %))
+                                (h/read-all-events ctx))))
+            (finally
+              (when old (deliver old {:status :cancelled}))
+              (deliver @delegate-release true)))
+          (is (= :stopped (deref @stopper 10000 :timeout)))))
+      (finally
+        (deliver @delegate-release true)
+        (when-let [id @child-id] (service-logic/deregister-completion! id))
+        (when-not @stopper (h/stop-async-context ctx))))))
+
 (deftest terminal-child-failure-is-delivered-to-parent
   (h/with-async-test-context [ctx]
     (let [child (sheet/workflow "failing-delegate-child"

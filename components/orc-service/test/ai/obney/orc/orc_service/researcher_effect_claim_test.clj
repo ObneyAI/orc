@@ -1858,14 +1858,15 @@
                                           (:event/type %))
                                        (= node-id (:node-id %)))
                                  (h/read-all-events ctx))))
-                competing-worker
-                (when start-event
-                  (todo/execute-repl-researcher-node
-                   (assoc ctx :event start-event :llm-provider :test)))]
+                competing-finished (promise)]
+            (when start-event
+              (todo/execute-repl-researcher-node
+               (assoc ctx :event start-event :llm-provider :test
+                      :researcher-worker-finished-fn #(deliver competing-finished true))))
             (deliver release-provider true)
             (let [result (deref execution 15000 ::timeout)
-                  _ (when competing-worker
-                      (deref competing-worker 10000 ::timeout))
+                  _ (is (true? (deref competing-finished 10000 false))
+                        "the competing worker finished before we count claims")
                   tick-id (:trace-id result)
                   events (h/read-all-events ctx)
                   frontiers (filter #(and (= :rlm/researcher-frontier-claimed
