@@ -45,6 +45,12 @@ A checkpointed researcher can receive the same start twice. If the first worker 
 
 Recovery starts from active work and reads the typed history it needs for the affected execution. Map recovery preserves dispatch reservations, input identity and per-visit outputs. An interrupted map opened two selected files instead of fifteen in the recording-file-store test. A new worker reconstructs its own state. The existing limits on nested map recovery still apply.
 
+### Shutdown with work in flight
+
+A timeout can return while consumer code is still handling an interrupt. Hosts that supervise shutdown can supply `:orc/acquire-background!`. It takes no arguments and returns a release function, or `nil` once shutdown starts. Stop admitting new work, stop the subscribers, then wait for every release before closing the cache and store. Keep tracking submitted trace tasks through `:orc/submit-background!` as well. Hosts that omit the hooks continue to manage resource lifetime themselves.
+
+Queued work keeps its lease until the worker starts. A cancelled or rejected task cannot keep renewing an abandoned start. Running workers release their access after their last command, including failure handling. These checks use process memory and add no events.
+
 ### History, evaluation and learning
 
 - Trace pages select identities, ordering, filters and totals before loading full details. A repeat of a settled sheet page with 4,096 older traces read zero events on both SQL stores. A first catalog build read 4,098 records. A late revision brought in one new row per affected view. Rename, deletion, time offsets and tenant boundaries are tested separately.

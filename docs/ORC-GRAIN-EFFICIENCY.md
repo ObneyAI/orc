@@ -34,7 +34,7 @@ In 20 warmed runs with quiet logging, median execution of the 128 steps fell fro
 
 5. **Load smaller history pages.** ORC loads full details for the runs on screen. Evaluation checks which judges apply before loading their work. One usage report for 131 related runs went from 262 requests to six with identical totals.
 
-6. **Resume safely.** ORC checks who owns each result, respects cancellations and skips completed work. A delayed copy of a researcher’s start cannot take the next model call or fail its successor. One recovery test opened two files instead of fifteen. Retrying a completed child result adds no empty transaction.
+6. **Resume safely.** ORC checks who owns each result, respects cancellations and skips completed work. A delayed copy of a researcher’s start cannot take the next model call or fail its successor. One recovery test opened two files instead of fifteen. Retrying a completed child result adds no empty transaction. Cancelled and rejected jobs stop renewing their leases. Supervised shutdown waits for active workers before closing storage.
 
 7. **Reuse learning evidence.** ORC batches scores and examples. After building the index, a repeated lookup read 128 relevant completions instead of 8,320. A proposal retry keeps the original token charge. The separate ontology library uses Grain’s public snapshot API.
 

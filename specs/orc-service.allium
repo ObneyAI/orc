@@ -1055,6 +1055,20 @@ contract ExecutionDurability {
         -- outcomes and terminal workflow outcomes each leave independently
         -- durable evidence before execution advances beyond that boundary.
 
+    @invariant SupervisedWorkerLifetime
+        -- When the host supervises node work, a terminal result or request
+        -- to interrupt a worker does not release its access to storage.
+        -- The host can deliver the result immediately. Shutdown keeps the
+        -- store and cache available until each admitted worker finishes
+        -- handling its result or failure. Work refused during shutdown
+        -- cannot access either resource. A late return cannot replace the
+        -- outcome of a cancelled or timed-out execution. Cancellation
+        -- before worker entry leaves no running owner to renew the lease.
+        -- Queued lease checks and independent renewal tasks obey the
+        -- same shutdown boundary. If dispatch fails before a worker starts,
+        -- the original failure propagates. The abandoned start stops
+        -- renewing without removing a newer start for the same visit.
+
     @invariant EphemeralEvaluationIsNarrow
         -- Only built-in static conditions, deterministic routing, sequence or
         -- fallback advancement, and status propagation derived from completed

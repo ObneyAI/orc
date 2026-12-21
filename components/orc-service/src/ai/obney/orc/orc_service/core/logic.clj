@@ -2637,6 +2637,15 @@
                             attempts))))
   (swap! active-work dissoc tick-id))
 
+(defn with-background-access
+  "A supervising host can refuse new work during shutdown. Keep access
+   until the admitted operation exits, including its error handling."
+  [{acquire! :orc/acquire-background!} work]
+  (if acquire!
+    (when-let [release! (acquire!)]
+      (try (work) (finally (release!))))
+    (work)))
+
 (defn register-work! [tick-id node-id work]
   (swap! active-work assoc-in [tick-id node-id] work)
   work)
@@ -2898,8 +2907,16 @@
 (defn renewer-alive? []
   (when-let [^Thread t @queue-renewer] (.isAlive t)))
 
-(defn untrack-queued! [k]
-  (swap! queued dissoc k))
+(defn untrack-queued!
+  "Only release the observed entry when a later visit may reuse its key."
+  ([k] (swap! queued dissoc k))
+  ([k entry]
+   (when entry
+     (swap! queued
+            (fn [entries]
+              (if (identical? entry (get entries k))
+                (dissoc entries k)
+                entries))))))
 
 (defn end!
   "Stop renewing and forget the execution. Idempotent per handle; always call
@@ -11510,6 +11527,22 @@
    Returns a map with only the context keys needed for correlation."
   [inputs]
   (select-keys inputs [:ai.obney.orc.orc-service.core.todo-processors/map-each-index :ai.obney.orc.orc-service.core.todo-processors/map-each-parent :ai.obney.orc.orc-service.core.todo-processors/tick-iteration]))
+
+(defn dispatch-start!
+  "Keep a start queued until its worker runs. If preparation or submission
+   fails, stop renewing just that start so another worker can recover it."
+  [{:keys [sheet-id tick-id node-id inputs] :as event} expected-type node submit!]
+  (when (= expected-type (:type node))
+    (let [exec-context (extract-execution-context inputs)
+          k (queued-key tick-id node-id exec-context)
+          entry (get @queued k)]
+      (try
+        (submit! {:sheet-id sheet-id :tick-id tick-id :node-id node-id
+                  :exec-context exec-context :start-event-id (:event/id event)
+                  :queued-entry entry})
+        (catch Throwable t
+          (untrack-queued! k entry)
+          (throw t))))))
 
 (defn delegate-child-tick-id
   "Return the durable identity of one logical delegate invocation.

@@ -2022,7 +2022,7 @@ checklist](../docs/DETERMINISTIC-E2E-TEST-CHECKLIST.md#grain-read-efficiency-and
 A case can exercise several invariants. This count excludes unrelated open
 obligations elsewhere in this ledger.
 
-**161 obligations, 160 covered, 1 uncovered.** UPGRADE-2 requires an actual
+**166 obligations, 165 covered, 1 uncovered.** UPGRADE-2 requires an actual
 packaged consumer and a representative copy of deployed history. Synthetic
 events, a previous runtime and local application tests
 cannot establish that result.
@@ -2041,7 +2041,7 @@ cannot establish that result.
 | CheckpointedResearcherExecution.OneFrontierPerResearcherStart | FENCE-15 through FENCE-17 check delayed deliveries after a yield and after completion, including a failed claim. |
 | ExecutionRecovery and RecoverMapEachFanOut | MAP-RECOVERY-1 through MAP-RECOVERY-7 cover shared budget tags, repeated recovery, dispatch ownership and original item values. The existing nested map limitation still applies. |
 | ProviderAttemptObservation.ObservationsRemainSeparate, DelegateDeliveryIsIdempotent and retry accounting | RECEIPT-1, REPLY-1 through REPLY-4 and UPGRADE-9 check evidence, usage, unchanged tenant position on no-ops and a new visit after a retry. |
-| Test runtime lifecycle | STORE-6, STORE-7 and DRAIN-1 cover stopping discovery and subscribers, outstanding work and ordinary shutdown. The test runtime owns this coordination. |
+| ExecutionDurability.SupervisedWorkerLifetime and test runtime lifecycle | STORE-6, STORE-7 and DRAIN-1 through DRAIN-6 cover stopping discovery and subscribers, worker access after timeouts, refusal at startup, cancellation before dispatch, queued and active lease renewal, and failed submissions. The host owns admission and shutdown. |
 | Upgrade and consumer boundaries | UPGRADE-1 and UPGRADE-3 through UPGRADE-12 exercise previously emitted data, separate cache directories, older partitions, rollback and file integrity. UPGRADE-2 remains open. |
 
 ### Drift review

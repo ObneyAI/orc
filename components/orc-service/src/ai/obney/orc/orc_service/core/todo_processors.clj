@@ -59,16 +59,15 @@
                             {:failure-kind :model-plan-incompatible :reason reason}))))))))
 
 (defn begin!
-  "Mark one execution live in this process and start renewing its lease.
-   Returns a handle for `end!`. Call on the dispatching thread, before the
-   work is handed to its future, so liveness is visible from the moment the
-   worker accepts the start."
-  [context {:keys [tick-id node-id exec-context start-event-id] :as ids}]
+  "Transfer the queued lease to a running worker. Until the worker starts,
+   the original queue owns renewal. Always pass the handle to end! on exit."
+  [context {:keys [tick-id node-id exec-context start-event-id queued-entry] :as start}]
   (let [k (logic/work-key tick-id node-id exec-context)
+        ids (dissoc start :queued-entry)
         stop (promise)
         interval-ms (max 1 (quot (logic/lease-ms context) 3))]
     (logic/mark-live! k)
-    (logic/untrack-queued! k)
+    (logic/untrack-queued! k queued-entry)
     (let [renewer
           (try
             (doto (Thread.
@@ -76,8 +75,9 @@
                    (fn []
                      (loop []
                        (when (= :ai.obney.orc.orc-service.core.execution-lease/wait (deref stop interval-ms :ai.obney.orc.orc-service.core.execution-lease/wait))
-                         (commands/renew! context ids)
-                         (recur))))
+                         (when (logic/with-background-access
+                                context (fn [] (commands/renew! context ids) true))
+                           (recur)))))
                    "orc-lease-renewer")
               (.setDaemon true)
               (.start))
@@ -86,6 +86,21 @@
               (throw t)))]
       {:key k :stop stop :renewer renewer :ended? (atom false)
        :start-event-id start-event-id})))
+
+(defn- run-node-worker!
+  "Acquire on the running thread. A scheduled future may never start and
+   cancellation may mark it done before it finishes using the store."
+  [context start finish! work]
+  (try
+    (logic/with-background-access
+     context
+     (fn []
+       (if start
+         (let [lease (begin! context start)]
+           (try (work) (finally (logic/end! lease))))
+         (work))))
+    (finally
+      (when finish! (finish!)))))
 
 ;; --- Rlm tree executor ---
 
@@ -5840,12 +5855,9 @@
         node (-> (get nodes-by-id node-id)
                  (logic/apply-instruction-override overrides)
                  (apply-r05-classifier-context context))]
-    (when (= :leaf (:type node))
-      (let [lease (begin!
-                   context {:sheet-id sheet-id :tick-id tick-id :node-id node-id
-                            :exec-context (logic/extract-execution-context event-inputs)
-                            :start-event-id (:event/id event)})]
-      (try
+    (logic/dispatch-start!
+     event :leaf node
+     (fn [start]
       (let [blackboard (execution-blackboard context tick-id (:blackboard tick-ctx)
                                              (or (:reads node) []) event-inputs)
             tool-context (:tool-context tick-ctx)
@@ -5862,7 +5874,7 @@
                                    context (:options tick-ctx))))
             provider (or (:provider node) llm-provider logic/*default-llm-provider*)
             executor-type (or (:executor node) :ai)
-            exec-context (logic/extract-execution-context event-inputs)
+            exec-context (:exec-context start)
             is-llm-call? (and (#{:ai :decision :repl-researcher} executor-type) provider)
             stream-cfg (when is-llm-call?
                          (when-let [cfg (logic/delta-config tick-id)]
@@ -5880,10 +5892,14 @@
                 (u/log ::leaf-llm-event-received
                        :map-idx map-idx
                        :thread (.getName (Thread/currentThread)))))
-            (logic/register-work! tick-id node-id (future
-            (try
+          (logic/register-work!
+           tick-id node-id
+           (future
+            (run-node-worker!
+             context start nil
+             (fn []
               (try
-              (if (rm/is-tick-or-ancestor-cancelled? context tick-id)
+               (if (rm/is-tick-or-ancestor-cancelled? context tick-id)
                 (process-lifecycle-command! context
                   {:command/id (random-uuid)
                           :command/timestamp (time/now)
@@ -6020,12 +6036,8 @@
                    :node-id node-id
                    :error (or (.getMessage t) (str (class t)))})
 
-                :else (throw t))))
-              (finally (logic/end! lease))))))
-        nil)
-      (catch Throwable t
-        (logic/end! lease)
-        (throw t)))))))
+                :else (throw t)))))))))
+        nil)))))
 
 (defn execute-repl-researcher-node
   "Execute a repl-researcher node when node-execution-started is emitted.
@@ -6039,10 +6051,12 @@
         tick-ctx (tick-ctx-of context tick-id)
         nodes-by-id (:nodes-by-id tick-ctx)
         base-node (get nodes-by-id node-id)]
-    (when (= :repl-researcher (:type base-node))
+    (logic/dispatch-start!
+     event :repl-researcher base-node
+     (fn [start]
       (let [blackboard (execution-blackboard context tick-id (:blackboard tick-ctx) nil event-inputs)
             provider (or llm-provider logic/*default-llm-provider*)
-            exec-context (logic/extract-execution-context event-inputs)
+            exec-context (:exec-context start)
             read-inputs (logic/extract-read-inputs (:reads base-node) blackboard)
             checkpointed? (boolean (logic/checkpointed? base-node))
             budget-root (logic/durable-budget-root (rm/root context tick-id) tick-id tick-ctx)
@@ -6053,14 +6067,15 @@
                      :llm-call-budget (:budget budget-root)
                      :llm-budget-root-sheet-id (:sheet-id budget-root)
                      :llm-budget-root-tick-id (:tick-id budget-root)))]
-        (let [lease (begin!
-                     context {:sheet-id sheet-id :tick-id tick-id :node-id node-id
-                              :exec-context exec-context
-                              :start-event-id (:event/id event)})]
-        (try
         (logic/registered-future
          checkpointed? tick-id node-id
-         (let [researcher-monotonic-ms-fn
+         (run-node-worker!
+          context start
+          (fn []
+            (when-let [finished! (:researcher-worker-finished-fn context)]
+              (try (finished!) (catch Throwable _ nil))))
+          (fn []
+           (let [researcher-monotonic-ms-fn
                (when checkpointed?
                  (or (:researcher-monotonic-ms-fn context)
                      #(quot (System/nanoTime) 1000000)))
@@ -6772,23 +6787,9 @@
                 (when command
                   (cp/process-command (assoc context :command command)))))
             (finally
-              (try
-                (when-let [researcher-lease-monitor
-                           @researcher-lease-monitor-ref]
-                  (logic/stop-ownership-monitor!
-                   researcher-lease-monitor))
-                (finally
-                  (logic/end! lease)
-                  (when-let [worker-finished!
-                             (:researcher-worker-finished-fn context)]
-                    (try
-                      (worker-finished!)
-                      (catch Throwable _
-                        nil)))))))))
-        (catch Throwable t
-          (logic/end! lease)
-          (throw t)))))
-        nil)))
+              (when-let [researcher-lease-monitor @researcher-lease-monitor-ref]
+                (logic/stop-ownership-monitor! researcher-lease-monitor))))))))
+        nil)))))
 
 (defn complete-delegate-parent!
   "Consume a terminal child tick into its durably linked parent delegate.
@@ -6893,7 +6894,9 @@
         event-inputs (:inputs event)
         nodes-by-id (resolve-nodes-by-id context sheet-id tick-id)
         node (get nodes-by-id node-id)]
-    (when (= :delegate (:type node))
+    (logic/dispatch-start!
+     event :delegate node
+     (fn [start]
       (let [instructions-from (:instructions-from node)
             blackboard (execution-blackboard
                         context tick-id (resolve-blackboard context sheet-id tick-id)
@@ -6908,7 +6911,7 @@
                    (if (nil? instruction-map)
                      " holds no value; it must hold a map from model node name to instruction text"
                      " must hold a map from model node name to instruction text")))
-            exec-context (logic/extract-execution-context event-inputs)
+            exec-context (:exec-context start)
             correlation-id (:correlation-id
                             (tick-ctx-of context tick-id))
 
@@ -6970,70 +6973,66 @@
                 (logic/release-delegate! child-tick-id)
 
                 :else
-                (let [lease (begin!
-                             context {:sheet-id sheet-id :tick-id tick-id
-                                      :node-id node-id :exec-context exec-context
-                                      :start-event-id (:event/id event)})]
                 (try
-                (future
-          (try
-            (when instruction-map-failure
-              (throw (ex-info instruction-map-failure {:instructions-from instructions-from})))
-            (let [_ (logic/link-child! tick-id child-tick-id)
-                  child-result (commands/execute child-exec-context target-sheet-id
-                                           target-inputs
-                                           :instructions instruction-map
-                                           :timeout-ms timeout-ms
-                                           :execution-deadline-ms parent-deadline-ms
-                                           :max-ticks max-ticks
-                                           :tick-id child-tick-id
-                                           :parent-tick-id tick-id
-                                           :delegate-parent-sheet-id sheet-id
-                                           :delegate-parent-node-id node-id
-                                           :delegate-parent-exec-context exec-context
-                                           :delegate-parent-read-inputs read-inputs
-                                           :delegate-parent-read-sources
-                                           (logic/normalize-output-keys target-input-sources)
-                                           :correlation-id correlation-id
-                                           :input-sources target-input-sources
-                                           :llm-call-budget
-                                           (:budget inherited-budget-root)
-                                           :llm-budget-root-sheet-id
-                                           (:sheet-id inherited-budget-root)
-                                           :llm-budget-root-tick-id
-                                           (:tick-id inherited-budget-root)
-                                           :assessment-origin
-                                           (get-in parent-tick-ctx
-                                                   [:options :assessment-origin])
-                                           :return-references? true)]
-              (when (and (= :failure (:status child-result))
-                         (not (child-started?)))
-                (process-lifecycle-command! context
-                  {:command/id (random-uuid)
-                         :command/timestamp (time/now)
-                         :command/name :sheet/fail-node-execution
-                         :sheet-id sheet-id
-                         :tick-id tick-id
-                         :node-id node-id
-                         :error (:error child-result)}))
-              nil)
+                  (future
+                   (run-node-worker!
+                    context start #(logic/release-delegate! child-tick-id)
+                    (fn []
+                     (try
+                       (when instruction-map-failure
+                         (throw (ex-info instruction-map-failure {:instructions-from instructions-from})))
+                       (let [_ (logic/link-child! tick-id child-tick-id)
+                             child-result (commands/execute child-exec-context target-sheet-id
+                                                            target-inputs
+                                                            :instructions instruction-map
+                                                            :timeout-ms timeout-ms
+                                                            :execution-deadline-ms parent-deadline-ms
+                                                            :max-ticks max-ticks
+                                                            :tick-id child-tick-id
+                                                            :parent-tick-id tick-id
+                                                            :delegate-parent-sheet-id sheet-id
+                                                            :delegate-parent-node-id node-id
+                                                            :delegate-parent-exec-context exec-context
+                                                            :delegate-parent-read-inputs read-inputs
+                                                            :delegate-parent-read-sources
+                                                            (logic/normalize-output-keys target-input-sources)
+                                                            :correlation-id correlation-id
+                                                            :input-sources target-input-sources
+                                                            :llm-call-budget
+                                                            (:budget inherited-budget-root)
+                                                            :llm-budget-root-sheet-id
+                                                            (:sheet-id inherited-budget-root)
+                                                            :llm-budget-root-tick-id
+                                                            (:tick-id inherited-budget-root)
+                                                            :assessment-origin
+                                                            (get-in parent-tick-ctx
+                                                                    [:options :assessment-origin])
+                                                            :return-references? true)]
+                         (when (and (= :failure (:status child-result))
+                                    (not (child-started?)))
+                           (process-lifecycle-command! context
+                             {:command/id (random-uuid)
+                              :command/timestamp (time/now)
+                              :command/name :sheet/fail-node-execution
+                              :sheet-id sheet-id
+                              :tick-id tick-id
+                              :node-id node-id
+                              :error (:error child-result)}))
+                         nil)
 
-            (catch Exception e
-              (process-lifecycle-command! context
-                {:command/id (random-uuid)
-                        :command/timestamp (time/now)
-                        :command/name :sheet/fail-node-execution
-                        :sheet-id sheet-id
-                        :tick-id tick-id
-                        :node-id node-id
-                        :error (or (.getMessage e) (str (class e)))}))
-            (finally
-              (logic/release-delegate! child-tick-id)
-              (logic/end! lease)))
-            nil)
-                (catch Throwable t
-                  (logic/end! lease)
-                  (throw t))))))))))))
+                       (catch Exception e
+                         (process-lifecycle-command! context
+                           {:command/id (random-uuid)
+                            :command/timestamp (time/now)
+                            :command/name :sheet/fail-node-execution
+                            :sheet-id sheet-id
+                            :tick-id tick-id
+                            :node-id node-id
+                            :error (or (.getMessage e) (str (class e)))})))
+                     nil)))
+                  (catch Throwable t
+                    (logic/release-delegate! child-tick-id)
+                    (throw t))))))))))))
 
 (defn execute-condition-node
   "Execute a condition node when node-execution-started is emitted.
@@ -7087,7 +7086,10 @@
         (logic/register-work!
          tick-id node-id
          (future
-           (try
+          (run-node-worker!
+           context nil nil
+           (fn []
+            (try
              (if (rm/is-tick-or-ancestor-cancelled? context tick-id)
                (process-lifecycle-command! context
                  (fail-command "tick cancelled"))
@@ -7137,7 +7139,7 @@
                (if (instance? Exception t)
                  (process-lifecycle-command! context
                    (fail-command (or (.getMessage t) (str (class t)))))
-                 (throw t))))))
+                 (throw t))))))))
         nil)
 
       :else nil)))

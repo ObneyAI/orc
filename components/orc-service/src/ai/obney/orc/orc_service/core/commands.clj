@@ -85,18 +85,21 @@
        unseen events))))
 
 (defn- sweep-entry!
-  "Renew one queued entry. Returns true to keep it, false to drop it."
-  [k {:keys [context tick-id node-id exec-context created-ns lease-ms] :as entry}]
+  "Keep a queued start only while the host permits renewal and the start is current."
+  [{:keys [context tick-id node-id exec-context created-ns lease-ms] :as entry}]
   (try
-    (let [{:keys [ended? start-id]} (lifecycle-view entry)]
-      (cond
-        ended? false
-        start-id (do (renew! context {:sheet-id (:sheet-id entry) :tick-id tick-id
-                                      :node-id node-id :exec-context exec-context
-                                      :start-event-id start-id})
-                     true)
-        :else (< (quot (- (System/nanoTime) created-ns) 1000000)
-                 (* logic/unseen-grace-multiple lease-ms))))
+    (logic/with-background-access
+     context
+     (fn []
+       (let [{:keys [ended? start-id]} (lifecycle-view entry)]
+         (cond
+           ended? false
+           start-id (do (renew! context {:sheet-id (:sheet-id entry) :tick-id tick-id
+                                         :node-id node-id :exec-context exec-context
+                                         :start-event-id start-id})
+                        true)
+           :else (< (quot (- (System/nanoTime) created-ns) 1000000)
+                    (* logic/unseen-grace-multiple lease-ms))))))
     (catch Throwable t
       (u/log :ai.obney.orc.orc-service.core.execution-lease/queued-lease-sweep-failed :tick-id tick-id :node-id node-id
              :error (ex-message t))
@@ -104,8 +107,8 @@
 
 (defn- sweep! []
   (doseq [[k entry] @logic/queued]
-    (when-not (sweep-entry! k entry)
-      (swap! logic/queued dissoc k))))
+    (when-not (sweep-entry! entry)
+      (logic/untrack-queued! k entry))))
 
 (defn- run-renewer []
   (loop [last-sweep (System/nanoTime)]
