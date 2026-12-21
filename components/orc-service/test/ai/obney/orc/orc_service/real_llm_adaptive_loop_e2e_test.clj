@@ -217,6 +217,13 @@
        "representative use, version 1 and consolidated-from-event-count 0. "
        "Then emit a small tree and finish the question."))
 
+(def ^:private reuse-instruction
+  "The classifier receives the instruction and key names. Describe the task
+  without revealing the minted name, ID or sentinel."
+  (str "Preserve independently verified claims across branches. Combine the "
+       "findings without losing which branch verified each claim. Use recursive "
+       "RLM mode, emit a small tree, inspect its result and call final!"))
+
 (deftest det-e2e-102-real-llm-mint-index-retrieve-and-reuse
   (testing "a real RLM logical mint is indexed, classified and injected into a later run"
     (do
@@ -225,6 +232,7 @@
       (h/with-async-test-context
         [ctx {:context {:llm-provider :openrouter
                         :model live/openrouter-strong-model
+                        :ontology-reranker-model live/openrouter-strong-model
                         :injection-capture-rendered-block? true}}]
         (command! ctx {:command/name :evaluation/set-learning-judges-enabled
                        :enabled? true})
@@ -279,14 +287,26 @@
                               (:behaviors classified))
                   later (live/build-recursive-rlm!
                          ctx {:name "det-e2e-102-reuse"
-                              :instruction closed-loop-instruction
+                              :instruction reuse-instruction
                               :model live/openrouter-strong-model
                               :rlm {:auto-classify? true
                                     :auto-classify-behavioral-threshold 0.6}
                               :max-iterations 6})
-                  later-result (sheet/execute ctx (:sheet-id later)
-                                              {:question signature}
-                                              :timeout-ms 180000 :llm-call-budget 10)
+                  prior-calls (into #{} (map :event/id) (live/model-completions ctx))
+                  later-result (sheet/execute
+                                ctx (:sheet-id later)
+                                {:question (str "Branch A verified the red tile weighs 8 g. "
+                                                "Branch B verified the blue tile weighs 5 g. "
+                                                "What did the branches establish?")}
+                                :timeout-ms 180000 :llm-call-budget 10)
+                  calls (live/model-completions ctx)
+                  assignment (some #(when (and (= (:sheet-id later) (:source-sheet-id %))
+                                               (= (:trace-id later-result) (:source-tick-id %))
+                                               (= (:node-id later) (:source-node-id %)))
+                                      %)
+                                   (events-named ctx :classification/task-classified))
+                  reused (some #(when (= behavior-id (:behavior-id %)) %)
+                               (:behavioral-subtrees assignment))
                   injected (injection-record ctx (:sheet-id later)
                                              (:trace-id later-result))
                   description (ontology/get-description
@@ -309,6 +329,20 @@
                     (str "the match must come from the reranker: " (pr-str match))))
               (is (= mint-sentinel (first (str/split (:summary description) #" "))))
               (is (= :success (:status later-result)) (pr-str later-result))
+              (live/assert-live-provenance-for-model!
+               ctx (:trace-id later-result) live/openrouter-strong-model)
+              (is (some (fn [{:keys [event/id sheet-id node-id]}]
+                          (and (not (contains? prior-calls id))
+                               (= "rerank" (:name (sheet/get-node-definition
+                                                   ctx sheet-id node-id)))))
+                        calls)
+                  "the later run must record its own reranker call")
+              (is (= #{live/openrouter-strong-model} (into #{} (map :model) calls))
+                  "the automatic reranker and both researchers must use the pinned model")
+              (is (and (= :reranker (:rerank-source reused))
+                       (>= (:confidence reused) 0.6))
+                  (str "the later task must independently match the minted behavior, got "
+                       (pr-str (:behavioral-subtrees assignment))))
               (is (str/includes? (:rendered-block injected) mint-sentinel))
               (is (str/includes? (:rendered-block injected) (str behavior-id)))
               (is (= trace-id (:minted-by-tick-id audit))
