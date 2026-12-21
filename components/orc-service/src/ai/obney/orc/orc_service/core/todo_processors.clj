@@ -6066,6 +6066,7 @@
                      #(quot (System/nanoTime) 1000000)))
                researcher-quantum-started-monotonic-ms-ref (atom nil)
                researcher-ownership-epoch-ref (atom nil)
+               claim-start-id (when-not (:researcher-ownership-epoch event) (:event/id event))
                researcher-frontier-claim-attempted? (atom false)
                researcher-frontier-claimed? (atom false)
                researcher-lease-lost? (atom false)
@@ -6129,20 +6130,21 @@
                     (reset! researcher-frontier-claim-attempted? true)
                     (cp/process-command
                      (assoc context :command
-                            {:command/id (random-uuid)
-                             :command/timestamp (time/now)
-                             :command/name :sheet/claim-researcher-frontier
-                             :sheet-id sheet-id
-                             :tick-id tick-id
-                             :node-id node-id
-                             :budget-root-tick-id
-                             (or (:tick-id budget-root) tick-id)
-                             :ownership-epoch ownership-epoch
-                             :campaign-started-at-ms
-                             (:campaign-started-at-ms campaign-timing)
-                             :campaign-deadline-ms
-                             (:campaign-deadline-ms campaign-timing)
-                             :claimed-at (str (java.time.Instant/now))})))
+                            (cond-> {:command/id (random-uuid)
+                                    :command/timestamp (time/now)
+                                    :command/name :sheet/claim-researcher-frontier
+                                    :sheet-id sheet-id
+                                    :tick-id tick-id
+                                    :node-id node-id
+                                    :budget-root-tick-id
+                                    (or (:tick-id budget-root) tick-id)
+                                    :ownership-epoch ownership-epoch
+                                    :campaign-started-at-ms
+                                    (:campaign-started-at-ms campaign-timing)
+                                    :campaign-deadline-ms
+                                    (:campaign-deadline-ms campaign-timing)
+                                    :claimed-at (str (java.time.Instant/now))}
+                              claim-start-id (assoc :start-event-id claim-start-id)))))
                   frontier-anomaly-category
                   (:cognitect.anomalies/category frontier-result)
                   frontier-conflict?
@@ -6745,15 +6747,16 @@
                         terminal-observation (merge terminal-observation))
 
                       researcher-frontier-command-failed?
-                      {:command/id (random-uuid)
-                       :command/timestamp (time/now)
-                       :command/name :sheet/fail-node-execution
-                       :sheet-id sheet-id
-                       :tick-id tick-id
-                       :node-id node-id
-                       :researcher-expected-frontier-epoch
-                       (dec (long @researcher-ownership-epoch-ref))
-                       :error (.getMessage e)}
+                      (cond-> {:command/id (random-uuid)
+                               :command/timestamp (time/now)
+                               :command/name :sheet/fail-node-execution
+                               :sheet-id sheet-id
+                               :tick-id tick-id
+                               :node-id node-id
+                               :researcher-expected-frontier-epoch
+                               (dec (long @researcher-ownership-epoch-ref))
+                               :error (.getMessage e)}
+                        claim-start-id (assoc :start-event-id claim-start-id))
 
                       checkpointed?
                       nil

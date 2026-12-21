@@ -2022,7 +2022,7 @@ checklist](../docs/DETERMINISTIC-E2E-TEST-CHECKLIST.md#grain-read-efficiency-and
 A case can exercise several invariants. This count excludes unrelated open
 obligations elsewhere in this ledger.
 
-**158 obligations, 157 covered, 1 uncovered.** UPGRADE-2 requires an actual
+**161 obligations, 160 covered, 1 uncovered.** UPGRADE-2 requires an actual
 packaged consumer and a representative copy of deployed history. Synthetic
 events, a previous runtime and local application tests
 cannot establish that result.
@@ -2038,6 +2038,7 @@ cannot establish that result.
 | ClaimConsolidation.AttemptCountIsEvidenced, CrossWorkflowEvidenceFollowsItsTarget, BoundedReflectionEvidence, WhatCountsTowardConsolidation and ReflectionEvidenceUsesRecordedValues | LEARN-1 through LEARN-13, LOAD-4 and ONTO-1 cover full and recent counts, order, joins, prior classification records, limits, mapped inputs and outputs, late origins and graph queries with the external library. |
 | DurableOptimizationLifecycle.DurableModelEvidence, ResumeFromRecordedBoundary, AutomaticRecovery, PreserveMetricIdentity and AttemptAccountingSurvivesRecovery | LEARN-1, UPGRADE-9 and the six GEPA crash and restart runs check seed, proposal, historic inline retry and validation boundaries on pubsub and the tenant poller. |
 | WorkflowExecutionAccess.TerminalCancellationFence, PartialTimeoutEvidence, CancelledExecutionEvidence and ActualExecutionTiming | FENCE-1 through FENCE-14 exercise closure, handback, late terminal delivery, concurrent ownership, timeout overlap, deep ancestry and checkpointed re-tick delivery. A rejected child terminal cannot erase the child's earlier durable deadline. |
+| CheckpointedResearcherExecution.OneFrontierPerResearcherStart | FENCE-15 through FENCE-17 check delayed deliveries after a yield and after completion, including a failed claim. |
 | ExecutionRecovery and RecoverMapEachFanOut | MAP-RECOVERY-1 through MAP-RECOVERY-7 cover shared budget tags, repeated recovery, dispatch ownership and original item values. The existing nested map limitation still applies. |
 | ProviderAttemptObservation.ObservationsRemainSeparate, DelegateDeliveryIsIdempotent and retry accounting | RECEIPT-1, REPLY-1 through REPLY-4 and UPGRADE-9 check evidence, usage, unchanged tenant position on no-ops and a new visit after a retry. |
 | Test runtime lifecycle | STORE-6, STORE-7 and DRAIN-1 cover stopping discovery and subscribers, outstanding work and ordinary shutdown. The test runtime owns this coordination. |
@@ -2052,6 +2053,12 @@ cannot establish that result.
   form remain readable. Family usage keeps the original numeric fields and
   addition order. Raw evaluation now selects the latest trace revision just
   as cached evaluation does.
+- **Researcher delivery.** A delayed start could infer the next epoch from
+  the winner's checkpoint. A claim error on that stale start could also
+  close the queued successor. The conditional writes compare the original
+  start with the claim it must follow. Explicit recovery retains its fixed
+  epoch. The regression tests wait for both workers to finish. One test
+  injects a failed claim and runs the real failure command in both orders.
 - **Repeated execution.** The original node and published-version checks
   could return no records and still examine the same history on each run.
   A draft also loaded every previous blackboard edit. Scoped keyed models

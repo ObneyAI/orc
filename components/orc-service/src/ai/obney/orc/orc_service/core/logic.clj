@@ -400,22 +400,31 @@
   (sha-256
    (researcher-effects-canonical-value [logical-action-identity ownership-epoch attempt-ordinal])))
 
+(defn- start-follows-claim?
+  "For an inferred epoch, the previous claim must predate the start.
+   Explicit recovery already specifies the exact epoch it can claim."
+  [start-id claim-id]
+  (or (nil? start-id)
+      (and (some? claim-id) (neg? (compare claim-id start-id)))))
+
 (defn frontier-cas
   "CAS that advances one campaign frontier from the immediately prior epoch.
 
-   Epoch 1 is the only legal initial claim.  Callers derive later candidates
-   from the durable frontier they are processing, never from this reducer."
-  [campaign-tag candidate-epoch]
+   A worker can infer the next epoch from a checkpoint only if its start
+   follows the previous claim. A delayed copy of the same start may see the
+   winner's checkpoint. It cannot claim the successor's work."
+  [campaign-tag candidate-epoch start-event-id]
   {:tags #{campaign-tag}
    :types #{frontier-event-type}
    :predicate-fn
    (fn [events]
      (let [latest-epoch
-           (reduce (fn [latest event]
-                     (max latest (:ownership-epoch event)))
-                   0
-                   events)]
-       (= candidate-epoch (inc latest-epoch))))})
+           (reduce (fn [latest {:keys [event/id ownership-epoch]}]
+                     (if (start-follows-claim? start-event-id id)
+                       (max latest ownership-epoch)
+                       (reduced nil)))
+                   0 events)]
+       (and (some? latest-epoch) (= candidate-epoch (inc latest-epoch)))))})
 
 (defn claim-cas
   "CAS that fences a claim on the campaign's current frontier epoch.
@@ -8409,7 +8418,9 @@
   [state event]
   (case (:event/type event)
     :rlm/researcher-frontier-claimed
-    (update state :epoch (fnil max 0) (:ownership-epoch event))
+    (cond-> state
+      (>= (:ownership-epoch event) (:epoch state 0))
+      (assoc :epoch (:ownership-epoch event) :frontier-id (:event/id event)))
 
     :rlm/researcher-resume-state-saved
     (let [duration (long (or (get-in event [:resume-state :max-observed-quantum-duration-ms]) 0))]
@@ -8431,7 +8442,7 @@
 (defn completion-allowed?
   "Accept only the original delivery under its current owner. Reduce the
    concurrent tail without retaining other completions or their payloads."
-  [events {:keys [lineage tick-id completion-id visit owner node-id epoch max-ms]}]
+  [events {:keys [lineage tick-id completion-id visit owner node-id epoch max-ms start-event-id]}]
   (let [result
         (reduce (fn [facts event]
                   (let [own? (= tick-id (:tick-id event))]
@@ -8456,6 +8467,7 @@
          (or (nil? epoch)
              (and (not (:closed? result))
                   (= epoch (:epoch result 0))
+                  (or (zero? epoch) (start-follows-claim? start-event-id (:frontier-id result)))
                   (or (nil? max-ms) (>= max-ms (:max-ms result 0))))))))
 
 (defn engine-key?
@@ -12029,11 +12041,13 @@
 (defn completion-guard
   "Grain intersects tags. A child must see cancellations tagged only with an
    ancestor. Check the typed tail after the observed position."
-  [{:keys [tick-id node-id completion-id inputs researcher-ownership-epoch]}
+  [{:keys [tick-id node-id completion-id inputs researcher-ownership-epoch
+            researcher-expected-frontier-epoch start-event-id]}
    {:keys [checked-through lineage owner epoch tick]} max-ms]
   (let [evidence {:tick-id tick-id :lineage lineage :node-id node-id
                   :completion-id completion-id :visit (when completion-id (exec-context inputs))
                   :epoch epoch
+                  :start-event-id (when researcher-expected-frontier-epoch start-event-id)
                   :owner (cond-> owner
                            (and epoch (:completed-at tick) (not= :running (:root-status tick)))
                            (assoc :closed? true))

@@ -1263,6 +1263,15 @@ contract CheckpointedResearcherExecution {
         -- same workflow execution. Completed ancestors and siblings are not
         -- re-executed merely because the researcher requires another quantum.
 
+    @invariant OneFrontierPerResearcherStart
+        -- A delivery can claim only the frontier that its durable start
+        -- authorizes. Redelivery after a checkpoint, yield or completion
+        -- cannot take the next epoch or dispatch another effect. A new
+        -- successor start or an explicit recovery can still acquire its
+        -- own epoch. This also holds for starts without an explicit epoch.
+        -- A failed claim can fail the campaign only for a start that still
+        -- has authority to claim it. A stale worker cannot fail its successor.
+
     @invariant ExternalBoundariesAdvanceTheFrontier
         -- Provider responses, inline provider primitives, inline tool outcomes,
         -- behavior mints and generated child-tree outcomes each become durable

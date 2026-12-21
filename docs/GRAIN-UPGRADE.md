@@ -41,6 +41,8 @@ A parent cancellation may carry only the parent's tag. Grain intersects tags, so
 
 A manual cancellation stays cancelled. A caller deadline keeps its timeout evidence even if an ancestor then prevents a second terminal fact. Resuming a named poller between a committed iteration and its checkpoint does not start the iteration twice. Ordinary no-op deliveries omit the optional events field, avoiding empty transactions. Required checkpoint writes and explicit conditional appends keep their original semantics. Clients inspecting raw command replies should handle a missing optional events field as no emitted events.
 
+A checkpointed researcher can receive the same start twice. If the first worker has already saved its progress, the second can see a checkpoint that did not exist when the start was recorded. ORC now checks the start against the previous claim during the conditional write. A stale delivery can neither take the next model call nor fail the queued worker if its own claim encounters an error. An explicit recovery still uses its assigned epoch. This check adds no event or separate read.
+
 Recovery starts from active work and reads the typed history it needs for the affected execution. Map recovery preserves dispatch reservations, input identity and per-visit outputs. An interrupted map opened two selected files instead of fifteen in the recording-file-store test. A new worker reconstructs its own state. The existing limits on nested map recovery still apply.
 
 ### History, evaluation and learning

@@ -1035,6 +1035,7 @@
    [:sheet-id :uuid]
    [:tick-id :uuid]
    [:node-id :uuid]
+   [:start-event-id {:optional true} :uuid]
    [:budget-root-tick-id {:optional true} :uuid]
    [:ownership-epoch [:and :int [:>= 1]]]
     [:campaign-started-at-ms {:optional true} [:and :int [:>= 0]]]
@@ -1141,6 +1142,7 @@
     [:node-id :uuid]
     [:error :string]
     [:researcher-expected-frontier-epoch {:optional true} [:and :int [:>= 0]]]
+    [:start-event-id {:optional true} :uuid]
     [:duration-ms {:optional true} :int]]
 
    :sheet/record-rlm-tree-node-completion

@@ -2935,7 +2935,7 @@
   {:authorized? logic/commands-authenticated?}
   "Atomically acquire one checkpointed researcher campaign frontier epoch."
   [{{:keys [sheet-id tick-id node-id budget-root-tick-id ownership-epoch claimed-at
-            campaign-started-at-ms campaign-deadline-ms]} :command :as ctx}]
+            start-event-id campaign-started-at-ms campaign-deadline-ms]} :command :as ctx}]
   (let [campaign-tag (logic/campaign-tag sheet-id tick-id node-id)]
     {:command-result/events
      [(rm/event ctx
@@ -2955,7 +2955,7 @@
                 (some? campaign-deadline-ms)
                 (assoc :campaign-deadline-ms campaign-deadline-ms))})]
      :command-result/cas
-     (logic/frontier-cas campaign-tag ownership-epoch)}))
+     (logic/frontier-cas campaign-tag ownership-epoch start-event-id)}))
 
 (defcommand :sheet claim-researcher-effect
   {:authorized? logic/commands-authenticated?}
