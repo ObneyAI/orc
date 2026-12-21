@@ -50,3 +50,12 @@
         (is (= [timeout-id older-id] (mapv :trace-id ordered)))
         (is (= #{"2026-08-11T13:51:00Z" "2026-08-11T13:52:00Z"}
                (set (map :started-at replayed))))))))
+
+(deftest historical-timestamps-cannot-break-the-catalog
+  (let [sid (random-uuid)
+        tid (random-uuid)
+        ctx-event (fn [time] {:trace-id tid :sheet-id sid :started-at time :node-traces []})]
+    (is (= "1970-01-01T00:00:00Z"
+           (:started-at (logic/catalog-entry nil (ctx-event (java.util.Date. 0))))))
+    (is (neg? (compare (logic/trace-time-key (ctx-event "unknown"))
+                       (logic/trace-time-key (ctx-event "1970-01-01T00:00:00Z")))))))

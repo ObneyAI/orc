@@ -22,6 +22,7 @@
                     (filter #(and (= trace-id (:tick-id %)) (:model %)))
                     (event-store/read (:event-store ctx)
                                       {:tenant-id (:tenant-id ctx)
+                                       :tags #{[:tick trace-id]}
                                        :types #{:sheet/node-execution-completed}}))]
     (when (seq calls)
       {:model (:model (first calls))

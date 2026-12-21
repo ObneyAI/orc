@@ -320,6 +320,94 @@
     (rmp/l1-clear!)
     (assoc ctx :cache cache ::rebuild-dir dir)))
 
+(deftest learning-scores-are-scoped-to-one-execution
+  (with-judging-off [ctx]
+    (let [sid (random-uuid)
+          nid (random-uuid)
+          tid (random-uuid)
+          emit! (fn [node judge]
+                  (command! ctx {:command/name :evaluation/record-judge-score
+                                 :sheet-id sid :node-id node :tick-id tid :judge-name judge
+                                 :judge-config {:type :custom} :score 0.8 :feedback judge
+                                 :dimensions []}))
+          read! es/read
+          owner (Thread/currentThread)
+          calls (atom [])]
+      (doseq [[node judge] [[nid "first"] [(random-uuid) "other"] [nid "second"]]]
+        (is (= 1 (count (:command-result/events (emit! node judge))))))
+      (is (empty? (:command-result/events (emit! nid "first"))))
+      (let [scores (with-redefs [es/read (fn [store query]
+                                           (when (= owner (Thread/currentThread))
+                                             (swap! calls conj query))
+                                           (read! store query))]
+                     (evaluation/get-judge-scores ctx sid nid tid))]
+        (is (= [["first" 0.8 "first"] ["second" 0.8 "second"]]
+               (mapv (juxt :judge-name :score :feedback) scores)))
+        (is (= [#{[:tick tid] [:sheet sid] [:node nid]}] (mapv :tags @calls)))
+        (is (= [#{:judge/score-emitted}] (mapv :types @calls))))
+      (is (= [] (evaluation/get-judge-scores ctx sid nid (random-uuid)))))))
+
+(deftest assessment-queries-follow-historical-tags
+  (with-judging-off [ctx]
+    (let [{:keys [sheet-id node-id]} (sheet-with-judge! ctx)
+          {:keys [assessment-id tick-id subject-completion-id] :as a} (run-node! ctx sheet-id node-id)
+          other (sheet-with-judge! ctx)
+          b (run-node! ctx (:sheet-id other) (:node-id other))
+          _ (settle! ctx b (scored-with 0.1))
+
+          terminal (es/->event {:type :evaluation/assessment-scored
+                                :tags #{[:sheet sheet-id] [:node node-id] [:tick tick-id]
+                                        [:assessment assessment-id] [:subject subject-completion-id]}
+                                :body {:assessment-id assessment-id :score 0.45 :dimensions []}})
+          _ (is (nil? (:cognitect.anomalies/category
+                       (es/append (:event-store ctx) {:events [terminal] :tenant-id (:tenant-id ctx)}))))
+          query {:sheet-id sheet-id :node-id node-id}
+          expected (evaluation/get-assessments ctx {})
+          cold (with-fresh-cache ctx)
+          owner (Thread/currentThread)
+          read! es/read
+          queries (atom [])
+          observe (fn [f]
+                    (reset! queries [])
+                    (with-redefs [es/read (fn [store arg]
+                                           (when (= owner (Thread/currentThread))
+                                             (swap! queries conj arg))
+                                           (read! store arg))]
+                      (f)))]
+      (try
+        (is (= #{assessment-id (:assessment-id b)} (set (map :assessment-id expected))))
+        (doseq [[filter-tags scope] [[{:tick-id tick-id} #{[:tick tick-id]}]
+                                     [query #{[:sheet sheet-id] [:node node-id]}]
+                                     [{:sheet-id sheet-id} #{[:sheet sheet-id]}]]]
+          (let [found (observe #(evaluation/get-assessments cold filter-tags))]
+            (is (= [{:assessment-id assessment-id :status :scored :score 0.45}]
+                   (mapv #(select-keys % [:assessment-id :status :score]) found)))
+            (is (= [scope] (mapv :tags @queries)))))
+        (is (= 1 (count (:versions (observe #(evaluation/get-node-performance cold query))))))
+        (is (= [#{[:sheet sheet-id] [:node node-id]}] (mapv :tags @queries)))
+        (is (= [assessment-id] (mapv :assessment-id (observe #(evaluation/get-performance-trend cold
+                                                               (assoc query :judge-name (:judge-name a)))))))
+        (is (= [#{[:sheet sheet-id] [:node node-id]}] (mapv :tags @queries)))
+        (is (= [0.45] (mapv :trailing-mean (observe #(evaluation/get-low-performing cold
+                                                      {:sheet-id sheet-id :below 0.8})))))
+        (is (= [#{[:sheet sheet-id]}] (mapv :tags @queries)))
+        (let [report (observe #(evaluation/get-assessment-report cold
+                                {:assessment-ids [assessment-id assessment-id]
+                                 :subject-ids [subject-completion-id]}))]
+          (is (= [1] (mapv :total report)))
+          (is (= [1] (mapv :scored report)))
+          (is (= 1 (count @queries)))
+          (is (= #{#{[:assessment assessment-id]} #{[:subject subject-completion-id]}}
+                 (set (map :tags (first @queries))))))
+        (is (= [] (observe #(evaluation/get-assessment-report cold {:assessment-ids []}))))
+        (is (empty? @queries))
+        (is (= expected (evaluation/get-assessments cold {})))
+        (finally
+          (kv/stop (:cache cold))
+          (let [f (java.io.File. ^String (::rebuild-dir cold))]
+            (doseq [c (.listFiles f)] (.delete c))
+            (.delete f)))))))
+
 (deftest a-fresh-rebuild-reproduces-performance
   (with-judging-off [ctx]
     (let [{:keys [sheet-id node-id]} (sheet-with-judge! ctx)
@@ -503,7 +591,7 @@
           unwatched (sheet-with-judge! ctx "plain" {:type :heuristic-structural})
           watched (sheet-with-judge! ctx "structure" {:type :heuristic-structural :alert alert})]
       (with-redefs [es/read (fn [store opts]
-                              (swap! reads conj (assoc (select-keys opts [:types :tags])
+                              (swap! reads conj (assoc (select-keys opts [:types :tags :limit :reverse?])
                                                        :thread (.getId (Thread/currentThread))))
                               (real-read store opts))]
         (testing "terrible scores from a judge with no alert"
@@ -525,7 +613,12 @@
                                                     (scored-with 0.0))))]
             (is (wait-until 15000 #(= 1 (count (signals ctx "structure")))))
             (is (signal-read-of-cell? @reads (eval-logic/cell-id (eval-logic/cell-key (first rs))))
-                "control: the counter does see an alert stage read")))))))
+                "control: the counter does see an alert stage read")
+            (is (every? #(and (= 1 (:limit %)) (:reverse? %))
+                        (filter #(and (= eval-logic/signal-types (:types %))
+                                      (not= (.getId (Thread/currentThread)) (:thread %)))
+                                @reads))
+                "one latest signal suffices for each watched cell")))))))
 
 
 (def ^:private queued-scores (atom []))

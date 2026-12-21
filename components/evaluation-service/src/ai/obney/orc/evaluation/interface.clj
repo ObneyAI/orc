@@ -137,8 +137,8 @@
 
 (def get-traces-raw
   "Get raw sheet execution traces.
-   See queries/get-traces-raw for full documentation."
-  queries/get-traces-raw)
+   See logic/get-traces-raw for full documentation."
+  logic/get-traces-raw)
 
 (def get-node-stats
   "Get basic statistics for LLM node executions.

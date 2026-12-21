@@ -247,3 +247,42 @@
                                       (= :output (:key %))) events))))
         (is (= 8 (count (filter #(and (= :sheet/execution-value-referenced (:event/type %))
                                       (= :output (:key %))) events))))))))
+
+(deftest selected-event-ids-do-not-open-other-value-files
+  (let [objects (atom {})]
+    (h/with-async-test-context
+      [ctx {:context {:orc/value-storage {:type :file-store}
+                      :orc/file-store (->MemoryFileStore objects)}}]
+      (let [{:keys [sheet-id]} (setup-copy-sheet! ctx "select-write")
+            result (service-commands/execute ctx sheet-id {:input large-value})
+            tick (:trace-id result)
+            writes (event-type (h/read-tick-events ctx tick) :sheet/execution-value-written)
+            input (some #(when (= :input (:key %)) %) writes)
+            output (some #(when (= :output (:key %)) %) writes)
+            lookup #(service-read-models/values-by-event-id ctx (:tenant-id ctx) tick [%])]
+        (is (= :success (:status result)))
+        (is (every? :value-reference [input output]))
+        (is (h/settle-until! #(h/trace-stored? ctx tick)))
+        (swap! objects dissoc (get-in output [:value-reference :file-id]))
+        (is (= {(:event/id input) large-value} (lookup (:event/id input))))
+        (is (= {(:value-id input) large-value} (lookup (:value-id input))))
+        (is (= {} (lookup (random-uuid))))
+        (is (thrown? clojure.lang.ExceptionInfo (lookup (:event/id output))))))))
+
+(deftest seed-reads-are-scoped-to-the-store-and-tenant
+  (h/with-test-context [left]
+    (h/with-test-context [right]
+      (let [tick (random-uuid)
+            tenant (random-uuid)
+            cases [[(assoc left :tenant-id tenant) "one"]
+                   [(assoc left :tenant-id (random-uuid)) "two"]
+                   [(assoc right :tenant-id tenant) "three"]]]
+        (doseq [[ctx value] cases]
+          (let [{:keys [sheet-id]} (setup-copy-sheet! ctx value)
+                result (h/run-command ctx (assoc (h/make-tick-tree-command sheet-id :tick-id tick)
+                                                 :inputs {:input value}))]
+            (is (some :seed-sources (:command-result/events result)))))
+        (doseq [[ctx value] (concat cases (reverse cases))]
+          (is (= {:input value}
+                 (service-read-models/resolve-values ctx (:tenant-id ctx) tick
+                                                     {:input {:key :input}} [:input]))))))))

@@ -5942,11 +5942,10 @@ per input candidate."))
   [context {:keys [status trace-id]}]
   (when (and trace-id (not= :success status))
     (try
-      (some #(when (and (= :sheet/node-execution-completed (:event/type %))
-                        (= :failure (:status %))
-                        (:provider-evidence %))
-               (:provider-evidence %))
-            (reverse (orc/value-log-read-tick-events context (:tenant-id context) trace-id)))
+      (reduce (fn [_ event]
+                (when (and (= :failure (:status event)) (:provider-evidence event))
+                  (reduced (:provider-evidence event))))
+              nil (orc/read-tick-completions context trace-id {:reverse? true}))
       (catch Exception _ nil))))
 
 (defn execute-reflection
@@ -6689,6 +6688,40 @@ per input candidate."))
     (assoc :timestamp (str (:event/timestamp event)))
     true project-observation))
 
+(defn observation-scope [{:keys [tick-id node-id]}]
+  (when tick-id
+    (cond-> #{[:tick tick-id]} node-id (conj [:node node-id]))))
+
+(defn observation-facts [events judge-scores]
+  (mapv (fn [event]
+          (let [scores (get judge-scores [(:sheet-id event) (:tick-id event)])]
+            (with-meta
+              (cond-> (clean-event-for-llm event)
+                (seq scores)
+                (assoc :judge-scores
+                       (mapv #(select-keys % [:judge-name :judge-config :score :feedback
+                                              :dimensions :emitted-at]) scores)))
+              #:ai.obney.orc.ontology.core.todo-processors
+              {:raw event :judge-node-ids (into #{} (keep :node-id) scores)})))
+        events))
+
+(defn learning-node-record
+  "One node's recorded execution, values resolved VERBATIM through the value
+   log: its inputs, its outputs, its failure, whole."
+  [completion {:keys [inputs outputs]}]
+  (let [legacy-inputs (into {} (remove (fn [[k _]] (and (keyword? k) (namespace k))))
+                            (when (map? (:inputs completion)) (:inputs completion)))
+        exec-context (into {} (filter (fn [[k _]] (and (keyword? k) (namespace k))))
+                           (when (map? (:inputs completion)) (:inputs completion)))
+        inputs (merge legacy-inputs inputs)]
+    (cond-> (select-keys completion [:node-id :node-type :status :duration-ms :error
+                                     :failure-kind :model-fallback :decision
+                                     :condition-answer :raw-response :read-keys])
+      (seq (:write-keys completion)) (assoc :write-keys (:write-keys completion))
+      (seq exec-context) (assoc :exec-context exec-context)
+      (seq inputs) (assoc :inputs inputs)
+      (seq outputs) (assoc :outputs outputs))))
+
 (def ^:private workflow-fact-node-keys
   [:node-id :node-type :status :duration-ms :error :failure-kind :model-fallback
    :decision :condition-answer :read-keys :write-keys :input-profile :write-profile
@@ -7120,6 +7153,47 @@ per input candidate."))
   (let [s (or (:source-sheet-id ev) (:sheet-id ev))
         t (or (:source-tick-id ev) (:tick-id ev))]
     (when (and (uuid? s) (uuid? t)) [s t])))
+
+(defn occurrence-score-totals
+  "Accumulate judge scores without retaining their feedback or other payloads."
+  [totals {:keys [sheet-id tick-id score]}]
+  (if (number? score)
+    (update totals [sheet-id tick-id]
+            (fn [[sum n]] [(+ (or sum 0.0) score) (inc (or n 0))]))
+    totals))
+
+(defn winning-shape-reducer
+  "Retain the last successful fingerprint per requested campaign in durable
+   order. A campaign with only failed bookends is present with a nil shape.
+   Only a missing entry may be supplied by the legacy replay."
+  [pairs]
+  (fn [by-pair {:keys [source-sheet-id source-tick-id status tree-fingerprint]}]
+    (let [pair [source-sheet-id source-tick-id]]
+      (cond
+        (not (contains? pairs pair)) by-pair
+        (= :success status) (assoc by-pair pair tree-fingerprint)
+        (contains? by-pair pair) by-pair
+        :else (assoc by-pair pair nil)))))
+
+(defn classified-baseline
+  "Count all assignments and all their execution outcomes. The prompt only
+   shows the latest outcome per occurrence. Repeated assignments of the
+   same occurrence must not multiply either outcomes or judge scores."
+  [assignments executions scores]
+  (let [pairs (into #{} (map (juxt :source-sheet-id :source-tick-id)) assignments)
+        outcomes (mapcat executions pairs)
+        totals (frequencies (map :status outcomes))
+        judged (mapcat scores pairs)]
+    (cond-> {:total-assignments (count assignments)
+             :success-count (get totals :success 0)
+             :failure-count (get totals :failure 0)
+             :distinct-tree-shapes (count (into #{} (keep :tree-fingerprint) outcomes))}
+      (seq judged)
+      (assoc :judge-averages
+             (into {}
+                   (map (fn [[judge entries]]
+                          [judge (/ (reduce + 0.0 (map :score entries)) (double (count entries)))]))
+                   (group-by :judge-name judged))))))
 
 (defn evidence-window-episodes
   "The occurrences this consolidation reasoned over, oldest first, deduped and
@@ -8543,16 +8617,14 @@ per input candidate."))
    executions. Nil when there is no event."
   [target-type target-id events]
   (when (seq events)
-    (let [success? #(= :success (:status %))]
+    (let [successes (count (filter #(= :success (:status %)) events))]
       {target-type target-id
-       :executions (->> events
-                        (mapv (fn [e] {:status (:status e)
-                                       :duration-ms (:duration-ms e)
-                                       :timestamp (str (:event/timestamp e))}))
-                        (take-last rolling-window-size)
-                        vec)
-       :success-count (count (filter success? events))
-       :failure-count (count (remove success? events))
+       :executions (mapv (fn [e] {:status (:status e)
+                                   :duration-ms (:duration-ms e)
+                                   :timestamp (str (:event/timestamp e))})
+                         (take-last rolling-window-size events))
+       :success-count successes
+       :failure-count (- (count events) successes)
        :total-duration (transduce (map #(or (:duration-ms %) 0)) + 0 events)})))
 
 (defn learning-source-tick-ids
@@ -8743,6 +8815,20 @@ per input candidate."))
    keyword, tree-fingerprint hash)."
   [v]
   (java.util.UUID/nameUUIDFromBytes (.getBytes (str v) "UTF-8")))
+
+(def ^:private observation-fields
+  [:tick-id :source-tick-id :node-id :status :duration-ms :event/timestamp])
+
+(defn observation-reference
+  "One compact row per event ID. The target is first for Grain's index.
+   Keep the matching, origin and baseline fields in a fixed order without
+   repeating field names. Value payloads stay in the event store."
+  [target-type event]
+  (into [(get event target-type)] (map #(get event %)) observation-fields))
+
+(defn observation-for-target [target-id {:keys [key value]}]
+  (when (= target-id (first value))
+    (assoc (zipmap observation-fields (next value)) :event/id key)))
 
 (defn conversion-marker-tag
   "The tag of the marker that records the conversion of the whole bodies of the targets of

@@ -193,3 +193,32 @@
                                 (java.io.ByteArrayInputStream. (.getBytes ^String (:body response) "UTF-8")) :json))]
         (is (= 200 (:status response)))
         (is (= observed (get-in body [0 :outcome :provider-observations])))))))
+
+(deftest provider-ownership-reads-only-the-canonical-start
+  (let [ctx (h/create-async-test-context {:context {:auth-claims {:sub "trusted-test"}}})]
+    (try
+      (let [{:keys [tick-id node-start-id] :as owner} (execution ctx)
+            later (execution ctx)
+            event-id (:event/id (first (filter #(= :sheet/node-execution-completed (:event/type %))
+                                              (h/read-tick-events ctx tick-id))))
+            read! es/read
+            requests (atom [])
+            thread (Thread/currentThread)
+            lookup (fn [id] (bt/provider-attempts ctx {:tick-id tick-id :node-start-id id}))]
+        (is (uuid? event-id))
+        (with-redefs [es/read (fn [store q]
+                                (when (and (identical? thread (Thread/currentThread))
+                                           (contains? (:tags q) [:tick tick-id]))
+                                  (swap! requests conj q))
+                                (read! store q))]
+          (is (nil? (::anom/category (bt/start-provider-attempt! ctx owner))))
+          (is (= [(:invocation-id owner)] (mapv :invocation-id (:query/result (lookup node-start-id)))))
+          (is (= ::anom/not-found (::anom/category (lookup event-id))))
+          (is (= ::anom/not-found (::anom/category (lookup (:node-start-id later)))))
+          (is (= [node-start-id node-start-id event-id (:node-start-id later)] (mapv :as-of @requests)))
+          (is (every? #(and (:reverse? %) (= 1 (:limit %)) (= (:tenant-id ctx) (:tenant-id %)))
+                      @requests))
+          (is (= ::anom/not-found (::anom/category (lookup (random-uuid)))))
+          (is (= #{:sheet/node-execution-started} (:types (last @requests))))
+          (is (nil? (:as-of (last @requests))))))
+      (finally (h/stop-async-context ctx)))))

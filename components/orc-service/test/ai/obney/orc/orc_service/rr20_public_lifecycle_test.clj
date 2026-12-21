@@ -11,7 +11,7 @@
    REUSED verbatim from `checkpointed_researcher_test`'s
    `quoted-inline-code-tree-is-durable-source-and-executes` (RR-6's durable-
    source proof: `(emit-tree! (quote <tree>))`, `with-redefs [llm/predict
-   (fn [& _] (case (swap! calls inc) ...))]`). The REAL, unmocked Phase-2
+   (fn [_ module inputs _] ...)]`). The REAL, unmocked Phase-2
    failure mode — a `:code` leaf whose `:fn` throws — is reused verbatim from
    `rlm_tree_executor_test`'s `tree-with-failing-llm-node-propagates-error`
    (an LLM leaf there; a `:code` leaf here) and
@@ -126,6 +126,22 @@
                          :enabled? true}))
   ctx)
 
+(defn- grade-repair
+  "The learner also asks four model-backed judges to grade the final result.
+   Exercise their workflows without consuming a scripted researcher turn."
+  [module judge-calls]
+  (let [fields (set (map :name (:outputs module)))
+        outputs (select-keys {:reasoning "The second attempt produced the requested value."
+                              :feedback "The repair recovered cleanly."
+                              :band 4
+                              :grounded-claims ["repaired-value"] :ungrounded-claims []
+                              :requirements-met ["produce a value"] :requirements-missed []
+                              :reasoning-strengths ["repairs the failed step"] :reasoning-weaknesses []
+                              :aspects-covered ["repaired output"] :aspects-missing []}
+                             fields)]
+    (swap! judge-calls conj fields)
+    {:outputs outputs :usage {:prompt_tokens 2 :completion_tokens 1 :total_tokens 3}}))
+
 (deftest a-fail-then-repair-campaign-crystallizes-the-repaired-shape-as-the-proven-pattern
   (testing "RR-20 Cycle 6 — the full public lifecycle: through sheet/execute, a
             checkpointed researcher's Phase-2 tree FAILS then a repair SUCCEEDS
@@ -137,6 +153,7 @@
       (with-learning-on ctx)
       (let [class-id (random-uuid)
             calls (atom 0)
+            judge-calls (atom [])
             definition
             (sheet/workflow "rr20-public-lifecycle"
               (sheet/blackboard {:produced :string})
@@ -158,24 +175,34 @@
         (capture-floor! ctx class-id "implement: produce a value, repairing on failure")
         (Thread/sleep 150)
         (with-redefs [llm/predict
-                      (fn [& _]
-                        (case (swap! calls inc)
-                          1 {:outputs {:code tree-a-code}
-                             :reasoning "emit the first attempt"
-                             :usage {:prompt_tokens 4 :completion_tokens 3 :total_tokens 7}}
-                          2 {:outputs {:code tree-b-code}
-                             :reasoning "the first attempt failed; repair and re-emit"
-                             :usage {:prompt_tokens 5 :completion_tokens 4 :total_tokens 9}}
-                          3 {:outputs {:code "(final! {:produced (get-var :produced)})"}
-                             :reasoning "the repair succeeded"
-                             :usage {:prompt_tokens 3 :completion_tokens 2 :total_tokens 5}}
-                          (throw (ex-info "RR-20 public-lifecycle fixture exceeded three turns" {}))))]
+                      (fn [_ module inputs _]
+                        (if (and (contains? inputs :rubric) (contains? inputs :host-outputs))
+                          (grade-repair module judge-calls)
+                          (case (swap! calls inc)
+                            1 {:outputs {:code tree-a-code}
+                               :reasoning "emit the first attempt"
+                               :usage {:prompt_tokens 4 :completion_tokens 3 :total_tokens 7}}
+                            2 {:outputs {:code tree-b-code}
+                               :reasoning "the first attempt failed; repair and re-emit"
+                               :usage {:prompt_tokens 5 :completion_tokens 4 :total_tokens 9}}
+                            3 {:outputs {:code "(final! {:produced (get-var :produced)})"}
+                               :reasoning "the repair succeeded"
+                               :usage {:prompt_tokens 3 :completion_tokens 2 :total_tokens 5}}
+                            (throw (ex-info "RR-20 public-lifecycle fixture exceeded three turns" {})))))]
           (let [result (sheet/execute ctx sheet-id {} :tick-id tick-id :timeout-ms 30000)]
 
             (is (= :success (:status result)) (pr-str result))
             (is (= "repaired-value" (get-in result [:outputs :produced])) (pr-str result))
             (is (= tick-id (:trace-id result)))
+            (let [assessments #(into [] (es/read (:event-store ctx)
+                                                  {:tenant-id (:tenant-id ctx)
+                                                   :types #{:evaluation/assessment-scored}}))]
+              (is (h/settle-until! #(= 5 (count (assessments))) :timeout-ms 10000)
+                  (pr-str (mapv :judge-name (assessments))))
+              (is (= #{"grounding" "instruction-following" "completeness" "reasoning" "heuristic-structural"}
+                     (set (map :judge-name (assessments))))))
             (is (= 3 @calls))
+            (is (= 4 (count @judge-calls) (count (set @judge-calls))))
 
             (is (h/settle-until!
                  #(= 2 (count (filter (fn [e] (and (= :sheet/rlm-tree-execution-completed

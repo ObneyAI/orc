@@ -259,3 +259,152 @@
       (is (pos? @reads) "the instrumentation observed the reads")
       (is (<= @reads (* 10 ticks))
           (str @reads " event-store reads for " ticks " tick(s) and " (count family) " entries")))))
+
+(deftest execution-family-reuses-the-owned-start-in-each-tick
+  (h/with-async-test-context [ctx]
+    (let [child (build-child! ctx)
+          parent (sheet/build-workflow! ctx
+                   (sheet/workflow "family snapshots"
+                     (sheet/blackboard bb)
+                     (sheet/sequence "root"
+                       (sheet/code "one" :fn (fq "one") :reads [:request] :writes [:mid])
+                       (sheet/delegate "del" :target-sheet-id child
+                         :reads [:mid] :writes [:answer]))))
+          run (sheet/execute ctx parent {:request "hello"})
+          caller (Thread/currentThread)
+          reads (atom [])
+          read! es/read
+          family (with-redefs [es/read (fn [store query]
+                                         (when (= caller (Thread/currentThread))
+                                           (swap! reads conj query))
+                                         (read! store query))]
+                   (sheet/get-execution-family ctx (:trace-id run)))
+          ticks (set (map :tick-id family))]
+      (is (= :success (:status run)))
+      (is (= ["one" "inner" "del" "root"] (names family)))
+      (is (= 2 (count ticks)))
+      (is (= (:trace-id run) (:parent-tick-id (second family))))
+      (is (= {:mid "one:hello"} (:outputs (first family)) (:inputs (second family))))
+      (is (= "inner:one:hello" (get-in (second family) [:outputs :answer])
+             (get-in run [:outputs :answer])))
+      (doseq [id ticks]
+        (let [queries (filter #(= #{[:tick id]} (:tags %)) @reads)]
+          (is (= 1 (count queries)) (pr-str queries))
+          (is (= (:tenant-id ctx) (:tenant-id (first queries)))))))))
+
+(def ^:private item-barrier (atom nil))
+
+(defn synchronized-item [args]
+  (let [^java.util.concurrent.CountDownLatch gate @item-barrier]
+    (.countDown gate)
+    (when-not (.await gate 5 java.util.concurrent.TimeUnit/SECONDS)
+      (throw (ex-info "Expected all item workers to overlap" {})))
+    (per-item args)))
+
+(defn- check-map-reads [parallelism]
+  (h/with-async-test-context [ctx]
+    (let [sid (sheet/build-workflow! ctx
+                (sheet/workflow "mapped output reads"
+                  (sheet/blackboard bb)
+                  (sheet/map-each "each" :from :items :as :item :into :results :parallel parallelism
+                    (sheet/code "per-item" :fn (fq "synchronized-item") :reads [:item] :writes [:result]))))
+          items (mapv #(str "item-" %) (range 32))
+          tick (random-uuid)
+          reads (atom [])
+          read! es/read
+          gate (java.util.concurrent.CountDownLatch. parallelism)
+          _ (reset! item-barrier gate)
+          result (with-redefs [es/read (fn [store q]
+                                         (when (= #{[:tick tick]} (:tags q))
+                                           (swap! reads conj q))
+                                         (read! store q))]
+                   (let [run (sheet/execute ctx sid {:items items} :tick-id tick :timeout-ms 30000)]
+                     (is (h/settle-until! #(h/trace-stored? ctx tick)))
+                     run))
+          expected (mapv #(hash-map :result (str "item:" %)) items)
+          family (sheet/get-execution-family ctx tick)
+          aggregate (filter #(= "each" (:node-name %)) family)
+          full (remove #(or (:types %) (:limit %) (:after %)) @reads)]
+      (is (zero? (.getCount gate)))
+      (is (= :success (:status result)))
+      (is (= expected (get-in result [:outputs :results])))
+      (is (= 33 (count family)))
+      (is (= [expected] (mapv #(get-in % [:outputs :results]) aggregate)))
+      (is (= (set items) (set (keep #(get-in % [:inputs :item]) family))))
+      (is (seq @reads))
+      (is (<= (count full) 5))
+      (let [history (remove #(or (:limit %) (:after %)) @reads)
+            completions (filter #(contains? (:types %) :sheet/node-execution-completed) history)
+            outputs (filter #(contains? (:types %) :sheet/execution-value-written) history)
+            single-inputs (filter #(and (:as-of %) (= 1 (:limit %)) (not (:types %))) @reads)]
+        (is (<= (count completions) 6))
+        (is (<= (count outputs) 6))
+        (is (<= (count single-inputs) 3)))
+      (let [contexts (filter #(= service-logic/tick-execution-context-events (:types %)) @reads)
+            definitions (filter #(= #{:sheet/tree-tick-started} (:types %)) @reads)]
+        (is (<= 1 (count contexts) (+ (count items) 12)))
+        (is (<= 1 (count definitions) (+ (* 3 (count items)) 16)))))))
+
+(deftest map-child-delivery-avoids-replaying-the-whole-tick-for-each-item
+  (doseq [parallelism [1 4]]
+    (testing (str parallelism " workers")
+      (try (check-map-reads parallelism)
+           (finally (reset! item-barrier nil))))))
+
+(defn item-first [{:keys [inputs]}] {:mid (str "mid:" (:item inputs))})
+(defn item-last [{:keys [inputs]}] {:result (str "result:" (:mid inputs))})
+
+(deftest mapped-sequences-forward-only-the-current-item
+  (h/with-async-test-context [ctx]
+    (let [sid (sheet/build-workflow! ctx
+                (sheet/workflow "composite map"
+                  (sheet/blackboard bb)
+                  (sheet/map-each "each" :from :items :as :item :into :results :parallel 4
+                    (sheet/sequence "both"
+                      (sheet/code "first" :fn (fq "item-first") :reads [:item] :writes [:mid])
+                      (sheet/code "last" :fn (fq "item-last") :reads [:mid] :writes [:result])))))
+          items (mapv #(str "i" %) (range 20))
+          expected (mapv #(hash-map :result (str "result:mid:" %)) items)
+          tick (random-uuid)
+          reads (atom [])
+          read! es/read
+          run (with-redefs [es/read (fn [store q]
+                                      (when (and (= #{[:tick tick]} (:tags q))
+                                                 (not (or (:after q) (:limit q)))
+                                                 (or (empty? (:types q))
+                                                     (contains? (:types q) :sheet/execution-value-written)))
+                                        (swap! reads conj q))
+                                      (read! store q))]
+                (let [run (sheet/execute ctx sid {:items items} :tick-id tick :timeout-ms 30000)]
+                  (is (h/settle-until! #(h/trace-stored? ctx tick)))
+                  run))
+          family (group-by :node-name (sheet/get-execution-family ctx tick))
+          last-id (:node-id (first (family "last")))
+          events (filter #(= last-id (:node-id %)) (h/read-tick-events ctx tick))
+          starts (filter #(= :sheet/node-execution-started (:event/type %)) events)
+          completions (filter #(= :sheet/node-execution-completed (:event/type %)) events)
+          read-io (sheet/value-log-resolve-executions ctx (:tenant-id ctx) tick completions)
+          start (last starts)
+          completion (some #(when (= (sheet/value-log-execution-key start)
+                                     (sheet/value-log-execution-key %)) %) completions)
+          detail (h/run-query ctx {:query/name :sheet/node-trace-detail :trace-id tick
+                                   :trace-instance-id (:event/id start)})]
+      (is (= :success (:status run)))
+      (is (= expected (get-in run [:outputs :results])))
+      (is (= {"each" 1 "both" 20 "first" 20 "last" 20}
+             (update-vals family count)))
+      (is (= (set items) (set (map #(get-in % [:inputs :item]) (family "first")))))
+      (is (= (set (map #(str "mid:" %) items))
+             (set (map #(get-in % [:inputs :mid]) (family "last")))))
+      (is (= (set expected) (set (map :outputs (family "last"))) (set (map :outputs (family "both")))))
+      (is (= [expected] (mapv #(get-in % [:outputs :results]) (family "each"))))
+      (is (= 20 (count starts) (count completions) (count read-io)))
+      (is (= (set (map #(str "mid:" %) items)) (set (map #(get-in % [:inputs :mid]) starts))))
+      (is (= (select-keys (:inputs start) [:mid])
+             (sheet/value-log-resolve-reads ctx (:tenant-id ctx) tick completion)
+             (get-in detail [:query/result :inputs])))
+      (doseq [event starts]
+        (let [input (get-in event [:inputs :mid])
+              pair {:inputs {:mid input} :outputs {:result (str "result:" input)}}]
+          (is (= pair (get read-io (sheet/value-log-execution-key event))))))
+      (is (<= 1 (count @reads) 12) (frequencies (map :types @reads))))))

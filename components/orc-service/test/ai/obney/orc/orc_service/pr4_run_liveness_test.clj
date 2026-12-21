@@ -21,6 +21,8 @@
             [clojure.string :as str]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.interface :as sheet]
+            [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.orc.orc-service.core.commands :as commands]
             [ai.obney.orc.orc-service.core.logic :as service-logic]
             [ai.obney.orc.orc-service.core.todo-processors :as service-processors]))
 
@@ -235,3 +237,33 @@
           (is (uuid? (:trace-id result))
               "the child tick id is surfaced for caller-side cancellation")))
       (finally (some-> @release (deliver :done))))))
+
+(deftest timeout-uses-only-the-latest-activity-and-terminal-record
+  (h/with-async-test-context [ctx]
+    (let [sid (sheet/build-workflow! ctx slow-wf)
+          missing (random-uuid)
+          read! es/read
+          caller (Thread/currentThread)
+          reads (atom [])
+          run (with-redefs [es/read (fn [store query]
+                                      (when (= caller (Thread/currentThread))
+                                        (swap! reads conj query))
+                                      (read! store query))]
+                (sheet/execute ctx sid {} :timeout-ms 300 :result-grace-ms 5000))
+          tick (:trace-id run)
+          newest {:tenant-id (:tenant-id ctx) :tags #{[:tick tick]} :reverse? true :limit 1}]
+      (is (= :timeout (:status run)))
+      (is (= :timeout (:status (commands/durable-terminal-result ctx tick))))
+      (is (= :timeout (get-in (h/run-query ctx (h/make-get-trace-query tick))
+                              [:query/result :trace :status])))
+      (is (some #{newest} @reads))
+      (let [terminal-types #{:sheet/tree-tick-completed :sheet/tick-cancelled}
+            terminal-reads (filter #(and (= (:tags newest) (:tags %))
+                                         (:limit %)
+                                         (some terminal-types (:types %)))
+                                   @reads)]
+        (is (= [(assoc newest :types terminal-types)] terminal-reads)
+            "Use one bounded lookup across both possible terminal facts."))
+      (is (= {:wedged? false :in-flight-attempts 0 :last-activity-age-ms 49 :grace-ms 50}
+             (commands/run-liveness-verdict ctx missing 50 49)))
+      (is (:wedged? (commands/run-liveness-verdict ctx missing 50 50))))))

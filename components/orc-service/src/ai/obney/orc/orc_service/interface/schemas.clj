@@ -403,6 +403,16 @@
    [:expected {:optional true} logic/durable-value]
    [:found-profile [:map-of :keyword :map]]])
 
+(def ephemeral-steps
+  [:vector
+   [:map
+    [:node-id :uuid]
+    [:trace-instance-id :uuid]
+    [:status [:enum :success :failure :running :partial :timeout :blocked :cancelled]]
+    [:node-type [:enum :condition :sequence :fallback]]
+    [:error {:optional true} :string]
+    [:check-failure {:optional true} condition-check-failure]]])
+
 (def execution-mode
   "Which version to use for execution"
   [:enum :draft :published])
@@ -1213,6 +1223,7 @@
     [:tick-id :uuid]
     [:correlation-id {:optional true} :uuid]
     [:root-status :keyword]
+    [:ephemeral-steps {:optional true} ephemeral-steps]
     [:timeout-attempts {:optional true} timeout-attempts]]
 
    :sheet/store-execution-trace
@@ -1233,6 +1244,7 @@
     [:terminal-reason {:optional true} :keyword]
     [:input-snapshot [:map-of :keyword :map]]
     [:output-snapshot [:map-of :keyword :map]]
+    [:source-through {:optional true} :uuid]
     [:source-event-count {:optional true} [:and :int [:>= 0]]]
     [:node-traces [:vector stored-node-trace]]
     [:researcher-iterations {:optional true} [:vector traced-iteration]]
@@ -1257,6 +1269,7 @@
     [:terminal-reason {:optional true} :keyword]
     [:input-snapshot [:map-of :keyword :map]]
     [:output-snapshot [:map-of :keyword :map]]
+    [:source-through {:optional true} :uuid]
     [:source-event-count [:and :int [:>= 0]]]
     [:node-traces [:vector stored-node-trace]]
     [:researcher-iterations {:optional true} [:vector traced-iteration]]
@@ -1638,14 +1651,7 @@
     [:sheet-id :uuid]
     [:tick-id :uuid]
     [:iteration :int]
-    [:steps [:vector
-             [:map
-              [:node-id :uuid]
-              [:trace-instance-id :uuid]
-              [:status [:enum :success :failure :running :partial :timeout :blocked :cancelled]]
-              [:node-type [:enum :condition :sequence :fallback]]
-              [:error {:optional true} :string]
-              [:check-failure {:optional true} condition-check-failure]]]]]
+    [:steps ephemeral-steps]]
 
    :sheet/model-fallback-transition-recorded
    [:map [:sheet-id :uuid] [:tick-id :uuid] [:node-id :uuid]
@@ -1897,6 +1903,7 @@
     [:terminal-reason {:optional true} :keyword]
     [:input-snapshot [:map-of :keyword :map]]
     [:output-snapshot [:map-of :keyword :map]]
+    [:source-through {:optional true} :uuid]
     [:source-event-count {:optional true} [:and :int [:>= 0]]]
     [:node-traces [:vector stored-node-trace]]
     [:researcher-iterations {:optional true} [:vector traced-iteration]]
@@ -1921,6 +1928,7 @@
     [:terminal-reason {:optional true} :keyword]
     [:input-snapshot [:map-of :keyword :map]]
     [:output-snapshot [:map-of :keyword :map]]
+    [:source-through {:optional true} :uuid]
     [:source-event-count [:and :int [:>= 0]]]
     [:node-traces [:vector stored-node-trace]]
     [:researcher-iterations {:optional true} [:vector traced-iteration]]
@@ -2406,8 +2414,23 @@
    :sheet/blackboard   [:map-of [:tuple :uuid :keyword] ::blackboard-entry]
    :sheet/judges       [:map-of [:tuple :uuid :string] :map]
    :sheet/ticks        [:map-of :uuid :map]
+   :sheet/tick-routing [:map
+                         [:first-start {:optional true} :map]
+                         [:roots {:optional true}
+                          [:map-of :uuid [:map [:root-node-id {:optional true} [:maybe :uuid]]]]]]
    :sheet/versions     [:map-of :uuid [:map-of :int ::version-snapshot]]
    :sheet/stashes      [:map-of :uuid :map]
+   :sheet/ephemeral-frontier [:map-of :uuid
+                              [:map
+                               [:terminal? {:optional true} :boolean]
+                               [:iterations {:optional true}
+                                [:map-of :int
+                                 [:map
+                                  [:started {:optional true} [:set :uuid]]
+                                  [:completed {:optional true} [:map-of :uuid [:map [:status :keyword]]]]
+                                  [:decisions {:optional true} [:map-of :uuid [:map [:status :keyword]]]]
+                                  [:recorded-step-signatures {:optional true}
+                                   [:set [:tuple :uuid :keyword :keyword]]]]]]]]
    :sheet/traces       [:map-of :uuid ::execution-trace]})
 
 (def model-selection-scope

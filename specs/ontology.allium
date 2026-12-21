@@ -129,6 +129,9 @@ contract ClaimConsolidation {
         -- An invalid consolidator setting, such as a request mode ORC does not
         -- know, is refused before any provider attempt, so it is recorded as an
         -- invalid setting with no attempts and a message naming the setting.
+        -- The latest failed completion with provider evidence in the same
+        -- reflection is sufficient. Other ticks, newer completions without
+        -- that evidence and unavailable value files cannot change the count.
 
     @invariant FailuresConsumeBudget
         -- The hourly consolidation budget counts failed attempts alongside
@@ -179,6 +182,22 @@ contract ClaimConsolidation {
         -- A chosen run whose recorded values cannot be sent to the model as
         -- they are is left out whole and recorded, by the same rule the model
         -- call applies.
+
+    @invariant CrossWorkflowEvidenceFollowsItsTarget
+        -- A node type or tree fingerprint can occur in many workflows.
+        -- Older completions need no new tags. The first cached lookup may
+        -- index that kind of completion for the tenant. Later lookups follow
+        -- the target and the new tail, including completions for another
+        -- target first requested later. The index carries references and
+        -- baseline measurements only. Scores and chosen values stay live.
+        -- Multiple map items can share a node and tick. A repeated scope
+        -- need only be read once in a gather. Each selected observation
+        -- keeps the inputs and outputs of its own execution. The eligibility
+        -- of a batch can be checked against its runs' recorded origins.
+        -- An unrelated start is never needed. A late first start still
+        -- changes eligibility on the next gather.
+        -- The full eligible baseline, order, budget and exclusion bounds
+        -- agree with replay even after eviction or a late observation.
 
     @invariant WhatCountsTowardConsolidation
         -- Nothing counts toward consolidation unless the tenant's learning

@@ -271,6 +271,9 @@ contract DurableOptimizationLifecycle {
         -- the round, rather than going uncounted. A task-model call's evidence
         -- is the model step's own record in its run, which the optimization's
         -- events reference.
+        -- A retry of an already recorded proposal, including one with
+        -- an inline prompt, returns the saved call identity without a
+        -- second charge, another event or an empty transaction marker.
 
     @invariant ResumeFromRecordedBoundary
         -- Recovery continues from the latest durable proposal or evaluation

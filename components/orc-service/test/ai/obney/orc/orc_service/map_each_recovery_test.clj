@@ -5,12 +5,13 @@
             [ai.obney.grain.event-store-v3.interface :as es]
             [ai.obney.grain.event-store-sqlite-v3.interface]
             [ai.obney.grain.todo-processor-v2.interface :as tp]
+            [ai.obney.grain.read-model-processor-v2.interface :as rmp]
+            [ai.obney.orc.file-store.interface.protocol :as file-store]
             [ai.obney.orc.orc-service.core.todo-processors :as todo-processors]
             [ai.obney.orc.orc-service.interface :as sheet]
             [ai.obney.orc.orc-service.test-helpers :as h]
             [ai.obney.orc.orc-service.core.commands :as service-commands]
-            [ai.obney.orc.orc-service.core.logic :as service-logic]
-            [ai.obney.orc.orc-service.core.read-models :as service-read-models]))
+            [ai.obney.orc.orc-service.core.logic :as service-logic]))
 
 
 (defn- an-hour-later
@@ -98,9 +99,9 @@
   (let [state-var #'service-logic/map-each-state]
     (is (some? state-var) "the restart harness must locate the ephemeral cache")
     (reset! (var-get state-var) {}))
-  (let [seed-var #'service-logic/tick-seeds*]
-    (is (some? seed-var) "the restart harness must locate the tick-seed cache")
-    (reset! (var-get seed-var) {})))
+  (rmp/l1-clear!)
+  (is (nil? (ns-resolve 'ai.obney.orc.orc-service.core.logic 'tick-seeds*))
+      "seed values must not survive through a process-global cache"))
 
 (deftest det-e2e-274-restart-rejoins-survivors-and-dispatches-only-pending-items
   (testing "a lost map coordinator is rebuilt from durable item execution contexts"
@@ -590,16 +591,21 @@
             (let [snapshot-taken (promise)
                   release-snapshot (promise)
                   stale-thread (atom nil)
-                  read-events service-read-models/read-tick-events
-                  wrapper (fn [context tenant-id requested-tick-id]
-                            (let [events (read-events context tenant-id
-                                                      requested-tick-id)]
-                              (if (= @stale-thread (Thread/currentThread))
-                                (do (deliver snapshot-taken true)
-                                    @release-snapshot
-                                    events)
+                  read! es/read
+                  wrapper (fn [store query]
+                            (let [events (read! store query)]
+                              (if (and (= @stale-thread (Thread/currentThread))
+                                       (= #{[:tick tick-id]} (:tags query))
+                                       (contains? (:types query) :sheet/node-execution-completed))
+                                (let [snapshot (into [] events)]
+                                  (deliver snapshot-taken
+                                           (= 1 (count (filter #(and (= child-id (:node-id %))
+                                                                     (= :sheet/node-execution-completed
+                                                                        (:event/type %))) snapshot))))
+                                  @release-snapshot
+                                  snapshot)
                                 events)))]
-              (with-redefs [service-read-models/read-tick-events wrapper]
+              (with-redefs [es/read wrapper]
                 (let [stale-recovery
                       (future
                         (reset! stale-thread (Thread/currentThread))
@@ -632,7 +638,7 @@
                       (is (= true (deref third-entered 2000 ::timeout))
                           "the final item is held after its durable start")
                       (deliver release-snapshot true)
-                      (deref stale-recovery 2000 ::timeout)
+                      (is (some? (:state (deref stale-recovery 2000 ::timeout))))
                       (deliver allow-third true)
                       (let [recovered (deref result 5000 ::timeout)]
                         (is (not= ::timeout recovered)
@@ -646,3 +652,293 @@
             (finally
               (sheet/cancel! ctx tick-id)
               (reset! overlapping-recovery-state nil)))))))))
+
+(deftest a-shared-budget-child-cannot-claim-the-parents-map-item
+  (h/with-async-test-context [ctx]
+    (let [workflow (sheet/workflow "shared-budget-map"
+                     (sheet/blackboard {:items [:vector :int]
+                                        :item :int :results [:vector :int]})
+                     (sheet/map-each "items"
+                       :from :items :as :item :into :results :parallel 1
+                       (sheet/code "multiply" :fn (fq "record-terminal-item")
+                         :reads [:item] :writes [:item])))
+          sheet-id (sheet/build-workflow! ctx workflow)
+          ids (into {} (map (juxt :name :id) (sheet/get-nodes-for-sheet ctx sheet-id)))
+          root (random-uuid)
+          child (random-uuid)
+          start! (fn [tick item args]
+                   (h/run-command ctx
+                     (merge (h/make-tick-tree-command sheet-id :tick-id tick)
+                            {:inputs {:items [item]}} args)))
+          outputs #(get-in (service-commands/durable-terminal-result ctx %)
+                           [:outputs :results])]
+      (tp/stop (get-in ctx [:processors :sheet/execute-leaf-node]))
+      (reset! terminal-recovery-calls [])
+      (start! root 1 {:options {:llm-call-budget 3}})
+      (is (h/settle-until! #(= 1 (count (child-starts ctx root (ids "items"))))))
+      (let [worker (h/start-test-subscriber (dissoc ctx :processors)
+                     (get @tp/processor-registry* :sheet/execute-leaf-node))]
+        (try
+          (start! child 9 {:parent-tick-id root :options {:checkpointed-campaign? true}})
+          (is (h/settle-until! #(= [90] (outputs child))))
+          (is (= [child] (mapv :tick-id (child-starts ctx root (ids "multiply"))))
+              "the child's index 0 is visible on the root budget before the root dispatches")
+          (discard-process-local-map-coordinators!)
+          (sheet/resume-in-progress! (an-hour-later ctx))
+          (is (h/settle-until! #(= [10] (outputs root)) :timeout-ms 5000))
+          (is (= [90] (outputs child)))
+          (is (= [child root] (mapv :tick-id (child-starts ctx root (ids "multiply")))))
+          (is (= [9 1] @terminal-recovery-calls))
+          (finally
+            (tp/stop worker)
+            (sheet/cancel! ctx root)
+            (reset! terminal-recovery-calls [])))))))
+
+(defn- recording-store [record!]
+  (let [objects (atom {})]
+    (reify file-store/FileStore
+      (start [this] this)
+      (stop [this] this)
+      (put-file [_ {:keys [file-id file-contents]}]
+        (swap! objects assoc file-id file-contents)
+        {})
+      (get-file [_ {:keys [file-id]}]
+        (record! :files file-id)
+        (get @objects file-id))
+      (locate-file [_ {:keys [file-id]}] {:memory/key file-id}))))
+
+(defn write-source-only [ctx]
+  (stop-after-first-item ctx)
+  {:items :ignored})
+
+(defn- verify-recovery-reads!
+  "Measure only the scanner and the resumed parent's handler. A new worker
+   loses installed state and receives the parent before any child restart."
+  [mode]
+  (let [lose-coordinator? (= mode :new-worker)
+        phase (ThreadLocal.)
+        observed (atom {})
+        measure! (fn [step f]
+                   (.set phase step)
+                   (try (f) (finally (.remove phase))))
+        record! (fn [k v]
+                  (when-let [step (.get phase)]
+                    (swap! observed update-in [step k] (fnil conj []) v)))]
+    (h/with-async-test-context
+      [ctx {:context {:orc/value-storage {:type :file-store}
+                      :orc/file-store (recording-store record!)}}]
+      (let [calls (atom [])
+            fixture (if lose-coordinator? generated-source-recovery-state recovery-state)
+            workflow (sheet/workflow "map-recovery-reads"
+                       (sheet/blackboard {:items [:or [:vector :int] :keyword] :other :string
+                                          :item :int :results [:vector :int]})
+                       (sheet/map-each "items"
+                         :from :items :as :item :into :results :parallel 1
+                         (case mode
+                           :new-worker
+                           (sheet/code "multiply" :fn (fq "stop-after-first-generated-item")
+                             :reads [:item] :writes [:item :items])
+                           :source-only
+                           (sheet/code "multiply" :fn (fq "write-source-only")
+                             :reads [:item] :writes [:items])
+                           :installed
+                           (sheet/code "multiply" :fn (fq "stop-after-first-item")
+                             :reads [:item] :writes [:item]))))
+            sheet-id (sheet/build-workflow! ctx workflow)
+            ids (into {} (map (juxt :name :id) (sheet/get-nodes-for-sheet ctx sheet-id)))]
+        (reset! fixture {:calls calls
+                         :leaf-processor (get-in ctx [:processors :sheet/execute-leaf-node])})
+        (let [{:keys [tick-id result]} (sheet/execute-stream
+                                        ctx sheet-id {:items [1 2 3] :other "unrelated"}
+                                        :timeout-ms 15000)]
+          (try
+            (is (h/settle-until! #(= 2 (count (child-starts ctx tick-id (ids "multiply"))))))
+            (is (= [1] @calls))
+            (discard-process-local-map-coordinators!)
+            (let [events (tick-events ctx tick-id)
+                  expected (into #{} (keep #(when (and (= :sheet/execution-value-written (:event/type %))
+                                                       (or (and (= :items (:key %)) (:tick-seed? %))
+                                                           (and (= :item (:key %))
+                                                                (not (:input-seed? %)))))
+                                              (get-in % [:value-reference :file-id]))) events)
+                  read! es/read
+                  handled (promise)
+                  {:keys [handler-fn] :as config} (get @tp/processor-registry* :sheet/execute-leaf-node)
+                  handle (fn [{:keys [event] :as delivery}]
+                           (if (and (= (ids "items") (:node-id event))
+                                    (:resumed-from-event-id event))
+                             (do
+                               (when lose-coordinator?
+                                 (swap! service-logic/map-each-state dissoc
+                                        (service-logic/map-each-key tick-id (:node-id event))))
+                               (try (measure! :delivery #(handler-fn delivery))
+                                    (finally (deliver handled true))))
+                             (do
+                               (when lose-coordinator? (deref handled 5000 ::timeout))
+                               (handler-fn delivery))))
+                  worker (h/start-test-subscriber (dissoc ctx :processors)
+                                                  (assoc config :handler-fn handle))]
+              (try
+                (is (= (if (= mode :source-only) 1 2) (count expected)))
+                (when (= mode :source-only)
+                  (is (some #(and (= :items (:key %)) (:node-id %) (:value-reference %)) events)))
+                (with-redefs [es/read (fn [store query]
+                                        (when (= #{[:tick tick-id]} (:tags query))
+                                          (record! :queries query))
+                                        (read! store query))]
+                  (is (= 1 (count (filter :resumed?
+                                          (measure! :scan #(sheet/resume-in-progress!
+                                                            (an-hour-later ctx)))))))
+                  (is (= true (deref handled 5000 ::timeout))))
+                (let [{:keys [scan delivery]} @observed
+                      all (concat (:queries scan) (:queries delivery))
+                      recovered (deref result 5000 ::timeout)]
+                  (is (= (if (= mode :source-only) [1 2 3] [10 20 30])
+                         (get-in recovered [:outputs :results])))
+                  (is (= :success (:status recovered)))
+                  (is (= [1 2 3] @calls))
+                  (is (every? #(or (:limit %) (seq (:types %))) all))
+                  (is (empty? (filter #(= #{:sheet/execution-value-written :sheet/execution-value-referenced}
+                                          (:types %)) all)))
+                  (is (= 1 (count (filter #(contains? (:types %) :sheet/node-execution-lease-renewed)
+                                          (:queries scan)))))
+                  (is (= (frequencies expected) (frequencies (:files scan))))
+                  (if lose-coordinator?
+                    (do
+                      (is (= 1 (count (filter #(contains? (:types %) :sheet/node-execution-lease-renewed)
+                                              (:queries delivery)))))
+                      (is (= (frequencies expected) (frequencies (:files delivery)))))
+                    (do
+                      (is (empty? (filter #(contains? (:types %) :sheet/node-execution-lease-renewed)
+                                          (:queries delivery))))
+                      (is (empty? (:files delivery))))))
+                (finally (tp/stop worker))))
+            (finally
+              (sheet/cancel! ctx tick-id)
+              (reset! fixture nil))))))))
+
+(deftest a-resumed-map-reuses-the-owned-frontier-and-loads-only-the-required-files
+  (verify-recovery-reads! :installed))
+
+(deftest a-new-worker-rebuilds-the-original-membership-from-one-snapshot
+  (verify-recovery-reads! :new-worker))
+
+(deftest a-source-only-overwrite-preserves-the-item-without-reading-the-overwrite
+  (verify-recovery-reads! :source-only))
+
+(defn- check-recovered-fallback! [child output-schema expected item-writes selected]
+  (let [caller (Thread/currentThread)
+        files (atom [])
+        track (fn [_ file] (when (= caller (Thread/currentThread)) (swap! files conj file)))]
+    (h/with-async-test-context
+      [ctx {:context {:orc/value-storage {:type :file-store}
+                      :orc/file-store (recording-store track)}}]
+      (let [workflow (sheet/workflow "map-recovery-fallback"
+                       (sheet/blackboard {:items [:vector :int] :other :string
+                                          :item :int :results [:vector output-schema]})
+                       (sheet/map-each "items"
+                         :from :items :as :item :into :results :parallel 1 child))
+            sheet-id (sheet/build-workflow! ctx workflow)
+            child-id (some #(when (= "child" (:name %)) (:id %))
+                           (sheet/get-nodes-for-sheet ctx sheet-id))
+            inputs {:items [1] :other "context" :item 999}
+            control (sheet/execute ctx sheet-id inputs :timeout-ms 10000)]
+        (is (= :success (:status control)))
+        (is (= expected (get-in control [:outputs :results])))
+        (tp/stop (get-in ctx [:processors :sheet/handle-map-each-child-completion]))
+        (let [{:keys [tick-id result]} (sheet/execute-stream ctx sheet-id inputs :timeout-ms 15000)]
+          (try
+            (is (h/settle-until! #(map-parent-completion ctx tick-id child-id)))
+            (let [child-completion (map-parent-completion ctx tick-id child-id)
+                  writes (filter #(= :sheet/execution-value-written (:event/type %))
+                                 (tick-events ctx tick-id))
+                  latest-files (reduce #(assoc %1 (:key %2) (get-in %2 [:value-reference :file-id]))
+                                       {} writes)]
+              (is (= :success (:status child-completion)))
+              (is (every? empty? ((juxt :write-sources :write-keys :writes) child-completion)))
+              (is (= item-writes (count (filter #(= :item (:key %)) writes)))
+                  "an overwritten seed must not be reopened")
+              (discard-process-local-map-coordinators!)
+              (reset! files [])
+              (is (empty? (filter :resumed? (sheet/resume-in-progress! ctx))))
+              (is (= selected (set (keys (select-keys latest-files selected)))))
+              (is (= (frequencies (vals (select-keys latest-files selected))) (frequencies @files)))
+              (let [recovered (deref result 5000 ::timeout)]
+                (is (= :success (:status recovered)))
+                (is (= expected (get-in recovered [:outputs :results])))
+                (is (= 1 (count (child-starts ctx tick-id child-id))))))
+            (finally (sheet/cancel! ctx tick-id))))))))
+
+(defn write-item [{:keys [inputs]}]
+  {:item (* 10 (:item inputs))})
+
+(deftest a-read-only-map-item-recovers-the-same-latest-values-as-live-delivery
+  (testing "without an iteration write, the eligible latest values are used"
+    (check-recovered-fallback!
+     (sheet/condition "child" :check {:key :other :op :equals :value "context"})
+     [:map [:other :string]] [{:other "context"}] 2 #{:items :item :other}))
+  (testing "a legacy composite's own iteration writes come before the latest values"
+    (check-recovered-fallback!
+     (sheet/sequence "child"
+       (sheet/code "write" :fn (fq "write-item") :reads [:item] :writes [:item])
+       (sheet/condition "finish" :check {:key :other :op :equals :value "context"}))
+     :int [10] 3 #{:items :item})))
+
+(deftest another-recovery-scan-cannot-erase-a-pending-map-dispatch
+  (h/with-async-test-context [ctx]
+    (let [workflow (sheet/workflow "repeat-map-recovery"
+                     (sheet/blackboard {:items [:vector :int]
+                                        :item :int :results [:vector :int]})
+                     (sheet/map-each "items"
+                       :from :items :as :item :into :results :parallel 1
+                       (sheet/code "multiply" :fn (fq "record-terminal-item")
+                         :reads [:item] :writes [:item])))
+          sheet-id (sheet/build-workflow! ctx workflow)
+          ids (into {} (map (juxt :name :id) (sheet/get-nodes-for-sheet ctx sheet-id)))
+          entered (promise)
+          allow (promise)
+          completed (promise)
+          handle-completion (promise)
+          completion-config (get @tp/processor-registry* :sheet/handle-map-each-child-completion)
+          on-complete (fn [{:keys [event] :as delivery}]
+                        (when (= (ids "multiply") (:node-id event))
+                          (deliver completed (:event/id event))
+                          (deref handle-completion 10000 ::timeout))
+                        ((:handler-fn completion-config) delivery))
+          {:keys [handler-fn] :as config} (get @tp/processor-registry* :sheet/execute-leaf-node)
+          handle (fn [{:keys [event] :as delivery}]
+                   (when (= (ids "items") (:node-id event))
+                     (deliver entered (:resumed-from-event-id event))
+                     (deref allow 10000 ::timeout))
+                   (handler-fn delivery))]
+      (tp/stop (get-in ctx [:processors :sheet/execute-leaf-node]))
+      (tp/stop (get-in ctx [:processors :sheet/handle-map-each-child-completion]))
+      (reset! terminal-recovery-calls [])
+      (let [{:keys [tick-id result]} (sheet/execute-stream ctx sheet-id {:items [1 2]} :timeout-ms 15000)]
+        (is (h/settle-until! #(= 1 (count (child-starts ctx tick-id (ids "items"))))))
+        (let [worker (h/start-test-subscriber (dissoc ctx :processors) (assoc config :handler-fn handle))
+              listener (h/start-test-subscriber (dissoc ctx :processors)
+                                                (assoc completion-config :handler-fn on-complete))]
+          (try
+            (sheet/resume-in-progress! ctx)
+            (is (= (:event/id (first (child-starts ctx tick-id (ids "items"))))
+                   (deref entered 5000 ::timeout)))
+            (sheet/resume-in-progress! ctx)
+            (is (= 2 (count (child-starts ctx tick-id (ids "items")))))
+            (is (empty? (child-starts ctx tick-id (ids "multiply"))))
+            (deliver allow true)
+            (is (= (deref completed 5000 ::timeout)
+                   (:event/id (map-parent-completion ctx tick-id (ids "multiply")))))
+            (is (= [1] @terminal-recovery-calls))
+            (sheet/resume-in-progress! ctx)
+            (deliver handle-completion true)
+            (is (= [10 20] (get-in (deref result 5000 ::timeout) [:outputs :results])))
+            (is (= [1 2] @terminal-recovery-calls))
+            (is (= 2 (count (child-starts ctx tick-id (ids "multiply")))))
+            (finally
+              (deliver allow true)
+              (deliver handle-completion true)
+              (tp/stop listener)
+              (tp/stop worker)
+              (sheet/cancel! ctx tick-id)
+              (reset! terminal-recovery-calls []))))))))

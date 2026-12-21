@@ -25,8 +25,8 @@
                                orc/evaluation-service {:local/root "../evaluation-service"}
                                orc/orc-service {:local/root "../orc-service"}
                                cat/schema-util {:git/url "https://github.com/ObneyAI/grain.git"
-                                                :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5"
+                                                :git/sha "dfb3c6aea1190f91b045a74ae49c228cb6dbe852"
                                                 :deps/root "components/schema-util"}
                                obneyai/grain-control-plane {:git/url "https://github.com/ObneyAI/grain.git"
-                                                           :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5"
+                                                           :git/sha "dfb3c6aea1190f91b045a74ae49c228cb6dbe852"
                                                            :deps/root "projects/grain-control-plane"}}}}}

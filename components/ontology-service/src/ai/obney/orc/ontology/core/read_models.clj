@@ -190,6 +190,26 @@
   (or (get (rmp/project ctx :living-description/consolidation-budgets) target-type)
       logic/default-consolidation-budget))
 
+(rmp/defreadmodel :living-description node-observations
+  {:events (names/name-types :sheet/node-execution-completed) :version 1
+   :key :event/id :indexes {:target (comp logic/stable-uuid-from first)}}
+  [_ event] (logic/observation-reference :node-type event))
+
+(rmp/defreadmodel :living-description tree-observations
+  {:events (names/name-types :sheet/rlm-tree-execution-completed) :version 1
+   :key :event/id :indexes {:target (comp logic/stable-uuid-from first)}}
+  [_ event] (logic/observation-reference :tree-fingerprint event))
+
+(defn observation-references
+  "Route through a fixed-size index even for long historical fingerprints.
+   Check the actual identity as well. Ties are in UUIDv7 event order."
+  [ctx target-type target-id]
+  (let [model (case target-type
+                :node-type :living-description/node-observations
+                :tree-fingerprint :living-description/tree-observations)]
+    (into [] (keep #(logic/observation-for-target target-id %))
+          (rmp/values ctx model {:index :target :equals (logic/stable-uuid-from target-id)}))))
+
 (rmp/defreadmodel :living-description evidence-token-budget
   {:events (names/name-types :living-description/evidence-token-budget-set) :version 1}
   [state event] (logic/evidence-token-budget* state event))

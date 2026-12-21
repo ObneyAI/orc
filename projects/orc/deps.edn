@@ -10,9 +10,9 @@
 
         ;; grain-core-v2 and grain-control-plane each reach schema-util through
         ;; their own gitlib checkout. Select one canonical checkout.
-        cat/schema-util {:git/url "https://github.com/ObneyAI/grain.git" :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5" :deps/root "components/schema-util"}
+        cat/schema-util {:git/url "https://github.com/ObneyAI/grain.git" :git/sha "dfb3c6aea1190f91b045a74ae49c228cb6dbe852" :deps/root "components/schema-util"}
 
-        obneyai/grain-core-v2 {:git/url "https://github.com/ObneyAI/grain.git" :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5" :deps/root "projects/grain-core-v2"}
+        obneyai/grain-core-v2 {:git/url "https://github.com/ObneyAI/grain.git" :git/sha "dfb3c6aea1190f91b045a74ae49c228cb6dbe852" :deps/root "projects/grain-core-v2"}
 
         orc/llm               {:local/root "../../components/llm"}
         orc/orc-service       {:local/root "../../components/orc-service"}
@@ -22,7 +22,7 @@
         ;; The ontology library is declared here, at the top level: each companion names it by a
         ;; relative path inside its own checkout, which tools.deps cannot compare with a Git
         ;; coordinate, and a top-level coordinate wins without comparing.
-        ai.obney/ontology {:git/url "https://github.com/ObneyAI/ontology.git" :git/sha "96a07f5d54f1488b57bebc84434ea14e7ec941d4"}
+        ai.obney/ontology {:git/url "https://github.com/ObneyAI/ontology.git" :git/sha "962ca241379f14dcf73c066310701b1a70c58975"}
         orc/mcp-client {:local/root "../../components/mcp-client"}
         orc/langfuse          {:local/root "../../components/langfuse"}
         orc/file-store        {:local/root "../../components/file-store"}
@@ -43,4 +43,4 @@
                                orc/predict-rlm-pdf {:local/root "../../components/predict-rlm-pdf"}
                                orc/predict-rlm-redaction-tools {:local/root "../../components/predict-rlm-redaction-tools"}
                                orc/predict-rlm-invoice-tools {:local/root "../../components/predict-rlm-invoice-tools"}
-                               obneyai/grain-control-plane {:git/url "https://github.com/ObneyAI/grain.git" :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5" :deps/root "projects/grain-control-plane"}}}}}
+                               obneyai/grain-control-plane {:git/url "https://github.com/ObneyAI/grain.git" :git/sha "dfb3c6aea1190f91b045a74ae49c228cb6dbe852" :deps/root "projects/grain-control-plane"}}}}}

@@ -13,6 +13,7 @@
             [ai.obney.orc.orc-service.core.commands]
             [ai.obney.orc.orc-service.core.read-models]
             [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.grain.read-model-processor-v2.interface :as rmp]
             [ai.obney.grain.command-processor-v2.interface :as cp]
             [ai.obney.grain.query-processor.interface :as qp]
             [ai.obney.grain.pubsub.interface :as pubsub]
@@ -182,6 +183,45 @@
           (is (= 2500 (:total-duration shared-metrics))
               "fp-shared total-duration sums all matching events' durations"))))))
 
+
+(deftest reading-one-rollup-cannot-skip-an-intervening-key
+  (with-test-ctx [ctx]
+    (let [a (random-uuid)
+          b (random-uuid)
+          run! (fn [sheet node-type fp status duration]
+                 (is (seq (:command-result/events (complete-node! ctx sheet (random-uuid)
+                                                                  (random-uuid) node-type status duration))))
+                 (is (seq (:command-result/events (complete-tree! ctx sheet (random-uuid)
+                                                                  fp status duration)))))
+          node #(orc/get-node-type-metrics ctx %)
+          tree #(orc/get-tree-fingerprint-metrics ctx %)
+          totals (juxt :success-count :failure-count :total-duration)
+          long-fingerprint (apply str (repeat 1000 "x"))]
+      (run! a :llm "common" :success 30)
+      (is (= [1 0 30] (totals (node :llm)) (totals (tree "common"))))
+      (run! b :code "less-common" :failure 12)
+      (run! b :llm "common" :success 35)
+      (is (= [2 0 65] (totals (node :llm)) (totals (tree "common"))))
+      (doseq [restart? [false true]]
+        (when restart? (rmp/l1-clear!))
+        (let [read! es/read
+              caller (Thread/currentThread)
+              fetched (atom [])
+              [other shape] (with-redefs [es/read (fn [store query]
+                                                    (let [events (read! store query)]
+                                                      (if (= caller (Thread/currentThread))
+                                                        (eduction (map #(do (swap! fetched conj (:event/id %)) %))
+                                                                  events)
+                                                        events)))]
+                              [(node :code) (tree "less-common")])]
+          (is (= [0 1 12] (totals other) (totals shape)))
+          (is (= [:failure] (mapv :status (:executions other)) (mapv :status (:executions shape))))
+          (is (empty? @fetched) "The first key already advanced the shared projection")))
+      (run! a :llm long-fingerprint :success 7)
+      (is (= [1 0 7] (totals (tree long-fingerprint))))
+      (is (= [2 0 65] (totals (tree "common"))))
+      (is (nil? (tree "missing")))
+      (is (nil? (node :missing))))))
 
 (deftest legacy-per-sheet-node-id-aggregator-still-works
   (testing "Existing get-node-rolling-metrics returns sheet-scoped metrics independent of the new cross-sheet aggregators"

@@ -7,15 +7,15 @@
                               ;; schema-util through their own gitlib checkout.
                               ;; Select one canonical checkout for combined use.
                               cat/schema-util {:git/url "https://github.com/ObneyAI/grain.git"
-                                               :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5"
+                                               :git/sha "dfb3c6aea1190f91b045a74ae49c228cb6dbe852"
                                                :deps/root "components/schema-util"}
 
                               obneyai/grain-core-v2 {:git/url "https://github.com/ObneyAI/grain.git"
-                                                    :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5"
+                                                    :git/sha "dfb3c6aea1190f91b045a74ae49c228cb6dbe852"
                                                     :deps/root "projects/grain-core-v2"}
 
                               obneyai/grain-control-plane {:git/url "https://github.com/ObneyAI/grain.git"
-                                                          :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5"
+                                                          :git/sha "dfb3c6aea1190f91b045a74ae49c228cb6dbe852"
                                                           :deps/root "projects/grain-control-plane"}
 
                               ;; Test/dev only: SQLite event store, so the
@@ -23,7 +23,7 @@
                               ;; store-agnostic fix on a durable backend as well
                               ;; as the in-memory store.
                               obneyai/grain-event-store-sqlite-v3 {:git/url "https://github.com/ObneyAI/grain.git"
-                                                                  :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5"
+                                                                  :git/sha "dfb3c6aea1190f91b045a74ae49c228cb6dbe852"
                                                                   :deps/root "projects/grain-event-store-sqlite-v3"}
 
                               ;; Dev only (RS7-PS): Postgres event store, so the
@@ -32,12 +32,12 @@
                               ;; stays queryable afterward, instead of the
                               ;; in-memory store's /tmp LMDB cache alone.
                               obneyai/grain-event-store-postgres-v3 {:git/url "https://github.com/ObneyAI/grain.git"
-                                                                    :git/sha "dbf5b5229aad09785e40f71e96adf65c90f971d5"
+                                                                    :git/sha "dfb3c6aea1190f91b045a74ae49c228cb6dbe852"
                                                                     :deps/root "projects/grain-event-store-postgres-v3"}
 
                               ;; ColBERT companion of the ontology library: the model behind
                               ;; the description index (a host dependency, not a component's).
-                              ai.obney/ontology-colbert {:git/url "https://github.com/ObneyAI/ontology.git" :git/sha "96a07f5d54f1488b57bebc84434ea14e7ec941d4" :deps/root "companions/colbert"}
+                              ai.obney/ontology-colbert {:git/url "https://github.com/ObneyAI/ontology.git" :git/sha "962ca241379f14dcf73c066310701b1a70c58975" :deps/root "companions/colbert"}
 
                               ;; Base
                               orc/orc-dev           {:local/root "bases/orc-dev"}
@@ -52,7 +52,7 @@
                               ;; The ontology library is declared here, at the top level: each companion names it by a
                               ;; relative path inside its own checkout, which tools.deps cannot compare with a Git
                               ;; coordinate, and a top-level coordinate wins without comparing.
-                              ai.obney/ontology {:git/url "https://github.com/ObneyAI/ontology.git" :git/sha "96a07f5d54f1488b57bebc84434ea14e7ec941d4"}
+                              ai.obney/ontology {:git/url "https://github.com/ObneyAI/ontology.git" :git/sha "962ca241379f14dcf73c066310701b1a70c58975"}
                               orc/mcp-client {:local/root "components/mcp-client"}
                               orc/langfuse          {:local/root "components/langfuse"}
                               orc/file-store        {:local/root "components/file-store"}

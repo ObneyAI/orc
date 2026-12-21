@@ -210,14 +210,19 @@
           original-query h/run-query]
       (try
         (with-redefs [cp/process-command
-                      (fn [context]
-                        (let [result (original-command context)]
-                          (when (= :sheet/emit-tick-completed
-                                   (get-in context [:command :command/name]))
+                      (fn [{:keys [command event-store tenant-id] :as context}]
+                        (if-not (= :sheet/emit-tick-completed (:command/name command))
+                          (original-command context)
+                          (let [{:keys [sheet-id tick-id iteration ephemeral-steps]} command
+                                result (original-command (update context :command dissoc :ephemeral-steps))]
                             (deliver entered true)
                             (when (= ::timeout (deref release 30000 ::timeout))
-                              (throw (ex-info "Replay test terminal gate timed out" {}))))
-                          result))
+                              (throw (ex-info "Replay test terminal gate timed out" {})))
+                            (let [summary (service-logic/routing-summary-event
+                                           sheet-id tick-id iteration ephemeral-steps)
+                                  saved (es/append event-store {:tenant-id tenant-id :events [summary]})]
+                              (swap! observations assoc :late-id (:event/id (first saved))))
+                            result)))
                       h/run-query
                       (fn [context query]
                         (when (and (= :sheet/get-trace (:query/name query))
@@ -234,11 +239,18 @@
                             (throw (ex-info "Replay test routing evidence did not settle" {}))))
                         (let [result (original-query context query)]
                           (when (= :sheet/get-trace (:query/name query))
-                            (swap! observations assoc :final (:trace (:query/result result))))
+                            (let [trace (get-in result [:query/result :trace])
+                                  revisions (filter #(= :sheet/execution-trace-refreshed (:event/type %))
+                                                    (h/read-tick-events context (:trace-id trace)))]
+                              (swap! observations assoc :final trace
+                                     :revisions (mapv :source-through revisions))))
                           result))]
           ((:test (meta #'det-e2e-074-projection-replay))))
         (finally (deliver release true)))
-      (let [{:keys [initial final]} @observations]
+      (let [{:keys [initial final late-id revisions]} @observations]
+        (is (uuid? late-id))
+        (is (= [late-id] revisions))
+        (is (not (contains? final :source-through)))
         (is (= 1 (count (:node-traces initial))))
         (is (= 2 (count (:node-traces final))))
         (is (< (:source-event-count initial) (:source-event-count final)))

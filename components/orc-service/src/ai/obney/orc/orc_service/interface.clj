@@ -119,6 +119,14 @@
 
 (def get-node projections/get-node)
 
+(def get-node-definition
+  "The authored node, excluding the history of its previous attempts."
+  rm/get-node-definition)
+
+(def recorded-execution
+  "The execution definition and original work origins, without runtime values."
+  rm/recorded-execution)
+
 (def get-nodes-for-sheet projections/get-nodes-for-sheet)
 
 (def get-nodes-by-id projections/get-nodes-by-id)
@@ -132,6 +140,10 @@
 (def get-blackboard-for-sheet projections/get-blackboard-for-sheet)
 
 (def get-blackboard-by-key projections/get-blackboard-by-key)
+
+(def judge-candidates
+  "The authored node types and attachments that can participate in evaluation."
+  rm/judge-candidates)
 
 (def get-judges projections/get-judges)
 
@@ -206,8 +218,15 @@
 (def value-log-input-seeds-by-iteration logic/input-seeds-by-iteration)
 
 (def value-log-read-tick-events rm/read-tick-events)
+(def read-tick-completions rm/read-tick-completions)
 
 (def value-log-resolve-reads rm/resolve-reads)
+
+(def value-log-resolve-executions rm/resolve-executions)
+
+(def value-log-completion-reader rm/completion-reader)
+
+(def value-log-resolve-execution-evidence rm/resolve-execution-evidence)
 
 (def value-log-resolve-writes rm/resolve-writes)
 
@@ -407,3 +426,16 @@
 (def complete-provider-attempt! processors/complete-provider-attempt!)
 
 (def provider-attempts commands/provider-attempts)
+
+(def canonical-traces
+  "Latest trace per execution. Supports sheet-id, exclusive ISO since, limit
+   and optional :order :creation for legacy evaluation callers. Restrict to
+   traces containing any of :node-ids (nil selects all, [] selects none).
+   A pure :xform transducer selects rows before limit inside the index scan."
+  rm/canonical-traces)
+
+(def assessment-or-optimization-ticks rm/assessment-or-optimization-ticks)
+
+(def assessment-or-optimization?
+  "True when the execution was started for assessment or optimization."
+  rm/assessment-or-optimization?)

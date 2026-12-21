@@ -14,7 +14,10 @@
             [ai.obney.orc.ontology.interface]
             [ai.obney.orc.ontology.interface.schemas]
             [ai.obney.orc.llm.interface :as llm]
-            [ai.obney.grain.event-store-v3.interface :as es]))
+            [ai.obney.orc.file-store.interface.protocol :as files]
+            [ai.obney.grain.todo-processor-v2.interface :as tp]
+            [ai.obney.grain.event-store-v3.interface :as es]
+            [ai.obney.grain.event-store-sqlite-v3.interface]))
 
 (def ^:private judge-calls
   "What the evaluation runtime handed each judge, by the judge's name."
@@ -109,6 +112,233 @@
 (def ^:private bb {:request [:string {:description "Input"}]
                    :mid [:string {:description "Intermediate"}]
                    :answer [:string {:description "Final"}]})
+
+(defn- tracked-files [objects reads]
+  (reify files/FileStore
+    (start [this] this)
+    (stop [this] this)
+    (put-file [_ {:keys [file-id file-contents]}]
+      (swap! objects assoc file-id file-contents)
+      {})
+    (get-file [_ {:keys [file-id]}]
+      (swap! reads conj file-id)
+      (get @objects file-id))
+    (locate-file [_ {:keys [file-id]}] {:file-id file-id})))
+
+(defn- request-and-judge!
+  "Drive two registered processors after the host has finished. Keep the
+   durable request, its real guard, the judge workflow and outcome command."
+  [{:keys [tenant-id event-store] :as ctx} completion]
+  (let [deliver (fn [processor event]
+                  ((get-in @tp/processor-registry* [processor :handler-fn])
+                   (assoc ctx :event event)))
+        result (deliver :evaluation/on-node-execution-completed completion)
+        subject (:event/id completion)
+        _ (is (= 1 (count (:result/events result))))
+        appended (es/append event-store {:tenant-id tenant-id :events (:result/events result)
+                                         :cas (:result/cas result)})
+        _ (is (not (h/is-anomaly? appended)) (pr-str appended))
+        request (first (into [] (es/read event-store {:tenant-id tenant-id
+                                                       :types #{:evaluation/assessment-requested}
+                                                       :tags #{[:subject subject]}})))
+        _ (is (= subject (:subject-completion-id request)))
+        run! #(deliver :evaluation/on-assessment-requested request)
+        effect (:result/effect (run!))
+        read! es/read
+        calls (atom [])]
+    (with-redefs [es/read (fn [db query]
+                            (doseq [q (if (vector? query) query [query])]
+                              (when (contains? (:tags q) [:tick (:tick-id completion)])
+                                (swap! calls conj q)))
+                            (read! db query))]
+      (is (not= :timeout (deref (effect) 30000 :timeout))))
+    (let [assessment (first (evaluation/get-assessments ctx {:node-id (:node-id request)
+                                                             :tick-id (:tick-id request)}))]
+      (is (= (:assessment-id request) (:assessment-id assessment)))
+      (is (nil? (run!)) "Already settled requests cannot launch a second judge")
+      [assessment @calls])))
+
+(def emitted-tree [:sequence [:llm {}] [:final {}]])
+(defn emit-tree [_] {:generated-tree-raw emitted-tree :extra "ungraded"})
+
+(deftest a-structural-judge-opens-only-the-generated-tree
+  (let [objects (atom {})
+        reads (atom [])]
+    (h/with-async-test-context [ctx {:processor-namespaces #{"sheet"}
+                                     :context {:orc/value-storage {:type :file-store}
+                                               :orc/file-store (tracked-files objects reads)}}]
+      (let [sid (sheet/build-workflow! ctx
+                  (sheet/workflow "file-structural-evidence"
+                    (sheet/blackboard {:request :string :generated-tree-raw [:= emitted-tree] :extra :string})
+                    (sheet/judges {:structure {:type :heuristic-structural}})
+                    (sheet/code "emit" :fn "ai.obney.orc.evaluation.behaviour-judging-test/emit-tree"
+                      :reads [:request] :writes [:generated-tree-raw :extra] :judges ["structure"])))
+            result (sheet/execute ctx sid {:request "input"} :timeout-ms 20000)
+            tid (:trace-id result)
+            _ (is (= :success (:status result)) (pr-str result))
+            _ (is (h/settle-until! #(h/trace-stored? ctx tid)))
+            events (h/read-tick-events ctx tid)
+            completion (first (filter #(= :sheet/node-execution-completed (:event/type %)) events))
+            files (into {} (keep #(when-let [id (get-in % [:value-reference :file-id])]
+                                    [(:key %) id])) events)]
+        (is (every? files [:request :generated-tree-raw :extra]))
+        (swap! objects dissoc (:request files) (:extra files))
+        (reset! reads [])
+        (let [[assessment _] (request-and-judge! ctx completion)]
+          (is (= :scored (:status assessment)) (pr-str assessment))
+          (is (= [(:generated-tree-raw files)] @reads)))))))
+
+(deftest a-custom-judge-needs-only-the-seeds-it-asks-for
+  (reset! judge-calls {})
+  (let [objects (atom {})
+        reads (atom [])]
+    (h/with-async-test-context [ctx {:processor-namespaces #{"sheet"}
+                                     :context {:orc/value-storage {:type :file-store}
+                                               :orc/file-store (tracked-files objects reads)}}]
+      (let [judge (sheet/build-workflow! ctx
+                    (sheet/workflow "grade-inputs-and-outputs"
+                      (sheet/blackboard {:host-inputs io :host-outputs io :score :double :feedback :string})
+                      (sheet/code "record" :fn "ai.obney.orc.evaluation.behaviour-judging-test/record-leaf"
+                        :reads [:host-inputs :host-outputs] :writes [:score :feedback])))
+            sid (sheet/build-workflow! ctx
+                  (sheet/workflow "select-original-task"
+                    (sheet/blackboard (assoc bb :unrelated :string))
+                    (sheet/judges {:judge {:type :custom :sheet-id judge}})
+                    (sheet/code "step" :fn "ai.obney.orc.evaluation.behaviour-judging-test/step"
+                      :reads [:request] :writes [:mid] :judges ["judge"])))
+            result (sheet/execute ctx sid {:request "input" :unrelated "unused"} :timeout-ms 20000)
+            tid (:trace-id result)
+            _ (is (= :success (:status result)) (pr-str result))
+            _ (is (h/settle-until! #(h/trace-stored? ctx tid)))
+            events (h/read-tick-events ctx tid)
+            completion (first (filter #(= :sheet/node-execution-completed (:event/type %)) events))
+            files (into {} (keep #(when-let [id (get-in % [:value-reference :file-id])]
+                                    [(:key %) id])) events)]
+        (is (every? files [:request :unrelated :mid]))
+        (swap! objects dissoc (:unrelated files))
+        (reset! reads [])
+        (let [[assessment _] (request-and-judge! ctx completion)]
+          (is (= [:scored 0.75] (mapv assessment [:status :score])) (pr-str assessment))
+          (is (= [{:host-inputs {:request "input"} :host-outputs {:mid "mid:input"}}]
+                 (mapv #(select-keys % [:host-inputs :host-outputs :original-task]) (:leaf @judge-calls))))
+          (is (= (frequencies (map files [:request :mid]))
+                 (frequencies (filter (set (vals files)) @reads)))))))))
+
+(deftest a-published-composite-resolves-only-its-external-values
+  (reset! judge-calls {})
+  (let [objects (atom {})
+        reads (atom [])]
+    (h/with-async-test-context [ctx {:processor-namespaces #{"sheet"}
+                                     :context {:orc/value-storage {:type :file-store}
+                                               :orc/file-store (tracked-files objects reads)}}]
+      (let [judge (sheet/build-workflow! ctx (judge-workflow "record-seq"))
+            sid (sheet/build-workflow! ctx
+                  (sheet/workflow "published-composite-evidence"
+                    (sheet/blackboard bb)
+                    (sheet/judges {:judge {:type :custom :sheet-id judge}})
+                    (sheet/sequence "pipeline" :judges ["judge"]
+                      (sheet/sequence "inner"
+                        (sheet/code "step" :fn "ai.obney.orc.evaluation.behaviour-judging-test/step"
+                          :reads [:request] :writes [:mid])
+                        (sheet/code "finish" :fn "ai.obney.orc.evaluation.behaviour-judging-test/finish"
+                          :reads [:mid] :writes [:answer])))))
+            _ (is (not (h/is-anomaly? (h/run-command ctx (h/make-publish-version-command sid)))))
+            result (sheet/execute ctx sid {:request "input"} :use-version 1 :timeout-ms 20000)
+            tid (:trace-id result)
+            _ (is (= :success (:status result)) (pr-str result))
+            _ (is (h/settle-until! #(h/trace-stored? ctx tid)))
+            events (h/read-tick-events ctx tid)
+            completion (last (filter #(= :sheet/node-execution-completed (:event/type %)) events))
+            files (into {} (keep #(when-let [id (get-in % [:value-reference :file-id])]
+                                    [(:key %) id])) events)]
+        (is (= :sequence (:node-type completion)))
+        (is (every? files [:request :mid :answer]))
+        (swap! objects dissoc (:mid files))
+        (reset! reads [])
+        (let [[assessment calls] (request-and-judge! ctx completion)]
+          (is (= [:scored 0.75] (mapv assessment [:status :score])) (pr-str assessment))
+          (is (= [{:host-inputs {:request "input"} :host-outputs {:answer "answer:mid:input"}
+                   :original-task {:request "input"}}]
+                 (mapv #(select-keys % [:host-inputs :host-outputs :original-task]) (:seq @judge-calls))))
+          (is (= (frequencies (map files [:request :answer]))
+                 (frequencies (filter (set (vals files)) @reads))))
+          (is (every? #(or (seq (:types %)) (= 1 (:limit %))) calls))
+          (is (= 1 (count (filter #(contains? (:types %) :sheet/execution-value-written) calls)))
+              (pr-str calls)))))))
+
+(deftest a-leaf-assessment-reads-its-subject-and-requires-its-files
+  (reset! judge-calls {})
+  (let [objects (atom {})
+        reads (atom [])]
+    (h/with-async-test-context [ctx {:processor-namespaces #{"sheet"}
+                                     :context {:orc/value-storage {:type :file-store}
+                                               :orc/file-store (tracked-files objects reads)}}]
+      (let [judge (sheet/build-workflow! ctx (judge-workflow "record-leaf"))
+            sid (sheet/build-workflow! ctx
+                  (sheet/workflow "file-leaf-evidence"
+                    (sheet/blackboard bb)
+                    (sheet/judges {:judge {:type :custom :sheet-id judge}})
+                    (sheet/sequence "pipeline"
+                      (sheet/code "step" :fn "ai.obney.orc.evaluation.behaviour-judging-test/step"
+                        :reads [:request] :writes [:mid])
+                      (sheet/code "finish" :fn "ai.obney.orc.evaluation.behaviour-judging-test/finish"
+                        :reads [:mid] :writes [:answer] :judges ["judge"]))))]
+        (doseq [missing? [false true]]
+          (let [result (sheet/execute ctx sid {:request "A"} :timeout-ms 20000)
+                tid (:trace-id result)
+                _ (is (= :success (:status result)) (pr-str result))
+                _ (is (h/settle-until! #(h/trace-stored? ctx tid)))
+                events (h/read-tick-events ctx tid)
+                completion (some #(when (and (= :sheet/node-execution-completed (:event/type %))
+                                             (= [:mid] (:read-keys %))) %) events)
+                files (into {} (keep #(when-let [id (get-in % [:value-reference :file-id])]
+                                        [(:key %) id])) events)]
+            (is (uuid? (:event/id completion)))
+            (is (every? files [:request :mid :answer]))
+            (when missing? (swap! objects dissoc (:answer files)))
+            (reset! reads [])
+            (let [[assessment calls] (request-and-judge! ctx completion)
+                  subjects (filter #(contains? (:types %) :sheet/node-execution-completed) calls)]
+              (is (= [{:as-of (:event/id completion) :limit 1 :reverse? true}]
+                     (mapv #(select-keys % [:as-of :limit :reverse?]) subjects)) (pr-str calls))
+              (is (= 1 (count (filter #(contains? (:types %) :sheet/execution-value-written) calls))))
+              (if missing?
+                (do (is (= :failed (:status assessment)) (pr-str assessment))
+                    (is (re-find #"missing" (or (:message assessment) ""))))
+                (do (is (= [:scored 0.75] (mapv assessment [:status :score])) (pr-str assessment))
+                    (is (= (frequencies (vals files))
+                           (frequencies (filter (set (vals files)) @reads)))))))))
+        (is (= [{:host-inputs {:mid "mid:A"} :host-outputs {:answer "answer:mid:A"}
+                 :original-task {:request "A"}}]
+               (mapv #(select-keys % [:host-inputs :host-outputs :original-task]) (:leaf @judge-calls))))))))
+
+(defn item-first [{:keys [inputs]}] {:mid (str "mid:" (:item inputs))})
+(defn item-last [{:keys [inputs]}] {:result (str "result:" (:mid inputs))})
+
+(deftest each-composite-judge-sees-its-own-item
+  (reset! judge-calls {})
+  (h/with-async-test-context [ctx]
+    (let [judge (sheet/build-workflow! ctx (judge-workflow "record-seq"))
+          sid (sheet/build-workflow! ctx
+                (sheet/workflow "mapped-composite-evidence"
+                  (sheet/blackboard {:items [:vector :string] :item :string :mid :string :result :string
+                                     :results [:vector [:map {:closed true} [:result :string]]]})
+                  (sheet/judges {:judge {:type :custom :sheet-id judge}})
+                  (sheet/map-each "each" :from :items :as :item :into :results
+                    (sheet/sequence "both" :judges ["judge"]
+                      (sheet/code "first" :fn "ai.obney.orc.evaluation.behaviour-judging-test/item-first"
+                        :reads [:item] :writes [:mid])
+                      (sheet/code "last" :fn "ai.obney.orc.evaluation.behaviour-judging-test/item-last"
+                        :reads [:mid] :writes [:result])))))
+          original {:items ["alpha" "beta"]}
+          result (sheet/execute ctx sid original :timeout-ms 20000)]
+      (is (= :success (:status result)) (pr-str result))
+      (is (= [{:result "result:mid:alpha"} {:result "result:mid:beta"}] (get-in result [:outputs :results])))
+      (is (= [:scored :scored] (mapv :status (settled-assessments ctx (constantly true) 2))))
+      (is (= [{:host-inputs {:item "alpha"} :host-outputs {:result "result:mid:alpha"} :original-task original}
+              {:host-inputs {:item "beta"} :host-outputs {:result "result:mid:beta"} :original-task original}]
+             (mapv #(select-keys % [:host-inputs :host-outputs :original-task])
+                   (sort-by #(get-in % [:host-outputs :result]) (:seq @judge-calls))))))))
 
 (deftest composite-and-delegate-judges-see-the-whole
   (h/with-async-test-context [ctx]
@@ -242,6 +472,52 @@
       (cond (pred) true
             (>= (System/currentTimeMillis) deadline) false
             :else (do (Thread/sleep 25) (recur))))))
+
+(deftest redelivering-a-child-uses-one-sql-connection
+  (reset! judge-calls {})
+  (reset! timeline [])
+  (reset! gate (promise))
+  (let [tenant (random-uuid)
+        opts {:context {:tenant-id tenant}
+              :event-store-conn {:type :sqlite :maximum-pool-size 5
+                                 :database-file (str "/tmp/judge-replay-" tenant ".sqlite")}}
+        batches (atom [])
+        read! es/read
+        child
+        (h/with-async-test-context [ctx opts]
+          (let [parent (map-each-with-slow-children ctx "parent-judge"
+                        {:child-assessments child-assessments-schema})
+                result (sheet/execute ctx parent {:items ["a" "b" "c"]} :timeout-ms 20000)]
+            (is (= :success (:status result)))
+            (let [settled (with-redefs [es/read (fn [db query]
+                                                 (when (and (vector? query)
+                                                            (every? #(= :assessment (ffirst (:tags %))) query))
+                                                   (swap! batches conj query))
+                                                 (read! db query))]
+                            (deliver @gate :go)
+                            (settled-assessments ctx (constantly true) 4))
+                  ids (some :depends-on settled)
+                  kids (:child-assessments (first (:parent @judge-calls)))]
+              (is (= 4 (count settled)))
+              (is (= 3 (count ids)))
+              (is (= ids (mapv :assessment-id kids)))
+              (is (= {:scored 2 :failed 1} (frequencies (map :status kids))))
+              (is (some #(= (set ids) (set (map (comp second first :tags) %))) @batches))
+              (first (into [] (es/read (:event-store ctx)
+                                {:tenant-id tenant :tags #{[:assessment (first ids)]}
+                                 :types #{:evaluation/assessment-scored :evaluation/assessment-failed}}))))))]
+    (is (uuid? (:event/id child)))
+    (h/with-async-test-context [ctx (-> opts (assoc :processor-namespaces #{})
+                                      (assoc-in [:event-store-conn :maximum-pool-size] 1)
+                                      (assoc-in [:event-store-conn :connection-timeout] 1100))]
+      (let [handler (get-in @tp/processor-registry* [:evaluation/on-assessment-settled :handler-fn])
+            calls (atom [])]
+        (with-redefs [es/read (fn [db query] (swap! calls conj query) (read! db query))]
+          (is (nil? (handler (assoc ctx :event child)))))
+        (is (= 2 (count @calls)))
+        (is (= 1 (:limit (last @calls))))
+        (is (= 1 (count (:parent @judge-calls))))
+        (is (= 4 (count (evaluation/get-assessments ctx {}))))))))
 
 (deftest parent-judge-waits-for-every-child-assessment
   (h/with-async-test-context [ctx]

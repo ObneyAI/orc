@@ -144,6 +144,11 @@ contract DiscreteBandScoring {
 contract TraceJudge {
     evaluate: (judge: Judge, trace: TraceEvidence) -> ScoreWithFeedback
 
+    @invariant LatestTraceEvidence
+        -- Evaluation observes one latest trace per execution including late
+        -- evidence. Timestamp filters compare instants. Invalid reads cannot
+        -- appear as traces. Only selected nodes require value hydration.
+
     @invariant CriteriaStanceScaleSeparation
         -- What a judge evaluates, its adversarial review stance, and its scoring
         -- scale are independent artifacts composed only at evaluation time.
@@ -205,6 +210,15 @@ contract TraceJudge {
         -- the complete execution family beneath it and the assessments already
         -- made within it. Child assessments are evidence for the parent judge,
         -- never a substitute for its own grade. Evidence is never truncated.
+        -- A file-backed value has the same meaning as an inline value.
+        -- The run's recorded structure determines which descendants supplied
+        -- a composite's external reads. Values internal to it and unrelated
+        -- files are unnecessary for that judgment. The exact completion
+        -- identified by the request supplies the subject, even after edits.
+        -- A mapped item or repeated visit has its own execution context.
+        -- Only its own descendants can establish its external reads.
+        -- A structural judge needs only the generated tree. A custom
+        -- judge receives the original task when its workflow declares it.
 }
 
 contract AssessmentRecording {
@@ -218,6 +232,9 @@ contract AssessmentRecording {
         -- in one run are distinct subjects. The assessments requested for a
         -- completion are decided when it is first processed: a judge attached or
         -- revised afterwards assesses later completions, never that one again.
+        -- Checking a waiting parent's dependencies releases the source
+        -- reader first. Delivery with one available connection must still
+        -- finish. A settled parent cannot launch again.
 
     @invariant NothingInvented
         -- A missing band, an incomplete supporting dimension, blank feedback a
@@ -245,6 +262,12 @@ contract AssessmentRecording {
     @invariant HistoryIsAdditive
         -- Assessment and score records are never rewritten. Records made before
         -- bands, revisions or node versions were recorded show them as absent.
+        -- Assessment and performance queries scoped to a sheet, node or
+        -- tick use its recorded tags. Reports include each selected request
+        -- once, even if its subject and its identity were both selected.
+        -- An older outcome without those fields still settles its request.
+        -- A learning score lookup uses the requested sheet, tick and node.
+        -- It retains the emission order and never mixes subjects.
 }
 
 contract PerformanceMonitoring {
@@ -273,6 +296,15 @@ contract PerformanceMonitoring {
 
 contract EvaluationAttachmentResolver {
     effective_judges: (node: OrcNode, completion_kind: String?, learning_judges_enabled: Boolean) -> List<Judge>
+
+    @invariant AuthoredJudgeEligibility
+        -- A workflow with no attached or possible default judges needs only
+        -- its current declarations to rule out an assessment. A late delivery
+        -- does not retain a run's routing information. Published nodes still
+        -- use their recorded source and the current attachment on that source.
+        -- Repeated eligibility checks against a settled workflow need only
+        -- the candidate set. They do not reload the full instructions for
+        -- every completion. Attaching or removing a judge updates the set.
 
     @invariant ExplicitAttachmentWins
         -- An explicit node attachment, including an empty attachment, overrides

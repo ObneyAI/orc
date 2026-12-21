@@ -268,3 +268,25 @@
         (unrelated! 30)
         (is (= few (events-read-by-window ctx behaviour))
             "the window's read volume is the behaviour's own runs, whatever else was classified")))))
+
+(deftest a-behaviour-does-not-treat-classifications-as-failed-trees
+  (with-ctx [ctx]
+    (learning-on! ctx)
+    (let [behaviour (mint-behaviour! ctx "reconcile")
+          [sheet tick] (judged-campaign! ctx (random-uuid) [(assigned behaviour)])
+          reflections #(for [event (events-of ctx #{:sheet/tree-tick-completed})
+                             step (orc/get-execution-family ctx (:tick-id event))
+                             :let [inputs (:inputs step)]
+                             :when (= behaviour (:target-id inputs))]
+                         inputs)]
+      (command! ctx {:command/name :sheet/record-rlm-tree-execution-completion
+                     :sheet-id sheet :tick-id (random-uuid) :trajectory [] :total-usage {:total-tokens 0}
+                     :tree-fingerprint "executed-shape" :status :success :duration-ms 27
+                     :source-sheet-id sheet :source-tick-id tick})
+      (command! ctx {:command/name :living-description/request-consolidation
+                     :target-type :tree-fingerprint :target-id behaviour :on-demand? true})
+      (is (h/settle-until! #(seq (reflections)) :timeout-ms 30000))
+      (let [inputs (first (reflections))]
+        (is (= [:success] (mapv #(get-in % [:execution :status]) (:recent-events inputs))))
+        (is (nil? (:aggregate-metrics inputs)))
+        (is (nil? (:recent-vs-historical-delta inputs)))))))

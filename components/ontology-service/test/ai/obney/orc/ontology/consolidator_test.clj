@@ -1147,3 +1147,53 @@
                degrades to a measurable no-op, not to a shrug")
           (is (= #{:no-judge-evidence} (set (map :reason excluded)))
               "and it names the ADR-0023 reason: not judged is not judged badly"))))))
+
+(deftest one-class-consolidation-shares-occurrences-with-its-baseline
+  (with-test-ctx [ctx]
+    (let [target (random-uuid)
+          ids (vec (repeatedly 3 random-uuid))
+          ticks (set (map turn-tick-for-sheet ids))
+          captured (atom [])
+          read! es/read
+          joins (atom [])
+          observe (fn [store args]
+                    (let [qs (if (vector? args) args [args])]
+                      (when (and (empty? @captured)
+                                 (some #(and (= (:tenant-id ctx) (:tenant-id %))
+                                             (some (fn [[k v]]
+                                                     (case k
+                                                       :description-target (= v target)
+                                                       :source-tick (ticks v)
+                                                       :tick (ticks v)
+                                                       false))
+                                                   (:tags %))) qs))
+                        (swap! joins conj qs)))
+                    (read! store args))
+          batches (fn [type]
+                    (filterv (fn [batch] (some #(contains? (:types %) type) batch)) @joins))]
+      (doseq [id ids]
+        (is (seq (:command-result/events (assign-task-class-to-sheet! ctx id target))))
+        (is (seq (:command-result/events (complete-tree-for-sheet! ctx id "first" :success))))
+        (is (seq (:command-result/events (ground-sheet-turn! ctx id)))))
+      (is (seq (:command-result/events (complete-tree-for-sheet! ctx (first ids) "another" :failure))))
+      (with-redefs [es/read observe]
+        (with-input-capturing-llm captured fake-description-body
+          (fn []
+            (is (seq (:command-result/events
+                      (cp/process-command (assoc ctx :command
+                                            {:command/name :living-description/request-consolidation
+                                             :command/id (random-uuid) :command/timestamp (time/now)
+                                             :target-type :tree-class :target-id target :on-demand? true})))))
+            (is (settle-until! #(seq @captured))))))
+      (let [payload (first @captured)
+            baseline (str (:aggregate-metrics payload))]
+        (is (str/includes? baseline "total-assignments"))
+        (is (re-find #"success-count[^0-9]*3" baseline))
+        (is (re-find #"failure-count[^0-9]*1" baseline))
+        (is (re-find #"distinct-tree-shapes[^0-9]*2" baseline))
+        (is (str/includes? baseline "coding-outcome"))
+        (is (str/includes? (str (:recent-events payload)) "another")))
+      (is (= 1 (count (batches :classification/task-classified))))
+      (is (= [3] (mapv count (batches :sheet/rlm-tree-execution-completed))))
+      (is (= [3] (mapv count (batches :rlm/researcher-iteration-recorded))))
+      (is (= [3] (mapv count (batches :judge/score-emitted)))))))
